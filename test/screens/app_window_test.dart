@@ -46,7 +46,8 @@ class _WindowTelepathy extends MockAppTelepathy {
   @override
   Future<PreparedIdentitySwitch> prepareIdentitySwitch(
       {required List<int> targetKey,
-      required List<Contact> targetContacts}) async {
+      required List<Contact> targetContacts,
+      required List<String> targetBlocked}) async {
     calls.add('prepare a switch');
     return _PreparedSwitch();
   }
@@ -86,6 +87,7 @@ class _PresetProfiles extends ProfilesController {
         keypair: List<int>.filled(ProfilesController.identityKeyLength, 1),
         contacts: <String, Contact>{},
         rooms: <String, Room>{},
+        blocked: <String, String?>{},
       ),
     };
   }
@@ -481,6 +483,7 @@ void main() {
           keypair: List<int>.filled(ProfilesController.identityKeyLength, 2),
           contacts: <String, Contact>{},
           rooms: <String, Room>{},
+          blocked: <String, String?>{},
         );
         return <SingleChildWidget>[
           ChangeNotifierProvider<ProfilesController>.value(value: profiles),

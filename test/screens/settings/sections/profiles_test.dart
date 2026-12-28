@@ -973,6 +973,7 @@ class FakeProfilesController extends ProfilesController {
       keypair: List<int>.filled(32, _nextProfileId),
       contacts: <String, Contact>{},
       rooms: <String, Room>{},
+      blocked: <String, String?>{},
     );
     _activeProfile = _activeProfile.isEmpty ? id : _activeProfile;
     notifyListeners();

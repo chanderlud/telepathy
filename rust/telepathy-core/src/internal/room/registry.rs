@@ -61,7 +61,6 @@ impl RoomRegistry {
             generation: self.next_generation.fetch_add(1, Relaxed).saturating_add(1),
         };
         let admission = Admission {
-            members: authorized,
             identity,
             completion: CancellationToken::new(),
             capture: watch::Sender::new(None),
@@ -69,6 +68,7 @@ impl RoomRegistry {
         *pending = Some(UnpublishedJoin {
             owner,
             cancel: cancel.clone(),
+            members: authorized,
             admission: Some(admission),
         });
         Ok(PendingRoomJoin {
@@ -118,13 +118,37 @@ impl RoomRegistry {
         false
     }
 
+    /// Ends the live room or the join that has `peer` as a member, and returns its call.
+    pub(crate) async fn end_with_member(&self, peer: &PublicKey) -> Option<CallId> {
+        let owner = self.call_with_member(peer).await?;
+        self.end_call(owner).await;
+        Some(owner)
+    }
+
+    async fn call_with_member(&self, peer: &PublicKey) -> Option<CallId> {
+        // Publication takes these locks in the same order, so a join cannot move from
+        // pending to live between the two lookups.
+        let active = self.active.read().await;
+        let joining = self
+            .pending()
+            .as_ref()
+            .filter(|join| join.members.contains(peer))
+            .map(|join| join.owner);
+        joining.or_else(|| {
+            active
+                .as_ref()
+                .filter(|room| room.peers.contains(peer))
+                .map(|room| room.owner)
+        })
+    }
+
     fn pending_for(&self, peer: &PublicKey) -> Result<Option<(RoomIdentity, CancellationToken)>> {
         let pending = self.pending();
         Ok(pending
             .as_ref()
             .filter(|join| self.slot.is_current(join.owner))
+            .filter(|join| join.members.contains(peer))
             .and_then(|join| join.admission.as_ref())
-            .filter(|admission| admission.members.contains(peer))
             .map(|admission| (admission.identity, admission.completion.clone())))
     }
 
@@ -186,8 +210,9 @@ impl RoomRegistry {
         let announced = self
             .pending()
             .as_ref()
+            .filter(|join| join.members.contains(peer))
             .and_then(|join| join.admission.as_ref())
-            .filter(|admission| admission.identity == expected && admission.members.contains(peer))
+            .filter(|admission| admission.identity == expected)
             .map(|admission| admission.capture.subscribe());
         // The room can publish between the two lookups.
         let Some(mut announced) = announced else {
@@ -352,12 +377,12 @@ impl RoomRegistry {
 struct UnpublishedJoin {
     owner: CallId,
     cancel: CancellationToken,
+    members: HashSet<PublicKey>,
     // A manager restart can revoke admission without ending the caller's join.
     admission: Option<Admission>,
 }
 
 struct Admission {
-    members: HashSet<PublicKey>,
     identity: RoomIdentity,
     completion: CancellationToken,
     /// What the room captures with, once the join has read the settings. A leg
@@ -373,6 +398,8 @@ impl Drop for Admission {
 }
 
 struct RoomState {
+    owner: CallId,
+
     peers: Vec<PublicKey>,
 
     sender: Sender<RoomMessage>,
@@ -464,6 +491,7 @@ impl PendingRoomJoin<'_> {
             return None;
         }
         let previous = active.replace(RoomState {
+            owner: self.owner,
             peers: self.members.to_vec(),
             sender,
             cancel,

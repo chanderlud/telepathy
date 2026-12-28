@@ -12,6 +12,7 @@ import 'package:telepathy/widgets/call/room_details_widget.dart';
 
 import 'call_start_lifecycle.dart';
 import 'contact_row_style.dart';
+import 'peer_menu.dart';
 import 'package:telepathy/ui/ui.dart';
 
 class RoomWidget extends StatefulWidget {
@@ -156,6 +157,13 @@ class RoomWidgetState extends State<RoomWidget> {
                     } else if (stateController.callEndedRecently) {
                       return;
                     }
+                    if (profilesController
+                        .blockedAmong(widget.room.peerIds)
+                        .isNotEmpty) {
+                      unawaited(unblockPeers(context, widget.room.peerIds,
+                          purpose: 'join this room'));
+                      return;
+                    }
 
                     // The widget can be rebuilt for another room while
                     // `joinRoom` is still resolving.
@@ -256,7 +264,7 @@ class RoomWidgetState extends State<RoomWidget> {
                       // No status dots, because the online state of anonymous
                       // members is a guess.
                       MemberStatusChip(
-                        name: _memberName(profilesController, peerId),
+                        peerId: peerId,
                       ),
                   ],
                 ),
@@ -309,12 +317,6 @@ class RoomWidgetState extends State<RoomWidget> {
     );
     // Drop an unsaved rename so the next edit starts from the real name.
     if (mounted) _nicknameInput.text = widget.room.nickname;
-  }
-
-  String _memberName(ProfilesController profilesController, String peerId) {
-    if (peerId == profilesController.peerId) return 'You';
-    return profilesController.contactWithPeerId(peerId)?.nickname() ??
-        'Anonymous';
   }
 
   Future<bool> _confirmDelete(BuildContext context) async {

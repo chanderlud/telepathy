@@ -4,8 +4,8 @@ use crate::internal::directory::DirectoryHandle;
 use crate::internal::error::ErrorKind;
 use crate::types::{Contact, NetworkConfig};
 use iroh::{PublicKey, SecretKey};
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::future::pending;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,6 +16,7 @@ use tokio::sync::{Mutex, Notify, RwLock, mpsc::Sender};
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
+use tracing::warn;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::timeout;
 
@@ -104,11 +105,14 @@ impl RuntimeIntent {
         &self,
         identity: SecretKey,
         contacts: Vec<Contact>,
+        blocked: Vec<PublicKey>,
     ) -> u64 {
         let mut runtime = self.desired_infallible();
         runtime.snapshot.identity = Some(identity);
+        let blocked: HashSet<_> = blocked.into_iter().collect();
         runtime.snapshot.contacts = contacts
             .into_iter()
+            .filter(|contact| !blocked.contains(&contact.peer_id))
             .map(|contact| {
                 let known = KnownContact {
                     contact,
@@ -117,6 +121,7 @@ impl RuntimeIntent {
                 (known.contact.peer_id, known)
             })
             .collect();
+        runtime.blocked = blocked;
         self.advance(&mut runtime)
     }
 
@@ -132,17 +137,34 @@ impl RuntimeIntent {
     /// removal can no longer submit, and the peer's dial, accept and lookup work is
     /// cancelled.
     pub(crate) fn retire_contact(&self, peer: PublicKey) {
+        self.desired_infallible().retire(peer);
+    }
+
+    /// Retires the contact and refuses the peer until [`Self::unblock_peer`]. Work that
+    /// took the peer's scope before this is cancelled, and work that takes it later finds
+    /// the peer blocked.
+    pub(crate) fn block_peer(&self, peer: PublicKey) {
         let mut runtime = self.desired_infallible();
-        runtime.snapshot.contacts.remove(&peer);
-        if let Some(intent) = runtime.peers.remove(&peer) {
-            intent.token.cancel();
-        }
+        runtime.blocked.insert(peer);
+        runtime.retire(peer);
+    }
+
+    pub(crate) fn unblock_peer(&self, peer: PublicKey) {
+        self.desired_infallible().blocked.remove(&peer);
+    }
+
+    pub(crate) fn is_blocked(&self, peer: PublicKey) -> bool {
+        self.desired_infallible().blocked.contains(&peer)
     }
 
     /// Admits `contact` when it connects, under its current name and volume.
-    /// It is not dialed for this.
+    /// It is not dialed for this. A blocked peer does not become a contact.
     pub(crate) fn update_contact(&self, contact: Contact) {
         let mut runtime = self.desired_infallible();
+        if runtime.blocked.contains(&contact.peer_id) {
+            warn!(event = "blocked_contact_ignored", peer.id = %contact.peer_id);
+            return;
+        }
         match runtime.snapshot.contacts.entry(contact.peer_id) {
             Entry::Occupied(mut known) => known.get_mut().contact = contact,
             Entry::Vacant(unknown) => {
@@ -215,6 +237,9 @@ impl RuntimeIntent {
         // it back.
         let (expected, superseded, original_queue, peer_scope) = {
             let mut runtime = self.desired()?;
+            if runtime.blocked.contains(&contact.peer_id) {
+                return Err(ErrorKind::PeerBlocked(contact.peer_id).into());
+            }
             let peer_scope = self.hold_peer_scope(&mut runtime, contact.peer_id);
             (
                 runtime.snapshot.revision,
@@ -387,9 +412,14 @@ impl RuntimeIntent {
         }
     }
 
-    pub(crate) async fn set_identity(&self, identity: SecretKey, contacts: Vec<Contact>) {
+    pub(crate) async fn set_identity(
+        &self,
+        identity: SecretKey,
+        contacts: Vec<Contact>,
+        blocked: Vec<PublicKey>,
+    ) {
         self.set_current_identity(identity.clone()).await;
-        self.replace_desired_runtime_infallible(identity, contacts);
+        self.replace_desired_runtime_infallible(identity, contacts, blocked);
     }
 
     pub(crate) async fn set_current_identity(&self, identity: SecretKey) {
@@ -401,6 +431,7 @@ impl RuntimeIntent {
         slot: &CallSlot,
         identity: SecretKey,
         contacts: Vec<Contact>,
+        blocked: Vec<PublicKey>,
     ) -> Result<PreparedIdentitySwitch> {
         let session_gate = self.identity_session_gate.clone().lock_owned().await;
         let lease = CallSlotLease::acquire(slot, Exclusive::IdentitySwitch)
@@ -408,6 +439,7 @@ impl RuntimeIntent {
         Ok(PreparedIdentitySwitch {
             identity,
             contacts,
+            blocked,
             runtime: Arc::clone(self),
             _session_gate: session_gate,
             _lease: lease,
@@ -467,6 +499,8 @@ enum Readiness {
 struct DesiredRuntime {
     snapshot: RuntimeSnapshot,
     readiness: Readiness,
+    /// Peers the user blocked. None of them is among the snapshot's contacts.
+    blocked: HashSet<PublicKey>,
     /// The scope of each peer's work in the current revision. An entry lives only while
     /// the peer is a desired contact or a worker holds its [`PeerScope`], so a refused
     /// stranger leaves nothing behind.
@@ -474,6 +508,13 @@ struct DesiredRuntime {
 }
 
 impl DesiredRuntime {
+    fn retire(&mut self, peer: PublicKey) {
+        self.snapshot.contacts.remove(&peer);
+        if let Some(intent) = self.peers.remove(&peer) {
+            intent.token.cancel();
+        }
+    }
+
     fn peer(&mut self, peer: PublicKey) -> &mut PeerIntent {
         let cancellation = &self.snapshot.cancellation;
         self.peers.entry(peer).or_insert_with(|| PeerIntent {
@@ -521,6 +562,7 @@ impl Default for DesiredRuntime {
                 revision: 0,
                 cancellation: CancellationToken::new(),
             },
+            blocked: HashSet::new(),
             peers: HashMap::new(),
         }
     }
@@ -568,6 +610,7 @@ pub(crate) struct RecordedStart {
 pub struct PreparedIdentitySwitch {
     identity: SecretKey,
     contacts: Vec<Contact>,
+    blocked: Vec<PublicKey>,
     runtime: Arc<RuntimeIntent>,
     _session_gate: tokio::sync::OwnedMutexGuard<()>,
     _lease: CallSlotLease,
@@ -576,9 +619,11 @@ pub struct PreparedIdentitySwitch {
 impl PreparedIdentitySwitch {
     pub async fn commit(self) -> Result<()> {
         self.runtime.require_manager_started()?;
-        let revision = self
-            .runtime
-            .replace_desired_runtime_infallible(self.identity, self.contacts);
+        let revision = self.runtime.replace_desired_runtime_infallible(
+            self.identity,
+            self.contacts,
+            self.blocked,
+        );
         self.runtime
             .await_runtime_applied(Some(revision), None)
             .await
@@ -607,15 +652,18 @@ mod prepared_switch_tests {
             SecretKey::generate().public().to_string(),
         )
         .unwrap();
-        let revision =
-            runtime.replace_desired_runtime_infallible(origin.clone(), vec![saved_contact.clone()]);
+        let revision = runtime.replace_desired_runtime_infallible(
+            origin.clone(),
+            vec![saved_contact.clone()],
+            Vec::new(),
+        );
         let new_contact = Contact::new(
             "Marisol Díaz".into(),
             SecretKey::generate().public().to_string(),
         )
         .unwrap();
         let prepared = runtime
-            .prepare_switch(&slot, SecretKey::generate(), vec![new_contact])
+            .prepare_switch(&slot, SecretKey::generate(), vec![new_contact], Vec::new())
             .await
             .unwrap();
 
@@ -658,7 +706,8 @@ mod prepared_switch_tests {
             )
             .0
         };
-        let first = state.replace_desired_runtime_infallible(SecretKey::generate(), Vec::new());
+        let first =
+            state.replace_desired_runtime_infallible(SecretKey::generate(), Vec::new(), Vec::new());
         let (old, _old_receiver) = tokio::sync::mpsc::channel(8);
         assert!(
             state
@@ -724,7 +773,8 @@ mod prepared_switch_tests {
             .unwrap();
         assert_eq!(submissions, 1);
 
-        let next = state.replace_desired_runtime_infallible(SecretKey::generate(), Vec::new());
+        let next =
+            state.replace_desired_runtime_infallible(SecretKey::generate(), Vec::new(), Vec::new());
         assert_ne!(first, next);
         assert!(!state.mark_runtime_applied(first, old, directory()).unwrap());
         let stale = state
@@ -759,7 +809,8 @@ mod prepared_switch_tests {
             )
             .0
         };
-        let revision = state.replace_desired_runtime_infallible(SecretKey::generate(), Vec::new());
+        let revision =
+            state.replace_desired_runtime_infallible(SecretKey::generate(), Vec::new(), Vec::new());
         let contact = |name: &str| {
             crate::types::Contact::new(name.to_owned(), SecretKey::generate().public().to_string())
                 .unwrap()
@@ -823,7 +874,7 @@ mod prepared_switch_tests {
             SecretKey::generate().public().to_string(),
         )
         .unwrap();
-        state.replace_desired_runtime_infallible(SecretKey::generate(), Vec::new());
+        state.replace_desired_runtime_infallible(SecretKey::generate(), Vec::new(), Vec::new());
         let dial_targets = || -> Vec<_> {
             state.restart_desired_runtime_infallible();
             state.desired_runtime().unwrap().dial_targets().collect()
@@ -849,8 +900,11 @@ mod prepared_switch_tests {
             SecretKey::generate().public().to_string(),
         )
         .unwrap();
-        let revision =
-            state.replace_desired_runtime_infallible(SecretKey::generate(), vec![contact.clone()]);
+        let revision = state.replace_desired_runtime_infallible(
+            SecretKey::generate(),
+            vec![contact.clone()],
+            Vec::new(),
+        );
         let (queue, _receiver) = tokio::sync::mpsc::channel(8);
         let directory = crate::internal::directory::DirectoryHandle::new(
             CallSlot::default(),
@@ -866,7 +920,12 @@ mod prepared_switch_tests {
         // A switch is prepared, a start for the existing contact waits behind it,
         // the contact is removed and the switch is dropped without committing.
         let switch = state
-            .prepare_switch(&CallSlot::default(), SecretKey::generate(), Vec::new())
+            .prepare_switch(
+                &CallSlot::default(),
+                SecretKey::generate(),
+                Vec::new(),
+                Vec::new(),
+            )
             .await
             .unwrap();
         let mut start = std::pin::pin!(state.record_start(&contact));
@@ -899,7 +958,11 @@ mod prepared_switch_tests {
             SecretKey::generate().public().to_string(),
         )
         .unwrap();
-        state.replace_desired_runtime_infallible(SecretKey::generate(), vec![contact.clone()]);
+        state.replace_desired_runtime_infallible(
+            SecretKey::generate(),
+            vec![contact.clone()],
+            Vec::new(),
+        );
         let entries = || state.desired_infallible().peers.len();
 
         // Refused strangers: each accept takes a scope before the contact check

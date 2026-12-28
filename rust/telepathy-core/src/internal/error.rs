@@ -2,6 +2,7 @@ pub use crate::internal::messages::GoodbyeReason;
 use crate::internal::room::MAX_ROOM_MEMBERS;
 #[cfg(target_family = "wasm")]
 use flutter_rust_bridge::for_generated::futures::channel::oneshot::Canceled;
+use iroh::PublicKey;
 #[cfg(not(target_family = "wasm"))]
 use iroh::endpoint::InvalidSocketAddr;
 use iroh::endpoint::{BindError, ConnectionError};
@@ -193,6 +194,7 @@ impl Display for Error {
                         .to_string(),
                 ErrorKind::RoomTooLarge =>
                     format!("A room can have at most {MAX_ROOM_MEMBERS} members"),
+                ErrorKind::PeerBlocked(peer) => format!("You blocked the peer {peer}"),
                 ErrorKind::RingtoneTooLarge => "Encoded ringtone is too large".to_string(),
                 ErrorKind::RingtoneTooLong =>
                     "This ringtone is too long. Choose a shorter sound file.".to_string(),
@@ -277,6 +279,8 @@ pub enum ErrorKind {
     ChatOverLimits,
     /// A room was joined with more members than a room can have.
     RoomTooLarge,
+    /// A session or a room was started with a peer the user blocked.
+    PeerBlocked(PublicKey),
     RingtoneTooLarge,
     /// The player refuses a ringtone with this much sound.
     RingtoneTooLong,

@@ -27,9 +27,12 @@ class _Backend extends MockTelepathy {
 
   @override
   Future<void> setIdentity(
-      {required List<int> key, required List<Contact> contacts}) async {
+      {required List<int> key,
+      required List<Contact> contacts,
+      required List<String> blocked}) async {
     calls.add('identity ${key.first} '
-        '${contacts.map((Contact contact) => contact.nickname()).join(', ')}');
+        '${contacts.map((Contact contact) => contact.nickname()).join(', ')}, '
+        'refusing ${blocked.join(', ')}');
     await identity.future;
   }
 
@@ -144,8 +147,9 @@ void main() {
         audioSettings: audioSettings,
         preferences: preferences);
     await pumpEventQueue();
-    expect(backend.calls, <String>['identity 7 Zoë Müller, Bashir'],
-        reason: 'a manager without contacts refuses every caller');
+    expect(backend.calls,
+        <String>['identity 7 Zoë Müller, Bashir, refusing peer-spam'],
+        reason: 'the manager needs to know whom to admit before it starts');
 
     backend.identity.complete();
     await started;
@@ -185,6 +189,7 @@ class _StoredProfiles extends ProfilesController {
           'bashir': FakeContact(id: 'bashir', contactNickname: 'Bashir'),
         },
         rooms: <String, Room>{},
+        blocked: <String, String?>{'peer-spam': 'Gewinnspiel'},
       ),
     };
   }

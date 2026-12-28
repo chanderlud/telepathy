@@ -4,6 +4,7 @@ pub mod utils;
 use crate::AudioDevice;
 use crate::internal::TelepathyHandle;
 use crate::internal::callbacks::EventHandler;
+use crate::internal::error::ErrorKind;
 use crate::internal::runtime::PreparedIdentitySwitch as InternalPreparedIdentitySwitch;
 use crate::overlay::Overlay;
 pub use crate::types::*;
@@ -171,12 +172,13 @@ impl Telepathy {
         &self,
         target_key: Vec<u8>,
         target_contacts: Vec<Contact>,
+        target_blocked: Vec<String>,
     ) -> Result<PreparedIdentitySwitch, DartError> {
         let target_key: [u8; 32] = target_key
             .try_into()
             .map_err(|_| DartError::from(IDENTITY_KEY_LENGTH_MESSAGE.to_string()))?;
         self.handle
-            .prepare_identity_switch(target_key, target_contacts)
+            .prepare_identity_switch(target_key, target_contacts, parse_blocked(target_blocked))
             .await
             .map(|prepared| PreparedIdentitySwitch {
                 prepared: Some(prepared),
@@ -188,12 +190,13 @@ impl Telepathy {
         self.handle.shutdown().await;
     }
 
-    /// Sets the signing key and the contacts that belong to it. The manager dials
-    /// all of them when it starts.
+    /// Sets the signing key, and the contacts and blocked Peer IDs that belong to it. The
+    /// manager dials all contacts when it starts, except the blocked ones.
     pub async fn set_identity(
         &self,
         key: Vec<u8>,
         contacts: Vec<Contact>,
+        blocked: Vec<String>,
     ) -> Result<(), DartError> {
         self.handle
             .set_identity(
@@ -201,6 +204,7 @@ impl Telepathy {
                     .try_into()
                     .map_err(|_| DartError::from(IDENTITY_KEY_LENGTH_MESSAGE.to_string()))?),
                 contacts,
+                parse_blocked(blocked),
             )
             .await
             .map_err(DartError::from)
@@ -217,6 +221,21 @@ impl Telepathy {
     /// running.
     pub async fn stop_session(&self, contact: &Contact) {
         self.handle.stop_session(contact).await
+    }
+
+    /// Removes the contact and refuses the peer until `unblock_peer`, directly and in
+    /// rooms. The call, room or join it is in ends as if the user hung up, without an
+    /// event, and is over when this returns.
+    pub async fn block_peer(&self, peer_id: String) -> Result<(), DartError> {
+        self.handle.block_peer(parse_peer_id(&peer_id)?).await;
+        Ok(())
+    }
+
+    /// Lets the peer be added again. This does not make it a contact.
+    #[frb(sync)]
+    pub fn unblock_peer(&self, peer_id: String) -> Result<(), DartError> {
+        self.handle.unblock_peer(parse_peer_id(&peer_id)?);
+        Ok(())
     }
 
     /// Blocks while an audio test is running
@@ -348,6 +367,25 @@ pub(crate) fn frontend_handler(on_event: DartEventHandler) -> EventHandler {
     })
 }
 
+fn parse_peer_id(peer_id: &str) -> Result<PublicKey, DartError> {
+    peer_id
+        .parse()
+        .map_err(|_| ErrorKind::InvalidContactFormat.into())
+}
+
+/// Skips entries that are not Peer IDs. No peer can connect under one of those, and an
+/// error would keep the whole profile offline.
+fn parse_blocked(peer_ids: Vec<String>) -> Vec<PublicKey> {
+    peer_ids
+        .iter()
+        .filter_map(|peer_id| {
+            parse_peer_id(peer_id)
+                .inspect_err(|_| warn!(event = "blocked_peer_id_invalid"))
+                .ok()
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::utils::{generate_keys, peer_id_from_key, validate_peer_id};
@@ -453,7 +491,10 @@ mod tests {
             .await
             .expect("nothing waits for a manager that was never started");
         let (_, key) = generate_keys();
-        telepathy.set_identity(key, vec![contact()]).await.unwrap();
+        telepathy
+            .set_identity(key, vec![contact()], Vec::new())
+            .await
+            .unwrap();
         telepathy.start_manager().await;
         let mut wait_for = async |expected: fn(&ManagerState) -> bool| {
             timeout(Duration::from_secs(20), async {
@@ -499,9 +540,13 @@ mod tests {
         let (telepathy, _events) = telepathy(loopback());
         for length in [0, 31, 33] {
             let key = vec![1; length];
-            let identity = telepathy.set_identity(key.clone(), Vec::new()).await;
+            let identity = telepathy
+                .set_identity(key.clone(), Vec::new(), Vec::new())
+                .await;
             assert_eq!(identity.unwrap_err().message, IDENTITY_KEY_LENGTH_MESSAGE);
-            let switch = telepathy.prepare_identity_switch(key, Vec::new()).await;
+            let switch = telepathy
+                .prepare_identity_switch(key, Vec::new(), Vec::new())
+                .await;
             assert_eq!(switch.err().unwrap().message, IDENTITY_KEY_LENGTH_MESSAGE);
         }
         assert!(
@@ -622,7 +667,7 @@ mod tests {
         let (peer_id, key) = generate_keys();
 
         telepathy
-            .set_identity(key, vec![known.clone()])
+            .set_identity(key, vec![known.clone()], Vec::new())
             .await
             .unwrap();
         assert_eq!(runtime.peer_id().await.to_string(), peer_id);
@@ -634,7 +679,7 @@ mod tests {
         let (_, other_key) = generate_keys();
         let contacts = vec![of_the_other_profile.clone()];
         let mut switch = telepathy
-            .prepare_identity_switch(other_key, contacts)
+            .prepare_identity_switch(other_key, contacts, Vec::new())
             .await
             .unwrap();
         assert!(

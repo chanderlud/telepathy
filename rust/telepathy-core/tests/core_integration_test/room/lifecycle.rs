@@ -4453,7 +4453,7 @@ async fn a_room_that_ends_with_its_manager_lifetime_is_reported() {
 
     client
         .telepathy
-        .set_identity(&SecretKey::generate().to_bytes(), vec![])
+        .set_identity(&SecretKey::generate().to_bytes(), vec![], vec![])
         .await
         .unwrap();
 
@@ -4558,7 +4558,7 @@ async fn a_room_that_closes_slowly_reports_its_end_once_at_shutdown() {
 
     client
         .telepathy
-        .set_identity(&SecretKey::generate().to_bytes(), vec![])
+        .set_identity(&SecretKey::generate().to_bytes(), vec![], vec![])
         .await
         .unwrap();
     let closing = microphone.clone();

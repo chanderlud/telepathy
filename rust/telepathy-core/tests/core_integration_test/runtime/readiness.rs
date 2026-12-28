@@ -85,7 +85,10 @@ async fn restart_manager_returns_setup_failure_when_endpoint_cannot_bind() {
     let handle = mock_handle(&runtime_config(port), ManagerLifecycle::Restartable);
     let identity = SecretKey::generate();
 
-    match handle.set_identity(&identity.to_bytes(), Vec::new()).await {
+    match handle
+        .set_identity(&identity.to_bytes(), Vec::new(), Vec::new())
+        .await
+    {
         Ok(()) => {}
         Err(error) => panic!("failed to install test identity: {error}"),
     }
@@ -122,7 +125,10 @@ async fn start_manager_and_waits_for_runtime_application() {
     );
     let identity = SecretKey::generate();
 
-    match handle.set_identity(&identity.to_bytes(), Vec::new()).await {
+    match handle
+        .set_identity(&identity.to_bytes(), Vec::new(), Vec::new())
+        .await
+    {
         Ok(()) => {}
         Err(error) => panic!("failed to install test identity: {error}"),
     }
@@ -158,7 +164,10 @@ async fn blocked_active_callback_does_not_block_shutdown_after_runtime_is_ready(
     );
     let identity = SecretKey::generate();
 
-    match handle.set_identity(&identity.to_bytes(), Vec::new()).await {
+    match handle
+        .set_identity(&identity.to_bytes(), Vec::new(), Vec::new())
+        .await
+    {
         Ok(()) => {}
         Err(error) => panic!("failed to install test identity: {error}"),
     }
@@ -187,7 +196,10 @@ async fn restart_manager_returns_superseded_when_identity_changes_before_setup()
     );
     let identity = SecretKey::generate();
 
-    match handle.set_identity(&identity.to_bytes(), Vec::new()).await {
+    match handle
+        .set_identity(&identity.to_bytes(), Vec::new(), Vec::new())
+        .await
+    {
         Ok(()) => {}
         Err(error) => panic!("failed to install test identity: {error}"),
     }
@@ -207,7 +219,7 @@ async fn restart_manager_returns_superseded_when_identity_changes_before_setup()
 
     let replacement_identity = SecretKey::generate();
     match handle
-        .set_identity(&replacement_identity.to_bytes(), Vec::new())
+        .set_identity(&replacement_identity.to_bytes(), Vec::new(), Vec::new())
         .await
     {
         Ok(()) => {}
@@ -243,7 +255,10 @@ async fn restart_manager_returns_stopped_when_shutdown_interrupts_setup() {
     );
     let identity = SecretKey::generate();
 
-    match handle.set_identity(&identity.to_bytes(), Vec::new()).await {
+    match handle
+        .set_identity(&identity.to_bytes(), Vec::new(), Vec::new())
+        .await
+    {
         Ok(()) => {}
         Err(error) => panic!("failed to install test identity: {error}"),
     }
@@ -297,7 +312,7 @@ async fn prepared_token_commits_origin_runtime_after_origin_revision_applies() {
     let target_identity = SecretKey::generate();
 
     match handle
-        .set_identity(&initial_identity.to_bytes(), Vec::new())
+        .set_identity(&initial_identity.to_bytes(), Vec::new(), Vec::new())
         .await
     {
         Ok(()) => {}
@@ -307,7 +322,7 @@ async fn prepared_token_commits_origin_runtime_after_origin_revision_applies() {
     gate.wait_entered().await;
 
     let prepared = match handle
-        .prepare_identity_switch(target_identity.to_bytes(), Vec::new())
+        .prepare_identity_switch(target_identity.to_bytes(), Vec::new(), Vec::new())
         .await
     {
         Ok(prepared) => prepared,
@@ -343,7 +358,10 @@ async fn try_start_session_waits_for_runtime_then_dials() {
     );
     let identity = SecretKey::generate();
 
-    match handle.set_identity(&identity.to_bytes(), Vec::new()).await {
+    match handle
+        .set_identity(&identity.to_bytes(), Vec::new(), Vec::new())
+        .await
+    {
         Ok(()) => {}
         Err(error) => panic!("failed to install test identity: {error}"),
     }
@@ -398,7 +416,7 @@ async fn stalled_starting_manager() -> (RecordingHandle, Gate) {
         ManagerLifecycle::StartingGate(gate.clone()),
     );
     handle
-        .set_identity(&SecretKey::generate().to_bytes(), Vec::new())
+        .set_identity(&SecretKey::generate().to_bytes(), Vec::new(), Vec::new())
         .await
         .expect("install initial identity");
     handle.start_manager().await;
@@ -411,7 +429,7 @@ async fn stalled_starting_manager() -> (RecordingHandle, Gate) {
 async fn prepare_replacement(handle: &RecordingHandle) -> PreparedIdentitySwitch {
     timeout(
         TEST_TIMEOUT,
-        handle.prepare_identity_switch(SecretKey::generate().to_bytes(), Vec::new()),
+        handle.prepare_identity_switch(SecretKey::generate().to_bytes(), Vec::new(), Vec::new()),
     )
     .await
     .expect("prepare must finish while the session start is still blocked")

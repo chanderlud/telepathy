@@ -1,0 +1,55 @@
+name: Sync legal documents
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - PRIVACY.md
+      - docs/TERMS.md
+      - .github/workflows/sync-legal.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time, so an older version never replaces a newer one.
+concurrency:
+  group: sync-legal
+
+jobs:
+  sync:
+    name: Copy the terms and privacy policy to telepathy.nexus
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: master
+          path: telepathy
+
+      # The key is a deploy key that can only write to the website's repository.
+      # Cloudflare builds and deploys the site when its main branch changes.
+      - uses: actions/checkout@v7
+        with:
+          repository: chanderlud/telepathy-nexus
+          ssh-key: ${{ secrets.WEBSITE_DEPLOY_KEY }}
+          path: website
+
+      - name: Copy the documents
+        run: |
+          set -euo pipefail
+          source="$(git -C telepathy rev-parse HEAD)"
+          mkdir -p website/content/legal
+          cp telepathy/PRIVACY.md website/content/legal/privacy-policy.md
+          cp telepathy/docs/TERMS.md website/content/legal/terms.md
+          cd website
+          git add content/legal
+          if git diff --cached --quiet; then
+            echo "The website already has both documents."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --message "Update the terms and privacy policy" \
+            --message "Copied from chanderlud/telepathy@$source."
+          git push

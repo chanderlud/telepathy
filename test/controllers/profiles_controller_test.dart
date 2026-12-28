@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show min;
 import 'dart:typed_data';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -384,6 +385,7 @@ void main() {
         'gamma-peerId',
         'gamma-contacts',
         'gamma-rooms',
+        'gamma-blocked',
         'gamma-nickname',
       ],
     );
@@ -711,9 +713,122 @@ void main() {
           <String>['home']);
     });
   });
+
+  group('blocked peers', () {
+    Future<ProfilesController> reload() async {
+      final ProfilesController controller = ProfilesController(
+        storage: const FlutterSecureStorage(),
+        options: SharedPreferencesAsync(),
+        roomHasher: _roomHash,
+      );
+      await controller.init(const <String>[]);
+      return controller;
+    }
+
+    test('a block outlives a restart and stays with its profile', () async {
+      final fixture = await _fixture();
+      final ProfilesController controller = fixture.controller;
+      final _Telepathy telepathy = fixture.telepathy;
+      final String friend = generateKeys().$1;
+      final String stranger = generateKeys().$1;
+      controller.addContact('Zoë Okafor-Ståhl', friend, telepathy: telepathy);
+      final Room room =
+          controller.addRoom('Friday Retro', <String>[friend, stranger]);
+
+      await controller.blockPeer(friend, telepathy: telepathy);
+      await controller.blockPeer(stranger, telepathy: telepathy);
+
+      expect(telepathy.blocks, <String>['block $friend', 'block $stranger']);
+      expect(controller.contacts, isEmpty);
+      expect(controller.rooms[room.id]?.peerIds, <String>[friend, stranger]);
+
+      final ProfilesController restarted = await reload();
+      expect(restarted.blocked,
+          <String, String?>{friend: 'Zoë Okafor-Ståhl', stranger: null});
+      expect(restarted.contacts, isEmpty);
+      expect(restarted.profiles['beta']!.blocked, isEmpty);
+
+      await restarted.switchActiveProfile('beta', telepathy: telepathy);
+      expect(telepathy.switchedBlocked, isEmpty);
+      await restarted.switchActiveProfile('alpha', telepathy: telepathy);
+      expect(telepathy.switchedBlocked, <String>[friend, stranger]);
+
+      await restarted.unblockPeer(friend, telepathy: telepathy);
+      expect(telepathy.blocks.last, 'unblock $friend');
+      expect((await reload()).blocked.keys, <String>[stranger]);
+
+      await restarted.removeProfile('alpha', telepathy: telepathy);
+      expect(await fixture.storage.read(key: 'alpha-blocked'), isNull);
+    });
+
+    test('finds a peer whose ID is written another way', () async {
+      final fixture = await _fixture();
+      final String peerId = generateKeys().$1;
+      final String base32 = _base32(peerId);
+      expect(fixture.controller.isValidPeerId(base32), isTrue);
+
+      await fixture.controller.blockPeer(base32, telepathy: fixture.telepathy);
+
+      expect(fixture.controller.blocked.keys, <String>[peerId]);
+      expect(
+          fixture.controller.blockedAmong(<String>[base32]), <String>[peerId]);
+    });
+
+    test('a contact that is also blocked is not loaded', () async {
+      final fixture = await _fixture();
+      final String friend = generateKeys().$1;
+      fixture.controller
+          .addContact('Mei Tanaka', friend, telepathy: fixture.telepathy);
+      await fixture.controller.saveRooms();
+      // The app stopped between saving the block and saving the contacts.
+      await fixture.storage
+          .write(key: 'alpha-blocked', value: jsonEncode({friend: {}}));
+
+      final ProfilesController restarted = await reload();
+
+      expect(restarted.blocked.keys, <String>[friend]);
+      expect(restarted.contacts, isEmpty);
+    });
+
+    test('a block during a profile switch stays with the profile it was for',
+        () async {
+      final fixture = await _fixture();
+      final String peerId = generateKeys().$1;
+      fixture.telepathy.pausePrepare();
+      final Future<void> switching = fixture.controller
+          .switchActiveProfile('beta', telepathy: fixture.telepathy);
+      await fixture.telepathy.prepareEntered.future;
+
+      final Future<void> blocking =
+          fixture.controller.blockPeer(peerId, telepathy: fixture.telepathy);
+      fixture.telepathy.releasePrepare();
+      await switching;
+      await blocking;
+
+      expect(fixture.telepathy.blocks, isEmpty);
+      final ProfilesController restarted = await reload();
+      expect(restarted.profiles['alpha']!.blocked.keys, <String>[peerId]);
+      expect(restarted.profiles['beta']!.blocked, isEmpty);
+    });
+  });
 }
 
 String _roomHash({required List<String> peers}) => peers.join('|');
+
+/// The other form in which the backend reads the hexadecimal [peerId].
+String _base32(String peerId) {
+  const String alphabet = 'abcdefghijklmnopqrstuvwxyz234567';
+  final String bits = <String>[
+    for (int i = 0; i < peerId.length; i++)
+      int.parse(peerId[i], radix: 16).toRadixString(2).padLeft(4, '0'),
+  ].join();
+  return <String>[
+    for (int i = 0; i < bits.length; i += 5)
+      alphabet[int.parse(
+          bits.substring(i, min(i + 5, bits.length)).padRight(5, '0'),
+          radix: 2)],
+  ].join();
+}
 
 Future<
     ({
@@ -777,6 +892,10 @@ class _Telepathy implements Telepathy {
 
   /// The peer id and nickname of each contact given to `updateContact`.
   final List<(String, String)> updated = <(String, String)>[];
+
+  /// The calls to `blockPeer` and `unblockPeer`, in order.
+  final List<String> blocks = <String>[];
+  List<String>? switchedBlocked;
   Object? prepareError;
   Object? commitError;
   void Function()? onCommit;
@@ -793,11 +912,13 @@ class _Telepathy implements Telepathy {
   @override
   Future<PreparedIdentitySwitch> prepareIdentitySwitch(
       {required List<int> targetKey,
-      required List<Contact> targetContacts}) async {
+      required List<Contact> targetContacts,
+      required List<String> targetBlocked}) async {
     if (!prepareEntered.isCompleted) prepareEntered.complete();
     await _prepareRelease?.future;
     final error = prepareError;
     if (error != null) throw error;
+    switchedBlocked = targetBlocked;
     return _Prepared(() => disposals += 1, _commit);
   }
 
@@ -813,6 +934,13 @@ class _Telepathy implements Telepathy {
   @override
   void updateContact({required Contact contact}) =>
       updated.add((contact.peerId(), contact.nickname()));
+
+  @override
+  Future<void> blockPeer({required String peerId}) async =>
+      blocks.add('block $peerId');
+
+  @override
+  void unblockPeer({required String peerId}) => blocks.add('unblock $peerId');
 
   @override
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

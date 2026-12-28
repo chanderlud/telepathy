@@ -420,7 +420,10 @@ mod tests {
             });
             assert!(handle.runtime.mark_manager_started());
             let key = SecretKey::generate();
-            handle.runtime.set_identity(key.clone(), contacts).await;
+            handle
+                .runtime
+                .set_identity(key.clone(), contacts, vec![])
+                .await;
             Self {
                 target: handle.runtime.desired_runtime().unwrap(),
                 endpoint: endpoint(key).await,
@@ -495,7 +498,7 @@ mod tests {
         let runtime = &handle.runtime;
         assert!(runtime.mark_manager_started());
         let key = SecretKey::generate();
-        runtime.set_identity(key.clone(), vec![]).await;
+        runtime.set_identity(key.clone(), vec![], vec![]).await;
         let target = runtime.desired_runtime().unwrap();
         let endpoint = endpoint(key).await;
         let contact = contact("Bob Okafor");

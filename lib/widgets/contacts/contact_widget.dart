@@ -10,6 +10,7 @@ import 'package:telepathy/core/rust/types.dart';
 
 import 'call_start_lifecycle.dart';
 import 'contact_row_style.dart';
+import 'peer_menu.dart';
 import 'package:telepathy/ui/ui.dart';
 
 class ContactWidget extends StatefulWidget {
@@ -76,9 +77,20 @@ class ContactWidgetState extends State<ContactWidget> {
           return TpDialog(
             semanticLabel: 'Edit Contact',
             title: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text('Edit Contact'),
+                const Expanded(child: Text('Edit Contact')),
+                PeerMenu(
+                  peerId: widget.contact.peerId(),
+                  onBlocked: () {
+                    if (context.mounted) Navigator.pop(context);
+                  },
+                  builder: (BuildContext context, VoidCallback toggle) =>
+                      TpIconButton(
+                    onPressed: toggle,
+                    tooltip: 'More options',
+                    icon: const TpIcon(TpIcons.more),
+                  ),
+                ),
                 TpIconButton(
                   onPressed: () async {
                     // Deleting a pending target would remove the only hangup

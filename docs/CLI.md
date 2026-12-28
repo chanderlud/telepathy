@@ -48,9 +48,11 @@ For unit variants, `args` may be `{}` or may be omitted.
 
 | `cmd` | `args` fields |
 |---|---|
-| `set_identity` | `key_b64: string` (standard base64 of the raw key bytes) |
+| `set_identity` | `key_b64: string` (standard base64 of the raw key bytes), `blocked?: [string]` (peer IDs this identity has blocked, default none; replaces the previous identity's list) |
 | `add_contact` | `id: string`, `nickname: string`, `peer_id: string`. The same `id` again updates the contact. A second `id` for a peer that already has one is refused |
 | `remove_contact` | `id: string`. Deletes the contact as the app does, which ends its session. A peer that is not a contact is refused when it dials |
+| `block_peer` | `peer_id: string`. Blocks the peer as the app does. Deletes its contact, ends its session and any call or room it is in, and refuses it until `unblock_peer` |
+| `unblock_peer` | `peer_id: string`. The peer can be added as a contact again |
 | `start_manager` | _(none)_ |
 | `restart_manager` | _(none)_ |
 | `shutdown` | _(none)_ |

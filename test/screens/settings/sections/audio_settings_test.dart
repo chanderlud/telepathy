@@ -1113,10 +1113,10 @@ class _FakeTelepathy implements Telepathy {
   Future<void> restartManager() async {}
 
   @override
-  Future<PreparedIdentitySwitch> prepareIdentitySwitch({
-    required List<int> targetKey,
-    required List<Contact> targetContacts,
-  }) async =>
+  Future<PreparedIdentitySwitch> prepareIdentitySwitch(
+          {required List<int> targetKey,
+          required List<Contact> targetContacts,
+          required List<String> targetBlocked}) async =>
       throw UnimplementedError();
 
   @override
@@ -1140,7 +1140,9 @@ class _FakeTelepathy implements Telepathy {
 
   @override
   Future<void> setIdentity(
-      {required List<int> key, required List<Contact> contacts}) async {}
+      {required List<int> key,
+      required List<Contact> contacts,
+      required List<String> blocked}) async {}
 
   @override
   void updateContact({required Contact contact}) {}
@@ -1225,4 +1227,10 @@ class _FakeTelepathy implements Telepathy {
 
   @override
   Future<void> stopSession({required Contact contact}) async {}
+
+  @override
+  Future<void> blockPeer({required String peerId}) async {}
+
+  @override
+  void unblockPeer({required String peerId}) {}
 }

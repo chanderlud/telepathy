@@ -10,6 +10,7 @@ import 'package:telepathy/screens/settings/header.dart';
 import 'package:telepathy/screens/settings/logs.dart';
 import 'package:telepathy/screens/settings/menu.dart';
 import 'package:telepathy/screens/settings/sections/audio_video.dart';
+import 'package:telepathy/screens/settings/sections/blocked_peers.dart';
 import 'package:telepathy/screens/settings/sections/general.dart';
 import 'package:telepathy/screens/settings/sections/networking.dart';
 import 'package:telepathy/screens/settings/sections/overlay.dart';
@@ -20,6 +21,7 @@ enum SettingsSection {
   general,
   audioVideo,
   profiles,
+  blockedPeers,
   networking,
   logs,
   overlay,
@@ -185,6 +187,8 @@ class SettingsPageState extends State<SettingsPage>
                                   ),
                                 SettingsSection.profiles =>
                                   const ProfileSettings(),
+                                SettingsSection.blockedPeers =>
+                                  const BlockedPeersSettings(),
                                 SettingsSection.networking =>
                                   NetworkSettingsSection(
                                       key: _key, constraints: constraints),

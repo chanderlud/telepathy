@@ -151,6 +151,7 @@ void main() {
           keypair: List<int>.filled(ProfilesController.identityKeyLength, 7),
           contacts: <String, Contact>{},
           rooms: <String, Room>{},
+          blocked: <String, String?>{},
         ),
       };
     addTearDown(profiles.dispose);

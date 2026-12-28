@@ -17,6 +17,7 @@ use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::overlay::Overlay;
 use telepathy_core::types::{
     CodecConfig, Contact, DnsSettings, IDENTITY_KEY_LENGTH_MESSAGE, NetworkConfig, NetworkSettings,
+    PublicKey,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
@@ -471,7 +472,7 @@ where
 
     let telepathy = shared;
     match envelope.cmd {
-        Command::SetIdentity { key_b64 } => {
+        Command::SetIdentity { key_b64, blocked } => {
             let decoded = match base64::engine::general_purpose::STANDARD.decode(key_b64) {
                 Ok(value) => value,
                 Err(err) => {
@@ -485,8 +486,16 @@ where
                     return CommandOutcome::AckErr(IDENTITY_KEY_LENGTH_MESSAGE.to_string());
                 }
             };
+            let blocked = match blocked
+                .iter()
+                .map(|peer_id| parse_peer_id(peer_id))
+                .collect()
+            {
+                Ok(blocked) => blocked,
+                Err(error) => return CommandOutcome::AckErr(error),
+            };
             match telepathy
-                .set_identity(&key, Vec::new())
+                .set_identity(&key, Vec::new(), blocked)
                 .await
                 .map_err(|error| error.to_string())
             {
@@ -530,6 +539,24 @@ where
                 CommandOutcome::AckOk
             }
             None => CommandOutcome::AckErr(format!("unknown contact_id: {id}")),
+        },
+        Command::BlockPeer { peer_id } => match parse_peer_id(&peer_id) {
+            Ok(peer) => {
+                hub.contacts
+                    .write()
+                    .await
+                    .retain(|_, contact| contact.get_peer_id() != peer);
+                telepathy.block_peer(peer).await;
+                CommandOutcome::AckOk
+            }
+            Err(error) => CommandOutcome::AckErr(error),
+        },
+        Command::UnblockPeer { peer_id } => match parse_peer_id(&peer_id) {
+            Ok(peer) => {
+                telepathy.unblock_peer(peer);
+                CommandOutcome::AckOk
+            }
+            Err(error) => CommandOutcome::AckErr(error),
         },
         Command::StartManager => unreachable!("handled before taking the read lock"),
         Command::RestartManager => match telepathy
@@ -708,6 +735,12 @@ async fn contact_by_id(hub: &Hub, contact_id: &str) -> std::result::Result<Conta
         .get(contact_id)
         .cloned()
         .ok_or_else(|| format!("unknown contact_id: {contact_id}"))
+}
+
+fn parse_peer_id(peer_id: &str) -> std::result::Result<PublicKey, String> {
+    peer_id
+        .parse()
+        .map_err(|_| format!("invalid peer_id: {peer_id}"))
 }
 
 fn send_ack_ok(tx: &tokio::sync::mpsc::UnboundedSender<OutputLine>, id: String) {

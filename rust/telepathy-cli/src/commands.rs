@@ -15,6 +15,9 @@ pub struct ChatAttachment {
 pub enum Command {
     SetIdentity {
         key_b64: String,
+        /// Peer IDs the profile has blocked, as the app loads them with it.
+        #[serde(default)]
+        blocked: Vec<String>,
     },
     AddContact {
         id: String,
@@ -24,6 +27,13 @@ pub enum Command {
     /// Deletes the contact as the app does, which also ends its session.
     RemoveContact {
         id: String,
+    },
+    /// Blocks the peer as the app does, which also deletes its contact.
+    BlockPeer {
+        peer_id: String,
+    },
+    UnblockPeer {
+        peer_id: String,
     },
     StartManager,
     RestartManager,

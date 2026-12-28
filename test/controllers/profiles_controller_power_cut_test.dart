@@ -137,7 +137,8 @@ class _Telepathy extends Fake implements Telepathy {
   @override
   Future<PreparedIdentitySwitch> prepareIdentitySwitch(
           {required List<int> targetKey,
-          required List<Contact> targetContacts}) async =>
+          required List<Contact> targetContacts,
+          required List<String> targetBlocked}) async =>
       _Switch();
 
   @override

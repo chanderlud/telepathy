@@ -535,7 +535,7 @@ async fn a_room_published_between_two_manager_lifetimes_ends_at_shutdown() {
 
     client
         .telepathy
-        .set_identity(&SecretKey::generate().to_bytes(), Vec::new())
+        .set_identity(&SecretKey::generate().to_bytes(), Vec::new(), Vec::new())
         .await
         .unwrap();
     timeout(ORPHAN_STEP_BOUND, second_start.wait_entered())
@@ -787,7 +787,7 @@ async fn manager_iteration_change_during_input_setup_preserves_hangup() {
     let replacement = timeout(ORPHAN_STEP_BOUND, async {
         client
             .telepathy
-            .set_identity(&key.to_bytes(), Vec::new())
+            .set_identity(&key.to_bytes(), Vec::new(), Vec::new())
             .await
             .unwrap();
         client.telepathy.join_room(vec![]).await

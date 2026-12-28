@@ -165,6 +165,7 @@ Future<void> startBackend(
     contacts: profiles.contacts.values
         .map((Contact contact) => contact.pubClone())
         .toList(),
+    blocked: profiles.blocked.keys.toList(),
   );
   await telepathy.startManager();
 

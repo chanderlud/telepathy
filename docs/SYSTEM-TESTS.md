@@ -37,8 +37,9 @@ sudo apt-get install slirp4netns
 Docker socket access remains host-root-equivalent even though this path does not call
 `sudo`.
 
-Privileged mode additionally requires non-interactive `sudo`; invoke the wrapper as
-the normal runner user so Compose and certificate generation remain caller-owned.
+The privileged CI mode additionally requires non-interactive `sudo`; the workflow invokes
+the wrapper as the normal runner user so Compose and certificate generation remain
+caller-owned.
 
 ## Enable Unprivileged Namespaces
 
@@ -54,17 +55,11 @@ EOF
 sudo sysctl --system
 ```
 
-Ubuntu may also restrict unprivileged user namespaces through AppArmor. Prefer an
-AppArmor allowlist for this runner when policy requires one. If the administrator
-accepts the global setting:
-
-```sh
-sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-sudo tee /etc/sysctl.d/99-telepathy-userns-apparmor.conf >/dev/null <<'EOF'
-kernel.apparmor_restrict_unprivileged_userns=0
-EOF
-sudo sysctl --system
-```
+Ubuntu also restricts unprivileged user namespaces through AppArmor. IQON Coder
+workspaces allow them for `unshare` with an AppArmor profile. The
+[host setup](../.agents/skills/system-tests/references/host-setup.md) of the
+system-tests skill has the profile for other Ubuntu 24.04 hosts and for older
+workspaces.
 
 Validate the host after installing `slirp4netns`:
 
@@ -74,8 +69,9 @@ sysctl kernel.unprivileged_userns_clone user.max_user_namespaces \
 system-tests/run-in-user-namespace.sh
 ```
 
-Successful validation prints `namespace preflight passed`. If host policy cannot be
-changed, use the privileged path only on an authorized disposable host or CI runner.
+Successful validation prints `namespace preflight passed`. Do not start this runner or
+`slirp4netns` as root to get around host policy. As root, the sandbox of `slirp4netns`
+can unmount `/dev` and `/sys` paths for the whole host.
 
 ## Local Agent Run
 
@@ -109,7 +105,7 @@ machine at the same time. One run could stop the other's services.
 
 ## Privileged CI Run
 
-From repository root:
+Only the GitHub Actions workflow uses this path:
 
 ```sh
 SYSTEM_TEST_ARTIFACTS_DIR=system-tests/artifacts \
@@ -219,8 +215,7 @@ success.
 ## Troubleshooting
 
 - `uid_map ... Operation not permitted`: the host blocks unprivileged user
-  namespaces or AppArmor policy. Enable user namespaces, or use
-  `run-privileged.sh` where root is authorized.
+  namespaces or AppArmor policy. See Enable Unprivileged Namespaces.
 - `slirp4netns` missing or not ready: install it and inspect `slirp.log` in the
   printed run directory. Do not replace it with host networking in local mode.
 - Compose startup failure: inspect `relay.log` and `dns.log`; check fixed ports

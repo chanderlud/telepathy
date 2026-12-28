@@ -1092,7 +1092,7 @@ pub(super) async fn start_ready_manager<H>(
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     handle
-        .set_identity(&identity.to_bytes(), Vec::new())
+        .set_identity(&identity.to_bytes(), Vec::new(), Vec::new())
         .await
         .expect("configure client identity");
     // Contacts passed with the identity would be dialed at once. The tests

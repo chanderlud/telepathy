@@ -36,3 +36,8 @@ String roundToTotalDigits(double number) {
 
   return number.toStringAsFixed(fractionalDigits);
 }
+
+String truncatePeerId(String peerId) {
+  if (peerId.length <= 16) return peerId;
+  return '${peerId.substring(0, 8)}…${peerId.substring(peerId.length - 6)}';
+}

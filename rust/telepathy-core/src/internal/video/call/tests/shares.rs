@@ -322,7 +322,7 @@ impl MovingCaller {
         );
         let contact = Contact::new("Søren Ødegård".into(), client.id().to_string()).unwrap();
         handle
-            .set_identity(&server.secret_key().to_bytes(), vec![contact])
+            .set_identity(&server.secret_key().to_bytes(), vec![contact], vec![])
             .await
             .unwrap();
         let slot = handle.call_slot.clone();

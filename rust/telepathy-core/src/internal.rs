@@ -137,7 +137,7 @@ where
                 RoomSessions::new(Arc::clone(&directories)),
                 devices.clone(),
                 events.clone(),
-                runtime.stop_manager.clone(),
+                Arc::clone(&runtime),
             ),
             call_ports: CallPorts::new(call_slot.clone(), Arc::clone(&directories)),
             sessions: Sessions::new(
@@ -329,26 +329,33 @@ where
             debug!("ending room");
         } else if owner.direct_peer.is_some() {
             debug!("ending call");
-            self.call_slot.hang_up(owner.id(), |peer, offer_id| {
-                self.directories.record_withdrawn_offer(peer, offer_id);
-            });
+            self.hang_up(owner.id());
         } else {
             warn!("end_call failed to end anything");
             return;
         }
+        self.await_release(owner.id()).await;
+    }
 
-        // A stuck controller would keep the slot busy forever. Return anyway, and let it
-        // finish its teardown in the background.
+    fn hang_up(&self, call: CallId) {
+        self.call_slot.hang_up(call, |peer, offer_id| {
+            self.directories.record_withdrawn_offer(peer, offer_id);
+        });
+    }
+
+    /// Waits until `call` has left the slot. A stuck controller would keep the slot busy
+    /// forever, so this gives up after a while and lets it finish in the background.
+    async fn await_release(&self, call: CallId) {
         if timeout(
             END_CALL_SLOT_RELEASE_TIMEOUT,
-            self.call_slot.wait_for_release(owner),
+            self.call_slot.wait_until_over(call),
         )
         .await
         .is_err()
         {
             error!(
                 event = "end_call_slot_release_timeout",
-                owner = ?owner,
+                owner = ?call,
                 current = ?self.call_slot.snapshot(),
                 "end_call timed out waiting for call slot release; \
                  returning without confirmation",
@@ -434,11 +441,17 @@ where
         &self,
         target_key: [u8; 32],
         target_contacts: Vec<Contact>,
+        target_blocked: Vec<PublicKey>,
     ) -> Result<PreparedIdentitySwitch> {
         let target_identity = SecretKey::from_bytes(&target_key);
         validate_identity_switch_contacts(&target_contacts)?;
         self.runtime
-            .prepare_switch(&self.call_slot, target_identity, target_contacts)
+            .prepare_switch(
+                &self.call_slot,
+                target_identity,
+                target_contacts,
+                target_blocked,
+            )
             .await
     }
 
@@ -456,11 +469,16 @@ where
         info!("shutdown complete");
     }
 
-    /// Sets the signing key and the contacts that belong to it. The manager dials
-    /// all of them when it starts.
-    pub async fn set_identity(&self, key: &[u8; 32], contacts: Vec<Contact>) -> Result<()> {
+    /// Sets the signing key, and the contacts and blocked peers that belong to it. The
+    /// manager dials all contacts when it starts, except the blocked ones.
+    pub async fn set_identity(
+        &self,
+        key: &[u8; 32],
+        contacts: Vec<Contact>,
+        blocked: Vec<PublicKey>,
+    ) -> Result<()> {
         let identity = SecretKey::from_bytes(key);
-        self.runtime.set_identity(identity, contacts).await;
+        self.runtime.set_identity(identity, contacts, blocked).await;
         Ok(())
     }
 
@@ -474,17 +492,47 @@ where
     /// session keeps running and the runtime is not replaced.
     pub async fn stop_session(&self, contact: &Contact) {
         self.runtime.retire_contact(contact.peer_id);
-        if let Err(error) = self.audio.reset_peer_output_volume(&contact.peer_id) {
+        self.disconnect(contact.peer_id).await;
+    }
+
+    /// Removes the contact and refuses the peer until [`Self::unblock_peer`], directly and
+    /// in rooms. The call, room or join it is in ends as if the user hung up, without an
+    /// event, and is over when this returns.
+    pub async fn block_peer(&self, peer: PublicKey) {
+        self.runtime.block_peer(peer);
+        let owner = self.call_slot.snapshot();
+        let ended = if owner.direct_peer == Some(peer) {
+            self.hang_up(owner.id());
+            Some(owner.id())
+        } else {
+            self.rooms.end_with_member(&peer).await
+        };
+        // Disconnects before the wait, so a stuck call cannot keep the peer connected.
+        self.disconnect(peer).await;
+        if let Some(call) = ended {
+            self.await_release(call).await;
+        }
+    }
+
+    /// Lets the peer be added again. This does not make it a contact.
+    pub fn unblock_peer(&self, peer: PublicKey) {
+        self.runtime.unblock_peer(peer);
+    }
+
+    /// Ends the peer's session and whatever waits for one. The runtime has to refuse the
+    /// peer first, or it could connect again at once.
+    async fn disconnect(&self, peer: PublicKey) {
+        if let Err(error) = self.audio.reset_peer_output_volume(&peer) {
             error!("reset_peer_output_volume failed: {}", error);
         }
         // The directory removes the entry and releases its pending call in one turn,
         // so a replacement that has already been published keeps its slot.
         if let Some(directory) = self.directories.get()
-            && let Some(session) = directory.stop_peer(contact.peer_id).await
+            && let Some(session) = directory.stop_peer(peer).await
         {
             session.teardown().await;
         }
-        self.directories.forget_hang_ups(contact.peer_id);
+        self.directories.forget_hang_ups(peer);
         self.rooms.request_reconcile();
     }
 
