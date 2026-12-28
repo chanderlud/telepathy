@@ -82,6 +82,13 @@ void main() {
     expect(shownOrder(tester), <String>['Chloé', 'Ngozi', 'Yusuf']);
   });
 
+  testWidgets('capital letters make no difference to the order',
+      (WidgetTester tester) async {
+    await open(tester, <String>['Zoë', 'ada', 'Bashir']);
+
+    expect(shownOrder(tester), <String>['ada', 'Bashir', 'Zoë']);
+  });
+
   testWidgets('a rename moves the contact to its new place',
       (WidgetTester tester) async {
     final Harness harness = await open(tester, <String>['Amélie', 'Bashir']);
