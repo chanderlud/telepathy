@@ -150,6 +150,7 @@ async def _smoke(build: Path, chrome: str) -> tuple[int, str]:
     [
         (FIRST_FRAME, 0, "removed the startup spinner"),
         (FIRST_FRAME + "throw new Error('no audio');", 0, "Browser error: no audio"),
+        (FIRST_FRAME + "console.error('no audio');", 0, "removed the startup spinner"),
         (
             "const script = document.createElement('script');"
             "script.src = 'https://fonts.example.com/font.js';"
@@ -160,7 +161,14 @@ async def _smoke(build: Path, chrome: str) -> tuple[int, str]:
         ("throw new Error('core trapped');", 1, "core trapped"),
         ("document.body.append(document.createElement('flutter-view'));", 1, "telepathy-loader"),
     ],
-    ids=["starts", "error after the start", "forbidden source", "no view", "no first frame"],
+    ids=[
+        "starts",
+        "error after the start",
+        "console error",
+        "forbidden source",
+        "no view",
+        "no first frame",
+    ],
 )
 async def test_smoke_check_tells_a_build_that_starts_from_one_that_does_not(
     browser: Browser, web_build, bootstrap: str, status: int, said: str
@@ -176,3 +184,14 @@ async def test_smoke_check_tells_a_build_that_starts_from_one_that_does_not(
 async def test_smoke_check_names_a_missing_browser(web_build) -> None:
     status, output = await _smoke(web_build(), "no-such-chrome")
     assert (status, output.strip()) == (1, "Chrome executable not found: no-such-chrome")
+
+
+async def test_smoke_check_refuses_headers_with_a_second_rule(web_build) -> None:
+    build = web_build()
+    with (build / "_headers").open("a", encoding="utf-8") as headers:
+        headers.write("/assets/*\n  Cache-Control: no-store\n")
+
+    status, output = await _smoke(build, "no-such-chrome")
+
+    assert status == 1
+    assert "Expected a single /* rule" in output
