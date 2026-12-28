@@ -11,14 +11,24 @@ from pathlib import Path
 import pytest
 
 from harness import process as harness_process
-from harness.process import CliProcess, _build_exec_args, kill_leftover_cli_processes
+from harness.process import (
+    CliProcess,
+    _build_exec_args,
+    kill_leftover_cli_processes,
+    start_all,
+    terminate_all,
+)
 
 FAKE_CLI = """#!{python}
 import json, os, signal, sys, time
 
 def say(value):
-    sys.stdout.write(value if isinstance(value, str) else json.dumps(value) + "\\n")
-    sys.stdout.flush()
+    # The signal handler says something too, and Python's own streams refuse to be
+    # entered twice.
+    if not isinstance(value, bytes):
+        value = (value if isinstance(value, str) else json.dumps(value) + "\\n").encode()
+    while value:
+        value = value[os.write(1, value):]
 
 with open({starts!r}, "a") as starts:
     starts.write(json.dumps({{"pid": os.getpid(), "args": sys.argv[1:]}}) + "\\n")
@@ -37,6 +47,10 @@ for line in sys.stdin:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     elif command == "noise":
         say("not json zoë\\n\\n[1, 2]\\n")
+        say(b"caf\\xe9\\n")
+        sys.stderr.buffer.write(b"caf\\xe9\\n")
+        say({{"kind": "event", "type": "statistics"}})
+        say({{"kind": "greeting", "type": "call_state"}})
         say("x" * (1024 * 1024 + 10) + "\\n")
         sys.stderr.write("y" * (1024 * 1024 + 10) + "\\nafter the long line\\n")
         sys.stderr.flush()
@@ -184,6 +198,7 @@ async def test_restarted_cli_starts_with_a_clean_record(make_actor) -> None:
     reply = await cli.send({"id": "after", "cmd": "echo"})
 
     first, second = actor.starts()
+    assert not Path(f"/proc/{first['pid']}").exists(), "the old CLI still runs"
     assert first["pid"] != second["pid"] == cli.pid
     assert first["args"] == second["args"]
     assert reply["id"] == "after"
@@ -202,6 +217,8 @@ async def test_output_that_is_no_reply_does_not_stop_the_reader(make_actor) -> N
     assert reply == {"kind": "ack", "id": "noise-1", "ok": True}
     noted = cli.stderr_lines()
     assert "invalid stdout json: not json zoë" in noted
+    assert "invalid stdout json: caf\ufffd" in noted
+    assert "caf\ufffd" in noted
     assert "stdout JSON is not an object: [1, 2]" in noted
     assert any(line.startswith("stdout line exceeded stream limit") for line in noted)
     assert any(line.startswith("stderr line exceeded stream limit") for line in noted)
@@ -209,6 +226,10 @@ async def test_output_that_is_no_reply_does_not_stop_the_reader(make_actor) -> N
     assert [line["id"] for line in cli.stdout_lines() if line["kind"] == "ack"] == [
         7, "someone-else", "noise-1",
     ]  # fmt: skip
+    # Only events reach those who wait for one.
+    assert (await cli.expect_event(lambda event: True, 5))["type"] == "statistics"
+    with pytest.raises(TimeoutError):
+        await cli.expect_event(lambda event: True, 0.1)
 
 
 async def test_exit_status_and_the_lines_before_it_are_reported(make_actor) -> None:
@@ -218,8 +239,9 @@ async def test_exit_status_and_the_lines_before_it_are_reported(make_actor) -> N
         await cli.send({"cmd": "exit", "args": {"code": 7}})
     assert await cli.wait_exit(5) == 7
     assert kill_leftover_cli_processes() == []
-    with pytest.raises(RuntimeError, match=r"stdout closed \(exit code 7\)"):
-        await cli.expect_event(lambda event: True, 5)
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match=r"stdout closed \(exit code 7\)"):
+            await cli.expect_event(lambda event: True, 5)
 
     running = await make_actor().start()
     with pytest.raises(TimeoutError):
@@ -288,3 +310,28 @@ async def test_failed_start_leaves_no_descriptor_and_no_cli(
     assert kill_leftover_cli_processes() == []
     await asyncio.sleep(0.1)
     assert descriptors() <= before
+
+async def test_group_that_fails_to_start_or_stop_is_reported_and_handled_in_full(make_actor) -> None:
+    class Stubborn(CliProcess):
+        async def terminate(self) -> None:
+            raise OSError("cannot stop")
+
+    class Unstartable(CliProcess):
+        async def start(self) -> None:
+            raise OSError("cannot start")
+
+    slow, stubborn, unstartable = (make_actor().cli for _ in range(3))
+    stubborn.__class__ = Stubborn
+    unstartable.__class__ = Unstartable
+
+    with pytest.raises(OSError, match="cannot start"):
+        await start_all([unstartable, slow, stubborn])
+    assert slow.is_running() and stubborn.is_running()
+    # It can stop by itself from here on.
+    await slow.expect_event(lambda event: event["type"] == "ready", 10)
+
+    with pytest.raises(OSError, match="cannot stop"):
+        await terminate_all([stubborn, slow])
+    assert not slow.is_running() and not stubborn.is_running()
+    assert slow._proc.returncode == 0, "the failure of one kept another from stopping"
+    assert kill_leftover_cli_processes() == []

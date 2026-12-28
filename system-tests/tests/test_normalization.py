@@ -34,3 +34,8 @@ def test_add_contact_legacy_fields_are_mapped() -> None:
         "nickname": "bob",
         "peer_id": "peer-123",
     }
+
+def test_add_contact_keeps_the_nickname_it_was_given() -> None:
+    command = {"cmd": "add_contact", "args": {"id": "bob", "nickname": "Bjørn", "peer_id": "ff"}}
+
+    assert _normalize_command_payload(command) == command
