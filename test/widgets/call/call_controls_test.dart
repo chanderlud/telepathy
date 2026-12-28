@@ -282,6 +282,31 @@ void main() {
     expect(telepathy.outputVolumes.last, -15);
   });
 
+  testWidgets(
+      'the header shows the status until a call is active, then its time',
+      (tester) async {
+    final state = StateController();
+    await _pumpControls(tester, state: state, player: FakeSoundPlayer());
+    expect(find.text('Inactive'), findsOneWidget);
+
+    state.setStatus('Connecting');
+    state.setPendingContact(_desktop);
+    await tester.pump();
+    expect(find.text('Connecting'), findsOneWidget);
+    expect(find.text('00:00:00'), findsNothing);
+
+    state.promotePendingCall();
+    await tester.pump();
+    expect(find.text('00:00:00'), findsOneWidget);
+    expect(find.text('Active'), findsNothing);
+
+    state.endOfCall();
+    await tester.pump();
+    expect(find.text('Inactive'), findsOneWidget);
+    expect(find.text('00:00:00'), findsNothing);
+    await tester.pump(const Duration(seconds: 1));
+  });
+
   group('a slider', () {
     late _SlowPreferences preferences;
     late _RecordingTelepathy telepathy;
