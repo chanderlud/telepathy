@@ -32,6 +32,8 @@ whose callbacks the test runs (`src/devices/scripted_device.rs`).
 | MS-AUDIO-15 | Bug | Low | `player.rs` | WAV files with an extensible format are refused | Fixed |
 | MS-AUDIO-16 | Bug | Low | core `media/controls.rs`, `player.rs` | A volume that is not finite plays as noise and leaves open streams silent for good | Fixed |
 | MS-AUDIO-17 | Bug | Low | core `types.rs` | Codec bits outside 2 to 8 make every peer refuse the call | Fixed |
+| MS-AUDIO-18 | Bug | Low | `player.rs` | A sound at another rate than the device loses its end and its fades | Fixed |
+| MS-AUDIO-19 | Bug | Low | `error.rs` | A buffer error hides its cause | Fixed |
 | MS-AUDIO-13 | Weak test | - | several | See [Tests](#tests) | Improved |
 
 Solution notes:
@@ -40,6 +42,7 @@ Solution notes:
 [audio rings](../../solutions/runtime-errors/audio-rings-hold-time-not-samples-2026-12-27.md) (06, 07, 08),
 [WAV chunks](../../solutions/runtime-errors/wav-samples-outside-the-data-chunk-2026-12-27.md) (05, 15),
 [levels](../../solutions/runtime-errors/audio-levels-without-a-finite-gain-2026-12-27.md) (16),
+[resampled sounds](../../solutions/runtime-errors/resampled-sounds-lost-their-end-2026-12-28.md) (18),
 [iOS speaker](../../solutions/runtime-errors/ios-speaker-override-with-an-unknown-value-2026-12-28.md) (12) and
 [codec bits](../../solutions/runtime-errors/codec-bits-that-peers-refuse-2026-12-28.md) (17).
 
@@ -271,6 +274,29 @@ failed with NaN bits in the header.
 used 2.0, because `clamp` in Dart turns NaN into the upper limit. Kimi found this in its review
 with a widget test. The Flutter area fixes it in `lib/`, and the page is wrong until that fix is in.
 
+### MS-AUDIO-18: resampled sounds lost their end and their fades
+
+**Mechanism.** The FFT resampler gives the sound out half a block late and keeps an incomplete
+last block. The player counted its position from the resampler's first frame and stopped at the
+last sample of the file.
+
+**Trigger.** Every shipped sound on a 48 kHz device, because they all have 44.1 kHz. From 44.1 to
+48 kHz a mono sound came 320 frames, or 6.7 ms, late. Of 9,600 samples, 208 more output frames
+were missing at the end, so 11 ms of the sound were not played. The fade-out was cut off, and in
+a sound of less than 0.7 s the fade-in was over before the sound began.
+
+**Reproduction.** `player::tests::a_resampled_sound_keeps_its_fades_and_its_end` compares each
+frame with its expected level for three pairs of rates. It failed with 10,240 of 10,448 frames.
+
+**Fix.** `0d9ed079`. It also counts frames in `f64`, so a sound of more than 2^24 output frames,
+5.8 minutes at 48 kHz, has its fade-out again. This was a candidate below before.
+
+### MS-AUDIO-19: a buffer error without a cause
+
+`ProcessingError::Buffer` returned no source and printed the debug form of its cause, unlike the
+other variants. No valid call reaches this error. The table in
+`error::tests::errors_say_what_failed_and_keep_the_reason` failed for it. Fixed in `09a59bae`.
+
 ## Candidates that are not findings
 
 - **Trailing bytes after a SEA chunk are ignored** (Kimi A3). They change no decoded sample
@@ -280,9 +306,6 @@ with a widget test. The Flutter area fixes it in `lib/`, and the page is wrong u
   marked suspected in its table. It is fixed.
   `player::tests::a_canceled_sound_ramps_down_from_its_last_frame_to_silence` reads the fade
   from the device for callbacks of 1, 7 and 480 frames.
-- **A sound longer than 2^24 output frames has no fade-out**, because the player counts
-  frames in `f32`. That is 5.8 minutes at 48 kHz. The cancel fade still ends it without a
-  click.
 - **A volume set right after `play` returns** can still apply to that sound, whose worker
   reads the volume when it starts.
 - **Samples lost after resampling count at the device's rate.** The figure is only shown.
@@ -310,6 +333,41 @@ MS-AUDIO-13 covers tests that passed while the code under them was broken.
 - **End of a call.** No test noticed when `CallAudio::stop` returned before its workers had
   ended.
 - **Mock host.** Nothing checked its signal, its pace or its rates.
+
+## Lines that no test ran
+
+The coverage run at `75c4b004` left these lines without a test. "After" comes from the tests of
+both crates and the `media::` integration tests on `9dff6a97`. The commit after it covers one more
+line of `player.rs`.
+
+| File | Before | After | What runs now |
+|---|---|---|---|
+| `devices/cpal_host.rs` | 65 | 16 | A device that refuses its settings, a stream or the start, for all ten sample formats and both directions. Failed listings, no default device, an output error |
+| `player.rs` | 56 | 34 | The same refusals for a sound, a backend that crashes, a runtime that ends during a sound, resampled sounds |
+| `error.rs` | 41 | 9 | The text and the cause of each error that can occur here, in one table |
+| `devices/error.rs` | 29 | 0 | The same table |
+| `io/input.rs` | 15 | 2 | Fixed volume and threshold, a missing sink, codec settings that the encoder refuses |
+| `io/output.rs` | 8 | 0 | Fixed volume, a missing source |
+| core `media/audio.rs` | 8 | 0 | A CBR call as the peer hears it, each way an audio test can end, a failure that nobody reads |
+
+The scripted device can now refuse each of these calls. The rest has no test for these reasons:
+
+| Lines | Reason |
+|---|---|
+| `cpal_host.rs`, `player.rs` and `io/input.rs`: ring and iterator checks | Unreachable. The length was limited to what is there just before |
+| `player.rs`: sample lengths and formats in `unpack_wav_frame` and `wav_to_sea`, and their two texts in `error.rs` | Unreachable. The header check accepts only the five formats, and only whole frames are unpacked |
+| `player.rs`: errors of the resampler's buffers | Unreachable. The buffers are made for its largest block |
+| `player.rs`: cancel between two checks of the blocking writer | A window of a few instructions. The next check, 50 ms later at most, finds the same |
+| `cpal_host.rs`: three error logs and the debug text | They only print. The app always sets an error callback |
+| `cpal_host.rs`: `Default` | Calls `new`. Only the CLI uses it |
+| `error.rs`: `MissingWebAudioWrapper` | Only the web build returns it |
+
+cargo-mutants cannot change match arms and struct fields like these, so 67 mutants of the files
+above were made by hand. 65 are caught and one runs into the time limit. The last one leaves the
+last chunk in the buffer that empties the resampler. It changes only input after the end of the
+sound, and the fade-out covers what the filter carries over. Two others survived at first. The
+closed stream in the blocking writer got a test, and the table of errors now checks that each
+text shows its cause.
 
 ## Mutants
 
@@ -371,6 +429,8 @@ made a test wait or loop forever.
   runs shared a copy were thrown away and repeated.
 
 ## Surviving mutants
+
+The line numbers are those at `f7ed7aac`.
 
 These reasons come from reading the code, except where a run is named.
 
@@ -437,6 +497,15 @@ of the range limit, so it is never better than a nearer one. Two checks support 
 | Core integration suite at `f7ed7aac` | 171 s | 349 of 349 |
 | AddressSanitizer, audio crate | - | 195 of 195 |
 | ThreadSanitizer with a rebuilt `std`, audio crate | - | 197 of 197 |
+
+The checks after the work on the [lines that no test ran](#lines-that-no-test-ran), without retries:
+
+| Run | Duration | Result |
+|---|---|---|
+| `cargo fmt`, Clippy for both packages with all targets and features | - | No new warning |
+| Main suite | 25 s | 699 of 699, 2 skipped |
+| Core integration suite | 189 s | 408 of 408 |
+| New tests, `--stress-count 10`, in the audio crate, the core and its integration suite | 48 s | 10 of 10 rounds each |
 
 An earlier 50-times run failed seven times on a new test that assumed a volume change right
 after `play` could not reach that sound. The test was wrong and was corrected.
