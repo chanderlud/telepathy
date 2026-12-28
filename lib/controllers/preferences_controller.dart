@@ -4,6 +4,7 @@ import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/utils/console.dart';
 import 'package:telepathy/core/utils/file_utils.dart';
+import 'package:telepathy/core/utils/turn_queue.dart';
 
 class PreferencesController with ChangeNotifier {
   final SharedPreferencesAsync options;
@@ -37,22 +38,15 @@ class PreferencesController with ChangeNotifier {
     notifyListeners();
   }
 
-  /// The last change to the custom ringtone, once it has finished either way.
-  Future<void> _ringtoneTurn = Future<void>.value();
-
-  /// Runs [change] after the ringtone changes that were asked for before it.
-  /// Each of them reads and replaces the same stored file, the setting and the
-  /// backend's ringtone, so two at once leave those three disagreeing.
-  Future<void> _inTurn(Future<void> Function() change) {
-    final Future<void> result = _ringtoneTurn.then((_) => change());
-    _ringtoneTurn = result.then((_) {}, onError: (Object _) {});
-    return result;
-  }
+  /// Each change to the custom ringtone reads and replaces the same stored
+  /// file, the setting and the backend's ringtone, so two at once leave those
+  /// three disagreeing.
+  final TurnQueue _ringtoneChanges = TurnQueue();
 
   /// Converts the WAV file at [path] into the custom ringtone. An error leaves
   /// the previous one in use.
   Future<void> selectCustomRingtone(String path, Telepathy telepathy) =>
-      _inTurn(() => _selectCustomRingtone(path, telepathy));
+      _ringtoneChanges.add(() => _selectCustomRingtone(path, telepathy));
 
   Future<void> _selectCustomRingtone(String path, Telepathy telepathy) async {
     final Uint8List ringtone = await loadRingtone(path: path);
@@ -79,7 +73,7 @@ class PreferencesController with ChangeNotifier {
   }
 
   Future<void> clearCustomRingtone(Telepathy telepathy) =>
-      _inTurn(() => _clearCustomRingtone(telepathy));
+      _ringtoneChanges.add(() => _clearCustomRingtone(telepathy));
 
   Future<void> _clearCustomRingtone(Telepathy telepathy) async {
     await options.remove('customRingtoneFile');
@@ -93,7 +87,7 @@ class PreferencesController with ChangeNotifier {
   /// path of the WAV file, which is then converted again. A failure clears the
   /// setting and sets [customRingtoneLost].
   Future<void> restoreCustomRingtone(Telepathy telepathy) =>
-      _inTurn(() => _restoreCustomRingtone(telepathy));
+      _ringtoneChanges.add(() => _restoreCustomRingtone(telepathy));
 
   Future<void> _restoreCustomRingtone(Telepathy telepathy) async {
     final String? path = customRingtoneFile;

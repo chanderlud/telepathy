@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
+import 'package:shared_preferences_platform_interface/types.dart';
 import 'package:telepathy/app.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/frb_generated.dart';
@@ -59,6 +60,9 @@ final class _SlowPreferences extends InMemorySharedPreferencesAsync {
   Completer<void>? _held;
   int waiting = 0;
 
+  /// How many settings were removed.
+  int removals = 0;
+
   void hold() => _held = Completer<void>();
 
   void release() {
@@ -75,6 +79,13 @@ final class _SlowPreferences extends InMemorySharedPreferencesAsync {
       await held.future;
     }
     return super.setString(key, value, options);
+  }
+
+  @override
+  Future<bool> clear(
+      ClearPreferencesParameters parameters, SharedPreferencesOptions options) {
+    removals += 1;
+    return super.clear(parameters, options);
   }
 }
 
@@ -200,20 +211,34 @@ void main() {
           path == null ? isEmpty : <Uint8List>[stored.readAsBytesSync()]);
     }
 
-    test('a second selection takes its turn and is the one in use', () async {
+    test('a removal waits for the selection that was asked for first',
+        () async {
+      platform.hold();
+      final Future<void> selection =
+          preferences.selectCustomRingtone(wav.path, telepathy);
+      await firstChangeWaits();
+
+      // A removal starts by clearing the setting, with no wait before it.
+      final Future<void> removal = preferences.clearCustomRingtone(telepathy);
+      await pumpEventQueue();
+      expect(platform.removals, 0,
+          reason: 'the removal has not started while the selection is out');
+
+      platform.release();
+      await Future.wait(<Future<void>>[selection, removal]);
+
+      expect(platform.removals, 1);
+      await expectRingtone(null);
+    });
+
+    test('a second selection is the one in use once both are done', () async {
       platform.hold();
       final Future<void> first =
           preferences.selectCustomRingtone(wav.path, telepathy);
       await firstChangeWaits();
       final Future<void> second =
           preferences.selectCustomRingtone(longer.path, telepathy);
-      // Long enough for the second selection to convert its file and reach
-      // the disk, if nothing held it back.
-      for (int i = 0; i < 300 && platform.waiting == 1; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 1));
-      }
-      expect(platform.waiting, 1,
-          reason: 'the second selection waits for the first');
+      await pumpEventQueue();
 
       platform.release();
       await Future.wait(<Future<void>>[first, second]);
@@ -222,20 +247,6 @@ void main() {
           greaterThan(telepathy.customRingtones.first!.length),
           reason: 'the longer ringtone is the stored one');
       await expectRingtone(longer.path);
-    });
-
-    test('a removal takes its turn after a selection', () async {
-      platform.hold();
-      final Future<void> selection =
-          preferences.selectCustomRingtone(wav.path, telepathy);
-      await firstChangeWaits();
-      final Future<void> removal = preferences.clearCustomRingtone(telepathy);
-      await pumpEventQueue();
-
-      platform.release();
-      await Future.wait(<Future<void>>[selection, removal]);
-
-      await expectRingtone(null);
     });
 
     test('a selection that fails does not hold up the next one', () async {
