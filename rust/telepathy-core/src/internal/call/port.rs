@@ -149,6 +149,8 @@ impl CallPorts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::internal::video::VideoCodec;
+    use crate::internal::video::platform::{Device, Encoder};
 
     fn chat(text: &str) -> OutgoingChat {
         OutgoingChat::new(text.to_string(), Vec::new())
@@ -184,5 +186,32 @@ mod tests {
                 .map_err(|error| error.kind),
             Err(ErrorKind::NoActiveCall)
         ));
+    }
+
+    /// A request must not wait forever for a call that ended before it was run.
+    #[test]
+    fn a_video_command_of_a_call_that_ended_gets_its_answer() {
+        let (result, mut started) = oneshot::channel();
+        VideoCommand::Start {
+            config: RecordingConfig {
+                encoder: Encoder::Libx264,
+                device: Device::GdiGrab,
+                bitrate: 2_500_000,
+                framerate: 30,
+                height: Some(720),
+            },
+            descriptor: VideoMediaDescriptor::display(VideoCodec::Av1, 640, 480),
+            result,
+        }
+        .settle_closed();
+        assert_eq!(started.try_recv(), Ok(VideoStartOutcome::NoSession));
+
+        let (result, mut stopped) = oneshot::channel();
+        VideoCommand::Stop {
+            session_id: VideoSessionId([0x2a; 16]),
+            result,
+        }
+        .settle_closed();
+        assert_eq!(stopped.try_recv(), Ok(VideoStopOutcome::NotFound));
     }
 }
