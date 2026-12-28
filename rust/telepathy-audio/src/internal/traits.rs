@@ -123,6 +123,18 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
+    fn a_ring_holds_200_ms_and_never_less_than_at_48_khz() {
+        for (rate, frames) in [
+            (8_000, 9_600),
+            (48_000, 9_600),
+            (96_000, 19_200),
+            (384_000, 76_800),
+        ] {
+            assert_eq!(ring_frames(rate), frames, "{rate} Hz");
+        }
+    }
+
+    #[test]
     fn ring_buffer_output_not_full_when_empty() {
         let (producer, _consumer) = RingBuffer::<f32>::new(480);
         let output = RingBufferOutput::new(producer);
