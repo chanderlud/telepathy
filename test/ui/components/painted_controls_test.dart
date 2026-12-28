@@ -296,6 +296,146 @@ void main() {
     });
   });
 
+  testWidgets('a spinner turns an accent arc on its track',
+      (WidgetTester tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(600, 400);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(tpTestApp(
+        home: const Center(child: TpSpinner(semanticLabel: 'Connecting'))));
+    final Rect box = tester.getRect(find.byType(TpSpinner));
+    expect(box.size, const Size(36, 36));
+    Future<List<Color>> quarters() async {
+      final Pixels pixels = await Pixels.of(tester);
+      return <Color>[
+        for (final Offset side in const <Offset>[
+          Offset(0.7, -0.7),
+          Offset(0.7, 0.7),
+          Offset(-0.7, 0.7),
+          Offset(-0.7, -0.7),
+        ])
+          pixels.at(box.center + side * 16),
+      ];
+    }
+
+    // The arc starts at the top and covers a little more than a quarter.
+    final Matcher arc = looksLike(_colors.accent, tolerance: 12);
+    final Matcher track = looksLike(_colors.bgRaised, tolerance: 12);
+    expect(await quarters(), <Matcher>[arc, track, track, track]);
+    await tester.pump(const Duration(milliseconds: 550));
+    expect(await quarters(), <Matcher>[track, track, arc, track],
+        reason: 'half a turn takes half of 1.1 seconds');
+    expect(tester.getSemantics(find.byType(TpSpinner)),
+        isSemantics(label: 'Connecting', isLiveRegion: true));
+  });
+
+  testWidgets('the outline of a field is closed and round at every corner',
+      (WidgetTester tester) async {
+    for (final bool floating in <bool>[false, true]) {
+      final TextEditingController text =
+          TextEditingController(text: floating ? 'Zoë' : '');
+      addTearDown(text.dispose);
+      final Pixels pixels = await show(
+          tester,
+          SizedBox(
+              width: 300, child: TpTextField(label: 'Name', controller: text)));
+      final Rect box = tester.getRect(find.byType(TpTextField));
+      final Matcher line =
+          looksLike(_onField(_colors.borderMuted), tolerance: 2);
+      final double radius = TpThemeData.dark().radii.lg;
+      for (final Offset point in <Offset>[
+        Offset(box.left + 0.5, box.center.dy),
+        Offset(box.right - 0.5, box.center.dy),
+        Offset(box.center.dx, box.top + 0.5),
+        Offset(box.center.dx, box.bottom - 0.5),
+        Offset(box.left + radius + 1, box.bottom - 0.5),
+        Offset(box.right - radius - 1, box.top + 0.5),
+        Offset(box.right - radius - 1, box.bottom - 0.5),
+        Offset(box.left + 0.5, box.top + radius + 1),
+        Offset(box.left + 0.5, box.bottom - radius - 1),
+        Offset(box.right - 0.5, box.top + radius + 1),
+      ]) {
+        expect(pixels.at(point), line, reason: '$point, floating $floating');
+      }
+      for (final Offset corner in <Offset>[
+        box.topLeft + const Offset(0.5, 0.5),
+        box.topRight + const Offset(-0.5, 0.5),
+        box.bottomLeft + const Offset(0.5, -0.5),
+        box.bottomRight - const Offset(0.5, 0.5),
+      ]) {
+        expect(pixels.at(corner), looksLike(_colors.bgApp, tolerance: 2));
+      }
+
+      // The gap is as wide as the label with 4 px on each side.
+      final double label =
+          floating ? tester.getSize(find.text('Name')).width * 0.75 : 0;
+      bool open(double x) => !line.matches(
+          pixels.at(Offset(box.left + x, box.top + 0.5)), <dynamic, dynamic>{});
+      expect(open(12), floating);
+      expect(open(14 + label + 6), isFalse);
+      if (floating) expect(open(14 + label + 2), isTrue);
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
+  testWidgets('a field without a label has a closed outline',
+      (WidgetTester tester) async {
+    final Pixels pixels = await show(
+        tester, const SizedBox(width: 300, child: TpTextField(hint: 'Port')));
+    final Rect box = tester.getRect(find.byType(TpTextField));
+    for (double x = 10; x < 290; x += 5) {
+      expect(pixels.at(box.topLeft + Offset(x, 0.5)),
+          looksLike(_onField(_colors.borderMuted), tolerance: 2),
+          reason: '$x');
+    }
+  });
+
+  testWidgets('controls take over an accent that changes',
+      (WidgetTester tester) async {
+    const Color teal = Color(0xFF14B8A6);
+    const Widget controls = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        TpSpinner(),
+        SizedBox(
+          width: 300,
+          height: 100,
+          child: TpTabs(
+            tabs: <TpTab>[TpTab(icon: TpIcons.copy, label: 'Contacts')],
+            children: <Widget>[SizedBox()],
+          ),
+        ),
+      ],
+    );
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(600, 400);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(tpTestApp(home: const Center(child: controls)));
+    await tester.pumpWidget(tpTestApp(
+        theme: TpThemeData.dark(accent: teal),
+        home: const Center(child: controls)));
+    final Pixels pixels = await Pixels.of(tester);
+
+    expect(
+        pixels.at(
+            tester.getCenter(find.byType(TpSpinner)) + const Offset(11, -11)),
+        looksLike(teal, tolerance: 12));
+    expect(
+        pixels.at(tester.getRect(find.byType(TpTabs)).topCenter +
+            const Offset(0, 46.5)),
+        looksLike(teal));
+  });
+
+  testWidgets('an avatar is a round accent disc', (WidgetTester tester) async {
+    final Pixels pixels =
+        await show(tester, const TpAvatar(radius: 17, child: SizedBox()));
+    final Rect box = tester.getRect(find.byType(TpAvatar));
+    expect(box.size, const Size(34, 34));
+    expect(pixels.at(box.center), looksLike(_colors.accent));
+    expect(
+        pixels.at(box.topLeft + const Offset(2, 2)), looksLike(_colors.bgApp));
+  });
+
   testWidgets('the level meter lights the bars below the level',
       (WidgetTester tester) async {
     Pixels pixels =
