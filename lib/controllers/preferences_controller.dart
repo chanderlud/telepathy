@@ -119,8 +119,13 @@ class PreferencesController with ChangeNotifier {
     } catch (error) {
       DebugConsole.warn(
           'Could not restore the custom ringtone: ${errorText(error)}');
-      await _clearCustomRingtone(telepathy);
       customRingtoneLost = true;
+      try {
+        await _clearCustomRingtone(telepathy);
+      } catch (error) {
+        // Startup waits for this call, so the app would not open.
+        DebugConsole.error('Failed to remove the custom ringtone: $error');
+      }
     }
   }
 

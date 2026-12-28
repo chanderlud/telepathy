@@ -186,6 +186,21 @@ void main() {
     expect(telepathy.customRingtones, isEmpty);
   });
 
+  test('the app starts when a damaged ringtone cannot be removed', () async {
+    final RefusingPreferences store = RefusingPreferences();
+    SharedPreferencesAsyncPlatform.instance = store;
+    await SharedPreferencesAsync().setString('customRingtoneFile', wav.path);
+    stored.writeAsStringSync('not a sound');
+    store.refused.add('customRingtoneFile');
+    console.logs.clear();
+
+    final PreferencesController preferences = await start();
+
+    expect(preferences.customRingtoneLost, isTrue);
+    expect(console.logs.map((Log log) => log.message),
+        contains(contains('no-space')));
+  });
+
   test('a switch is in use before it is saved, and saves take turns', () async {
     final ParkedPreferences store = ParkedPreferences();
     SharedPreferencesAsyncPlatform.instance = store;
