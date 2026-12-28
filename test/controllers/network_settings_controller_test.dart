@@ -291,6 +291,7 @@ void main() {
     final Future<void> second = controller.updateCodec(residualBits: 7);
     controller.overlayConfig.fontHeight = 28;
     final Future<void> overlay = controller.saveOverlayConfig();
+    final Future<void> last = controller.updateCodec(enabled: false);
     await pumpEventQueue();
     expect(controller.codecConfig.residualBits, 7);
     expect(store.waiting, <String>['codecEnabled'],
@@ -303,11 +304,11 @@ void main() {
       store.finish(store.waiting.single);
       await pumpEventQueue();
     }
-    await Future.wait(<Future<void>>[first, second, overlay]);
+    await Future.wait(<Future<void>>[first, second, overlay, last]);
 
     expect(
-        order.where((String key) => key == 'codecResidualBits'), hasLength(2));
-    expect(order.last, 'overlayBackgroundColor');
+        order.where((String key) => key == 'codecResidualBits'), hasLength(3));
+    expect(order.last, 'codecVbrEffort');
     store.parking = false;
     expect((await controller.loadCodecConfig()).residualBits, 7);
     expect((await controller.loadOverlayConfig()).fontHeight, 28);

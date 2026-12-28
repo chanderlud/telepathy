@@ -479,6 +479,44 @@ void main() {
     expect(stored.existsSync(), isTrue);
   });
 
+  test('a ringtone that failed is undone before the next change starts',
+      () async {
+    for (final bool hadOne in <bool>[false, true]) {
+      final ParkedPreferences store = ParkedPreferences();
+      SharedPreferencesAsyncPlatform.instance = store;
+      final PreferencesController preferences = await start();
+      if (hadOne) await preferences.selectCustomRingtone(wav.path, telepathy);
+      if (stored.existsSync()) stored.deleteSync();
+      // The ringtone cannot replace a directory.
+      Directory(stored.path).createSync();
+      store.parking = true;
+      Future<void> writeWaits() async {
+        while (store.waiting.isEmpty) {
+          await Future<void>.delayed(const Duration(milliseconds: 1));
+        }
+      }
+
+      final Future<void> failure = expectLater(
+          preferences.selectCustomRingtone(wav.path, telepathy),
+          throwsA(isA<FileSystemException>()));
+      final Future<void> removal = preferences.clearCustomRingtone(telepathy);
+      await writeWaits();
+      store.finish('customRingtoneFile');
+      await writeWaits();
+      await pumpEventQueue();
+      expect(store.waiting, hasLength(1),
+          reason: 'a store may finish the undo after the removal');
+
+      store.parking = false;
+      store.finish('customRingtoneFile');
+      await failure;
+      await removal;
+      expect(await SharedPreferencesAsync().getString('customRingtoneFile'),
+          isNull);
+      Directory(stored.path).deleteSync();
+    }
+  });
+
   test('choosing and removing a ringtone is announced once it is done',
       () async {
     final PreferencesController preferences = await start();

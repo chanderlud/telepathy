@@ -503,6 +503,32 @@ void main() {
         reason: 'nothing is left to clean up');
   });
 
+  test('the active profile stays when it is not the first of the list',
+      () async {
+    final fixture = await _fixture();
+    await fixture.controller
+        .switchActiveProfile('beta', telepathy: fixture.telepathy);
+
+    await fixture.controller
+        .removeProfile('gamma', telepathy: fixture.telepathy);
+
+    expect(fixture.controller.activeProfile, 'beta');
+    expect(await fixture.options.getString('activeProfile'), 'beta');
+    expect(fixture.telepathy.commits, 1);
+  });
+
+  test('a keychain that fails halfway leaves only the temporary profile',
+      () async {
+    final fixture = await _fixture(storage: _HalfReadableStorage());
+
+    expect(fixture.controller.isSessionOnly, isTrue);
+    expect(fixture.controller.currentProfile.nickname, 'Default');
+    expect(fixture.controller.profiles, hasLength(1),
+        reason: 'what is changed in a stored profile would be lost');
+    expect(await fixture.options.getStringList('profilesV2'),
+        const <String>['alpha', 'beta', 'gamma']);
+  });
+
   test('a profile stays when the backend refuses the one that replaces it',
       () async {
     final fixture = await _fixture();
@@ -876,6 +902,23 @@ class _UnavailableStorage extends FlutterSecureStorage {
     WindowsOptions? wOptions,
   }) async =>
       throw _refusal();
+}
+
+/// A keychain that closes after the first profile was read.
+class _HalfReadableStorage extends FlutterSecureStorage {
+  @override
+  Future<String?> read({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) {
+    if (!key.startsWith('alpha-')) throw _UnavailableStorage._refusal();
+    return super.read(key: key);
+  }
 }
 
 class _ThrowingStorage extends FlutterSecureStorage {

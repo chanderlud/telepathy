@@ -79,6 +79,33 @@ void main() {
     }
   });
 
+  test('a stored screenshare configuration is used again', () async {
+    SharedPreferencesAsyncPlatform.instance =
+        InMemorySharedPreferencesAsync.withData(<String, Object>{
+      'screenshareConfigBuffer': base64Encode(<int>[
+        1, // recording options were stored
+        5, 0, 0, 0, // libx265
+        4, 0, 0, 0, // X11 Grab
+        0x00, 0x09, 0x3d, 0x00, // 4,000,000 bits per second
+        60, 0, 0, 0, // frames per second
+        1, 0x38, 0x04, 0, 0, // 1080 lines
+        0x80, 0x07, 0, 0, 0x38, 0x04, 0, 0, // a viewer of 1920 by 1080
+      ]),
+    });
+    final NetworkSettingsController controller =
+        NetworkSettingsController(options: SharedPreferencesAsync());
+    addTearDown(controller.dispose);
+    await controller.init();
+
+    final RecordingConfig? options = await controller.recordingConfig();
+
+    expect(options?.encoder(), 'libx265');
+    expect(options?.device(), 'X11 Grab');
+    expect(options?.bitrate(), 4000000);
+    expect(options?.framerate(), 60);
+    expect(options?.height(), 1080);
+  });
+
   test('a start loads every stored setting before it is announced', () async {
     final InMemorySharedPreferencesAsync store =
         InMemorySharedPreferencesAsync.withData(<String, Object>{

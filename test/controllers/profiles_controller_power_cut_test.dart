@@ -29,11 +29,18 @@ class _Disk {
 
   bool get idle => _waiting.isEmpty;
 
-  Future<void> write(void Function() apply) {
+  /// The record whose next write fails, as on a full disk.
+  String? refused;
+
+  Future<void> write(String key, void Function() apply) async {
+    if (key == refused) {
+      refused = null;
+      throw StateError('no space left for $key');
+    }
     final Completer<void> done = Completer<void>();
     _waiting.add((apply, done));
     Timer.run(_finishOne);
-    return done.future;
+    await done.future;
   }
 
   void _finishOne() {
@@ -49,6 +56,7 @@ class _Disk {
 
   void restart() {
     _waiting.clear();
+    refused = null;
     writesLeft = null;
     powerCut = Completer<void>();
   }
@@ -83,7 +91,7 @@ class _Keychain extends Fake implements FlutterSecureStorage {
     AppleOptions? mOptions,
     WindowsOptions? wOptions,
   }) =>
-      disk.write(() => records[key] = value!);
+      disk.write(key, () => records[key] = value!);
 
   @override
   Future<void> delete({
@@ -95,7 +103,7 @@ class _Keychain extends Fake implements FlutterSecureStorage {
     AppleOptions? mOptions,
     WindowsOptions? wOptions,
   }) =>
-      disk.write(() => records.remove(key));
+      disk.write(key, () => records.remove(key));
 }
 
 final class _Preferences extends InMemorySharedPreferencesAsync {
@@ -106,14 +114,16 @@ final class _Preferences extends InMemorySharedPreferencesAsync {
   @override
   Future<bool> setString(
       String key, String value, SharedPreferencesOptions options) async {
-    await disk.write(() => unawaited(super.setString(key, value, options)));
+    await disk.write(
+        key, () => unawaited(super.setString(key, value, options)));
     return true;
   }
 
   @override
   Future<bool> setStringList(
       String key, List<String> value, SharedPreferencesOptions options) async {
-    await disk.write(() => unawaited(super.setStringList(key, value, options)));
+    await disk.write(
+        key, () => unawaited(super.setStringList(key, value, options)));
     return true;
   }
 }
@@ -264,6 +274,39 @@ void main() {
           if (done || names.length == 3) 'On the road',
         ]);
         expect(restarted.activeProfile, 'home');
+      },
+    );
+  });
+
+  test('a new profile that could not be listed leaves nothing behind',
+      () async {
+    await cutAfterEveryWrite(
+      begin: startWithTwoProfiles,
+      change: (ProfilesController controller) async {
+        disk.refused = 'profilesV2';
+        // expectLater would keep the test open after a power cut.
+        Object? failure;
+        try {
+          await controller.createProfile('On the road');
+        } catch (error) {
+          failure = error;
+        }
+        expect(failure, isStateError);
+        expect(controller.profiles, hasLength(2));
+        expect(
+            await options.getStringList('profileDeletionTombstones'), isEmpty,
+            reason: 'the cleanup is complete');
+      },
+      check: (ProfilesController restarted, bool done) async {
+        expect(restarted.profiles.keys, <String>['home', 'work']);
+        expect(
+            await options.getStringList('profileDeletionTombstones'), isEmpty);
+        if (done) {
+          expect(
+              keychain.records.keys.where((String key) =>
+                  !key.startsWith('home-') && !key.startsWith('work-')),
+              isEmpty);
+        }
       },
     );
   });

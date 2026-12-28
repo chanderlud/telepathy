@@ -60,9 +60,10 @@ void main() {
             inputDevices: const [_default, _usbMic],
             outputDevices: const [_default, _dac],
           )),
+      change('volume 5', controller.updateOutputVolume(5)),
     ];
     await pumpEventQueue();
-    expect(controller.outputVolume, 9, reason: 'in use at once');
+    expect(controller.outputVolume, 5, reason: 'in use at once');
     expect(store.waiting, <String>['outputVolume'],
         reason: 'a store may finish two writes in either order');
     expect(saved, isEmpty, reason: 'a change is done once it is on the disk');
@@ -89,6 +90,7 @@ void main() {
       'outputDeviceName',
       'inputDeviceName',
       'outputDeviceName',
+      'outputVolume',
     ]);
     expect(saved, <String>[
       'volume 3',
@@ -101,11 +103,12 @@ void main() {
       'input',
       'output',
       'names',
+      'volume 5',
     ]);
 
     store.parking = false;
     final reloaded = await load();
-    expect(reloaded.outputVolume, 9);
+    expect(reloaded.outputVolume, 5);
     expect(reloaded.inputDeviceId, _usbMic.id);
     expect(reloaded.inputDeviceName, _usbMic.name);
     expect(reloaded.outputDeviceName, _dac.name);
