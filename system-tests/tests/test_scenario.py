@@ -188,6 +188,9 @@ def test_matches_subset_compares_each_shape_of_expectation() -> None:
     assert matches({"status": "Connected"}, {"status": {"Connected": {"relayed": True}}})
     assert not matches({"status": "Connected"}, {"status": {"Connecting": None}})
     assert not matches({"status": "Connected"}, {"status": "Connecting"})
+    # One string compares by value, never as a part of the actual one.
+    assert not matches({"state": "Ended"}, {"state": "CallEnded"})
+    assert not matches({"state": ["Ended"]}, {"state": "CallEnded"})
 
 
 async def test_send_step_checks_the_ack_and_captures_it() -> None:
