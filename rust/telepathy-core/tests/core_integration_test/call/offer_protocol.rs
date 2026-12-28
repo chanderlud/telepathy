@@ -855,22 +855,84 @@ async fn offer_protocol_an_answer_is_not_held_for_a_dial_that_would_lose() {
     assert_eq!(answer, Some(ScriptedControl::hello_ack(offer_id)));
 }
 
-/// The user's call waits for its answer when a dial of the app's own replaces the session.
-/// The callee hears that the offer comes again, so it keeps its prompt until then.
+/// The peer answers the user's call while a dial of the app's own is about to replace the
+/// session, so the app holds the answer. The user hangs up meanwhile. The peer is in the
+/// call and has to hear that, once.
 #[tokio::test(flavor = "multi_thread")]
-async fn offer_protocol_an_offer_on_a_session_the_callers_dial_replaced_says_so() {
+async fn a_hang_up_while_the_answer_is_held_for_the_apps_dial_tells_the_peer() {
+    /// `GoodbyeReason::None`.
+    const HUNG_UP: u32 = 3;
+    init_test_tracing();
+    let ParkedWinningDial {
+        callee: app,
+        states,
+        caller: peer,
+        endpoint,
+        connection: _connection,
+        mut send,
+        mut recv,
+        ..
+    } = ParkedWinningDial::new().await;
+    app.telepathy.start_call(&peer).await.unwrap();
+    let offer_id = next_offer(&mut recv).await;
+    send_scripted_control(&mut send, ScriptedControl::hello_ack(offer_id)).await;
+    wait_for_log_line(
+        &[
+            "hello_ack_held_for_winning_dial",
+            &peer.get_peer_id().to_string(),
+        ],
+        "the app holds the answer",
+    )
+    .await;
+
+    app.telepathy.end_call().await;
+
+    let said = read_scripted_control(&mut recv).await;
+    // A withdrawal that the app still owed the peer would come ahead of the next offer.
+    app.telepathy.start_call(&peer).await.unwrap();
+    let next = read_scripted_control(&mut recv).await;
+    let connected = call_state_snapshot(&states)
+        .iter()
+        .any(|state| matches!(state, CallState::Connected));
+    app.session_status_probe.release_connecting();
+    app.telepathy.shutdown().await;
+    endpoint.close().await;
+
+    assert_eq!(said, ScriptedControl::Goodbye { reason: HUNG_UP });
+    assert!(
+        matches!(next, ScriptedControl::Hello { offer_id: later, .. } if later != offer_id),
+        "the app says nothing more of the call the user left: {next:?}"
+    );
+    assert!(!connected, "the call the user left never starts");
+}
+
+/// A dial of the app's own replaces the session that carries the user's offer. The callee
+/// hears that the offer comes again. With `answered` it has accepted the offer by then,
+/// and the app holds that answer for its dial.
+async fn an_offer_on_a_session_the_callers_dial_replaced_says_so(answered: bool) {
     init_test_tracing();
     let ParkedWinningDial {
         callee: app,
         caller: peer,
         endpoint,
         connection: _replaced,
-        send: _send,
+        mut send,
         mut recv,
         ..
     } = ParkedWinningDial::new().await;
     app.telepathy.start_call(&peer).await.unwrap();
     let offer = next_offer(&mut recv).await;
+    if answered {
+        send_scripted_control(&mut send, ScriptedControl::hello_ack(offer)).await;
+        wait_for_log_line(
+            &[
+                "hello_ack_held_for_winning_dial",
+                &peer.get_peer_id().to_string(),
+            ],
+            "the app holds the answer",
+        )
+        .await;
+    }
 
     app.session_status_probe.release_connecting();
     let winner = tokio::time::timeout(Duration::from_secs(5), async {
@@ -890,6 +952,18 @@ async fn offer_protocol_an_offer_on_a_session_the_callers_dial_replaced_says_so(
     };
     assert_eq!(said_on_the_replaced_session, replaced);
     assert_eq!(offered_again, offer);
+}
+
+/// The callee keeps its prompt until the offer comes again.
+#[tokio::test(flavor = "multi_thread")]
+async fn offer_protocol_an_offer_on_a_session_the_callers_dial_replaced_says_so() {
+    an_offer_on_a_session_the_callers_dial_replaced_says_so(false).await;
+}
+
+/// The callee is in the call, and keeps it for the offer that comes again.
+#[tokio::test(flavor = "multi_thread")]
+async fn offer_protocol_an_answer_held_on_a_session_the_callers_dial_replaced_says_so() {
+    an_offer_on_a_session_the_callers_dial_replaced_says_so(true).await;
 }
 
 /// No app answers an offer with a plain goodbye, and one that did not cross a hang-up of

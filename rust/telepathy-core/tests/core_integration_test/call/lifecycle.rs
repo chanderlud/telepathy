@@ -3268,6 +3268,8 @@ async fn transferred_accept_prompt_timeout_cancels_without_reparking() {
 /// The old control stream must carry a replacement Goodbye before any HelloAck.
 #[tokio::test(flavor = "multi_thread")]
 async fn accepted_prompt_on_stale_session_aborts_before_hello_ack() {
+    /// `GoodbyeReason::SessionReplaced`.
+    const SESSION_REPLACED: u32 = 4;
     init_test_tracing();
     let relay_map = shared_relay_map();
     let codec_config = CodecConfig::new(true, true, 5.0);
@@ -3290,11 +3292,12 @@ async fn accepted_prompt_on_stale_session_aborts_before_hello_ack() {
     .await;
     let winner = fixture.land_winning_dial().await;
 
-    assert!(
-        matches!(
-            read_scripted_control(&mut fixture.old_recv).await,
-            ScriptedControl::Goodbye { .. }
-        ),
+    // The reason tells the caller how long to wait for the offer's next session.
+    assert_eq!(
+        read_scripted_control(&mut fixture.old_recv).await,
+        ScriptedControl::Goodbye {
+            reason: SESSION_REPLACED
+        },
         "the accepted predecessor must abort before any HelloAck is sent"
     );
     wait_for_log_line(

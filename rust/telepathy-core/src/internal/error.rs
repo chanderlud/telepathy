@@ -495,10 +495,38 @@ mod tests {
                 "Input stream error: xrun",
             ),
             (ErrorKind::TransportSend, "Transport failed on send"),
+            (ErrorKind::InvalidEncoder, "Invalid encoder"),
+            (ErrorKind::PlatformUnavailable, "Video platform unavailable"),
+            (
+                ErrorKind::SessionDirectoryStopped,
+                "Session directory stopped unexpectedly",
+            ),
+            (ErrorKind::AttachmentsTooLarge, "Attachments too large"),
+            (
+                ErrorKind::FrontendUnresponsive,
+                "The frontend stopped answering call observations",
+            ),
         ];
         for (kind, text) in cases {
             assert_eq!(Error::from(kind).to_string(), text);
         }
+    }
+
+    /// The endpoint's reason for refusing a listen address stays in the message.
+    #[test]
+    fn a_refused_listen_address_prints_the_endpoints_reason() {
+        let refused = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .bind_addr("no address")
+            .expect_err("the endpoint refuses what is no socket address");
+        let reason = refused.to_string();
+
+        let error = Error::from(refused);
+
+        assert!(matches!(error.kind, ErrorKind::InvalidSocketAddr(_)));
+        assert_eq!(
+            error.to_string(),
+            format!("Invalid socket address: {reason}")
+        );
     }
 
     #[test]
@@ -549,6 +577,7 @@ mod tests {
             Ok(_) => unreachable!("future is pending"),
             Err(elapsed) => elapsed.into(),
         };
+        assert_eq!(error.to_string(), "The connection timed out");
         assert_eq!(
             CallEndMessage::from_error(&error).into_string(),
             CALL_END_TIMEOUT
