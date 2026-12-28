@@ -530,6 +530,50 @@ mod tests {
         overlay.disable();
     }
 
+    /// The latency and the loss change without anything asking for a redraw.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_visible_overlay_is_painted_again_and_again() {
+        use other_windows::Win32::Foundation::LRESULT;
+        use other_windows::Win32::UI::WindowsAndMessaging::{
+            CallWindowProcW, GWLP_WNDPROC, GetWindowLongPtrW, SetWindowLongPtrW, WM_PAINT, WNDPROC,
+        };
+        static PAINTS: AtomicUsize = AtomicUsize::new(0);
+        static PROCEDURE: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "system" fn count_paints(
+            window: HWND,
+            message: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            if message == WM_PAINT {
+                PAINTS.fetch_add(1, Relaxed);
+            }
+            // SAFETY: the number is the window's own procedure.
+            unsafe {
+                let procedure = mem::transmute::<usize, WNDPROC>(PROCEDURE.load(Relaxed));
+                CallWindowProcW(procedure, window, message, wparam, lparam)
+            }
+        }
+        let overlay = Overlay::new(true, 10, 10, 600, 38, 36, 0x8000_0000, 0xFFFF_FFFF).await;
+        let window = HWND(overlay._window.load(Relaxed) as *mut _);
+        unsafe {
+            PROCEDURE.store(GetWindowLongPtrW(window, GWLP_WNDPROC) as usize, Relaxed);
+            SetWindowLongPtrW(window, GWLP_WNDPROC, count_paints as *const () as isize);
+        }
+
+        overlay.show();
+
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while PAINTS.load(Relaxed) < 5 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the overlay is painted once a second");
+        overlay.disable();
+    }
+
     #[cfg(windows)]
     #[tokio::test]
     async fn the_window_moves_with_the_overlay_and_closes_when_it_is_disabled() {
