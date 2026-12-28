@@ -811,6 +811,53 @@ void main() {
       expect(restarted.profiles['beta']!.blocked, isEmpty);
     });
 
+    test('an unblock during a profile switch stays with the profile it was for',
+        () async {
+      final fixture = await _fixture();
+      final ProfilesController controller = fixture.controller;
+      final String peerId = generateKeys().$1;
+      await controller.switchActiveProfile('beta',
+          telepathy: fixture.telepathy);
+      await controller.blockPeer(peerId, telepathy: fixture.telepathy);
+      await controller.switchActiveProfile('alpha',
+          telepathy: fixture.telepathy);
+      await controller.blockPeer(peerId, telepathy: fixture.telepathy);
+      fixture.telepathy
+        ..blocks.clear()
+        ..pausePrepare();
+      final Future<void> switching =
+          controller.switchActiveProfile('beta', telepathy: fixture.telepathy);
+      await pumpEventQueue();
+
+      final Future<void> unblocking =
+          controller.unblockPeer(peerId, telepathy: fixture.telepathy);
+      fixture.telepathy.releasePrepare();
+      await switching;
+      await unblocking;
+
+      expect(fixture.telepathy.blocks, isEmpty);
+      final ProfilesController restarted = await reload();
+      expect(restarted.profiles['alpha']!.blocked, isEmpty);
+      expect(restarted.profiles['beta']!.blocked.keys, <String>[peerId]);
+    });
+
+    test('a block is complete only once the backend has ended the call',
+        () async {
+      final fixture = await _fixture();
+      final Completer<void> callEnded = Completer<void>();
+      fixture.telepathy.blockRelease = callEnded.future;
+      bool complete = false;
+
+      final Future<void> blocking = fixture.controller
+          .blockPeer(generateKeys().$1, telepathy: fixture.telepathy)
+          .then((_) => complete = true);
+      await pumpEventQueue();
+      expect(complete, isFalse);
+
+      callEnded.complete();
+      await blocking;
+    });
+
     test('a block during a profile switch that fails reaches the backend',
         () async {
       final fixture = await _fixture();
@@ -970,6 +1017,9 @@ class _Telepathy implements Telepathy {
 
   /// The calls to `blockPeer` and `unblockPeer`, in order.
   final List<String> blocks = <String>[];
+
+  /// What `blockPeer` waits for before it returns.
+  Future<void>? blockRelease;
   List<String>? switchedBlocked;
   Object? prepareError;
   Object? commitError;
@@ -1011,8 +1061,10 @@ class _Telepathy implements Telepathy {
       updated.add((contact.peerId(), contact.nickname()));
 
   @override
-  Future<void> blockPeer({required String peerId}) async =>
-      blocks.add('block $peerId');
+  Future<void> blockPeer({required String peerId}) async {
+    blocks.add('block $peerId');
+    await blockRelease;
+  }
 
   @override
   void unblockPeer({required String peerId}) => blocks.add('unblock $peerId');
