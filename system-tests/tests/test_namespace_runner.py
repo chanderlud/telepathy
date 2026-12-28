@@ -4,6 +4,7 @@ import fcntl
 import os
 import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from harness.namespace_runner import (
     CommandError,
     NamespaceContext,
     PreflightError,
+    RunnerInterrupted,
     SubprocessCommandRunner,
     _check_required_commands,
     _run_owned_command,
@@ -639,6 +641,59 @@ def test_terminated_launcher_stops_its_tests_and_cleans_up(tmp_path: Path, launc
     assert lines.index("tests stopped") < lines.index("docker compose -f "
         f"{Path(__file__).parents[1] / 'docker-compose.yml'} down")
 
+
+
+def _process_is_running(pid: int) -> bool:
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    return state not in {"Z", "X"}
+
+
+def _interrupt_once_started(started: Path) -> threading.Thread:
+    """Sends this process SIGTERM, as the launcher does, once the command has started.
+    The runner has installed its handler by then."""
+
+    def interrupt() -> None:
+        while not started.exists():
+            time.sleep(0.02)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    thread = threading.Thread(target=interrupt, daemon=True)
+    thread.start()
+    return thread
+
+
+@pytest.mark.parametrize(
+    "on_term",
+    ["", "trap '' TERM;"],
+    ids=["a command that stops", "a command that ignores SIGTERM"],
+)
+def test_interrupted_runner_leaves_nothing_of_its_command_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, on_term: str
+) -> None:
+    monkeypatch.setattr("harness.namespace_runner._INTERRUPT_GRACE_SECONDS", 0.5)
+    pids = tmp_path / "pids"
+    started = tmp_path / "started"
+    # Stands in for pytest with a worker: the worker must be stopped too.
+    script = (
+        f"{on_term} sleep 300 & echo $! > '{pids}'; echo $$ >> '{pids}'; "
+        f"touch '{started}'; while true; do sleep 0.1; done"
+    )
+    handlers = (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT))
+    interrupter = _interrupt_once_started(started)
+
+    with pytest.raises(RunnerInterrupted):
+        _run_owned_command(["bash", "-c", script], dict(os.environ))
+
+    interrupter.join(timeout=5)
+    deadline = time.monotonic() + 5
+    survivors = [int(pid) for pid in pids.read_text().split()]
+    while any(map(_process_is_running, survivors)) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert [pid for pid in survivors if _process_is_running(pid)] == []
+    assert (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)) == handlers
 
 
 def test_runner_returns_the_exit_status_of_its_command(tmp_path: Path) -> None:

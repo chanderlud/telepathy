@@ -33,6 +33,8 @@ _PEER_INTERFACE: Final = "tp-preflight1"
 _REQUIRED_COMMANDS: Final = ("mount", "ip", "iptables", "ping", "tc")
 _RELAY_ADDRESS: Final = "100.64.0.1"
 _DISCOVERY_READY_TIMEOUT_SECONDS: Final = 30.0
+# How long an interrupted command gets to stop by itself.
+_INTERRUPT_GRACE_SECONDS: Final = 5.0
 _DISCOVERY_HOST_ENV: Final = "TELEPATHY_DISCOVERY_HOST"
 _SLIRP_INTERFACE_ENV: Final = "TELEPATHY_SLIRP_INTERFACE"
 _RUN_ARTIFACT_ENV: Final = "TELEPATHY_RUN_ARTIFACT_DIR"
@@ -457,7 +459,13 @@ def _run_owned_command(command: list[str], environment: dict[str, str]) -> int:
         return process.wait()
     except RunnerInterrupted:
         os.killpg(process.pid, signal.SIGTERM)
-        process.wait(timeout=5.0)
+        try:
+            process.wait(timeout=_INTERRUPT_GRACE_SECONDS)
+        except (subprocess.TimeoutExpired, RunnerInterrupted):
+            # Still stopping, or interrupted again. The launcher takes the services down
+            # next, so nothing of the command may keep running.
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
         raise
     finally:
         signal.signal(signal.SIGTERM, previous_term)
