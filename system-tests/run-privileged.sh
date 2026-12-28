@@ -46,7 +46,9 @@ PYTEST_PID=""
 
 cleanup() {
   local final_status="$1"
-  trap - EXIT INT TERM
+  trap - EXIT
+  # A second signal must not keep the host from getting its state back.
+  trap '' INT TERM
   set +e
   if [[ -n "${PYTEST_PID}" ]]; then
     # sudo passes the signal on to pytest.

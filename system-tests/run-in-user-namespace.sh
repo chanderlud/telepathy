@@ -46,7 +46,9 @@ SLIRP_PID=""
 
 cleanup() {
   local final_status="$1"
-  trap - EXIT INT TERM
+  trap - EXIT
+  # A second signal must not leave the services running.
+  trap '' INT TERM
   set +e
   if [[ -n "${CHILD_PID}" ]] && kill -0 "${CHILD_PID}" 2>/dev/null; then
     touch "${NAMESPACE_GATE}"

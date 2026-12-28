@@ -666,6 +666,72 @@ def test_terminated_launcher_stops_its_tests_and_cleans_up(
         assert lines.index("tests stopped") < lines.index(compose_down)
 
 
+@pytest.mark.parametrize("second", [signal.SIGTERM, signal.SIGINT])
+@pytest.mark.parametrize(
+    "launcher", ["run-in-user-namespace.sh", "run-privileged.sh", "browser/run.sh"]
+)
+def test_second_signal_does_not_cut_the_cleanup_short(
+    tmp_path: Path, launcher: str, second: signal.Signals
+) -> None:
+    if launcher == "run-privileged.sh" and os.geteuid() == 0:
+        pytest.skip("the privileged launcher refuses to start as root")
+    log = tmp_path / "log"
+    command, environment = _launcher_with_fake_commands(
+        tmp_path, launcher, f'echo "tests started" >> "{log}"; while true; do sleep 0.1; done'
+    )
+    commands = tmp_path / "commands"
+    may_finish = tmp_path / "may-finish"
+    _write_fake_command(
+        commands / "docker",
+        'if [[ "$*" == *" down" ]]; then\n'
+        f'  echo "services stopping" >> "{log}"\n'
+        f'  while [[ ! -e "{may_finish}" ]]; do sleep 0.02; done\n'
+        f'  echo "services stopped" >> "{log}"\n'
+        "fi",
+    )
+    for name in ("ip", "sysctl"):
+        _write_fake_command(commands / name, f'echo "{name} $*" >> "{log}"; echo 0')
+    # The user-namespace launcher reaches its tests through these two.
+    _write_fake_command(
+        commands / "unshare",
+        'while [[ "$1" == --* ]]; do shift; done\nexec "$@"',
+    )
+    _write_fake_command(
+        commands / "slirp4netns", "echo ready >&3; while true; do sleep 0.1; done"
+    )
+
+    process = subprocess.Popen(
+        command, env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
+    try:
+        _wait_for_line(process, log, "tests started")
+        process.send_signal(signal.SIGTERM)
+        _wait_for_line(process, log, "services stopping")
+        process.send_signal(second)
+        may_finish.touch()
+        exit_status = process.wait(timeout=30)
+    finally:
+        may_finish.touch()
+        process.kill()
+        process.wait()
+
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert exit_status == 143
+    assert "services stopped" in lines
+    assert list(tmp_path.glob("telepathy-*-tests-*")) == [], "the state folder is left"
+    if launcher == "run-privileged.sh":
+        assert "ip addr del 100.64.0.1/32 dev lo" in lines
+        assert "sysctl -w net.ipv4.ip_forward=0" in lines
+
+
+def _wait_for_line(process: subprocess.Popen, log: Path, line: str) -> None:
+    deadline = time.monotonic() + 30
+    while not (log.exists() and line in log.read_text(encoding="utf-8").splitlines()):
+        assert time.monotonic() < deadline, f"the launcher never got to {line!r}"
+        assert process.poll() is None, f"the launcher exited before {line!r}"
+        time.sleep(0.02)
+
+
 def _read_pids(path: Path) -> list[int]:
     return [int(pid) for pid in path.read_text(encoding="utf-8").split()] if path.exists() else []
 

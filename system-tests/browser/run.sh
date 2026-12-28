@@ -30,7 +30,9 @@ COMMAND_PID=""
 
 cleanup() {
   local final_status="$1"
-  trap - EXIT INT TERM
+  trap - EXIT
+  # A second signal must not leave the services running.
+  trap '' INT TERM
   set +e
   if [[ -n "${COMMAND_PID}" ]]; then
     stop_command "${COMMAND_PID}"
