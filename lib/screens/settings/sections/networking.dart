@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/utils/frontend_errors.dart';
 import 'package:telepathy/ui/ui.dart';
 
 class NetworkSettingsSection extends StatefulWidget {
@@ -538,7 +539,8 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
       return;
     } catch (error) {
       _keepUnsaved(_NetworkInputErrors(
-          backend: 'Failed to save or apply network settings: $error'));
+          backend: 'Failed to save or apply network settings: '
+              '${errorText(error)}'));
       return;
     }
 

@@ -4,6 +4,7 @@ import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/utils/console.dart';
 import 'package:telepathy/core/utils/file_utils.dart';
+import 'package:telepathy/core/utils/frontend_errors.dart';
 import 'package:telepathy/core/utils/turn_queue.dart';
 
 class PreferencesController with ChangeNotifier {
@@ -116,7 +117,8 @@ class PreferencesController with ChangeNotifier {
         await _selectCustomRingtone(path, telepathy);
       }
     } catch (error) {
-      DebugConsole.warn('Could not restore the custom ringtone: $error');
+      DebugConsole.warn(
+          'Could not restore the custom ringtone: ${errorText(error)}');
       await _clearCustomRingtone(telepathy);
       customRingtoneLost = true;
     }

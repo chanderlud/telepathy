@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/core/rust/flutter/logging.dart' show FrontendLogLevel;
+import 'package:telepathy/core/rust/types.dart' show DartError;
 import 'package:telepathy/core/utils/console.dart';
 import 'package:telepathy/core/utils/frontend_errors.dart';
 
@@ -73,6 +74,14 @@ void main() {
     expect(level, FrontendLogLevel.error);
     expect(message, contains('relay URL must not be empty'));
     expect(message, contains('network_settings_controller.dart:140:7'));
+  });
+
+  test('an uncaught backend error reaches the trace with its message', () {
+    PlatformDispatcher.instance.onError!(
+        const DartError(message: 'input device "USB Mic" is gone'),
+        StackTrace.empty);
+
+    expect(recorded.single.$2, contains('input device "USB Mic" is gone'));
   });
 
   test(

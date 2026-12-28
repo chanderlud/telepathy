@@ -8,6 +8,7 @@ import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/flutter/utils.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/core/utils/console.dart';
+import 'package:telepathy/core/utils/frontend_errors.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:uuid/uuid.dart';
 
@@ -220,7 +221,7 @@ class ProfilesController with ChangeNotifier {
       contact = _contactFactory(nickname: nickname, peerId: peerId);
       contactId = contact.id();
     } catch (error, stackTrace) {
-      DebugConsole.warn('invalid contact: $error\n$stackTrace');
+      DebugConsole.warn('invalid contact: ${errorText(error)}\n$stackTrace');
       rethrow;
     }
 
@@ -245,8 +246,8 @@ class ProfilesController with ChangeNotifier {
     try {
       contactId = contact.id();
     } catch (error) {
-      DebugConsole.warn(
-          'contact was not removed because its id is invalid: $error');
+      DebugConsole.warn('contact was not removed because its id is invalid: '
+          '${errorText(error)}');
       return;
     }
 
@@ -284,7 +285,7 @@ class ProfilesController with ChangeNotifier {
         nickname: nickname,
       );
     } catch (error, stackTrace) {
-      DebugConsole.warn('invalid room: $error\n$stackTrace');
+      DebugConsole.warn('invalid room: ${errorText(error)}\n$stackTrace');
       rethrow;
     }
 
@@ -298,7 +299,7 @@ class ProfilesController with ChangeNotifier {
     try {
       return addRoom(nickname, peerIds);
     } catch (error) {
-      DebugConsole.warn('room was not added: $error');
+      DebugConsole.warn('room was not added: ${errorText(error)}');
       return null;
     }
   }
@@ -354,7 +355,7 @@ class ProfilesController with ChangeNotifier {
         (peerId, keypair) = generateKeys();
       } catch (error, stackTrace) {
         DebugConsole.warn(
-            'failed to generate profile keys: $error\n$stackTrace');
+            'failed to generate profile keys: ${errorText(error)}\n$stackTrace');
         rethrow;
       }
 
@@ -518,7 +519,8 @@ class ProfilesController with ChangeNotifier {
     for (final MapEntry<String, dynamic> entry in contactsMap.entries) {
       final Map<String, dynamic>? contactMap = _asMap(entry.value);
       if (contactMap == null) {
-        DebugConsole.warn('invalid contact record for ${entry.key}: not a map');
+        DebugConsole.warn(
+            'invalid contact ${entry.key} in $id-contacts: not a map');
         continue;
       }
 
@@ -531,7 +533,7 @@ class ProfilesController with ChangeNotifier {
 
       if (nickname is! String || peerId is! String) {
         DebugConsole.warn(
-            'invalid contact record for ${entry.key}: missing nickname or peerId');
+            'invalid contact ${entry.key} in $id-contacts: missing nickname or peerId');
         continue;
       }
 
@@ -543,7 +545,9 @@ class ProfilesController with ChangeNotifier {
           outputVolume: outputVolume,
         );
       } catch (error) {
-        DebugConsole.warn('invalid contact format for ${entry.key}: $error');
+        DebugConsole.warn(
+            'invalid contact "$nickname" (${entry.key}) in $id-contacts: '
+            '${errorText(error)}');
       }
     }
 
@@ -563,14 +567,19 @@ class ProfilesController with ChangeNotifier {
     for (final MapEntry<String, dynamic> entry in roomMap.entries) {
       final Map<String, dynamic>? value = _asMap(entry.value);
       if (value == null) {
-        DebugConsole.warn('invalid room record for ${entry.key}: not a map');
+        DebugConsole.warn('invalid room ${entry.key} in $id-rooms: not a map');
         continue;
       }
 
       try {
         rooms[entry.key] = Room.fromJson(value);
       } catch (error) {
-        DebugConsole.warn('invalid room format for ${entry.key}: $error');
+        // The hash is refused with the unreadable member ID as the message.
+        final String reason = error is DartError
+            ? 'cannot read the member ID "${error.message}"'
+            : '$error';
+        DebugConsole.warn('invalid room "${value['nickname']}" (${entry.key}) '
+            'in $id-rooms: $reason');
       }
     }
 
@@ -642,7 +651,8 @@ class ProfilesController with ChangeNotifier {
           'outputVolume': entry.value.outputVolume(),
         };
       } catch (error) {
-        DebugConsole.warn('skipping contact ${entry.key} during save: $error');
+        DebugConsole.warn(
+            'skipping contact ${entry.key} during save: ${errorText(error)}');
       }
     }
 
@@ -670,7 +680,8 @@ class ProfilesController with ChangeNotifier {
       try {
         roomMap[entry.key] = entry.value.toJson();
       } catch (error) {
-        DebugConsole.warn('skipping room ${entry.key} during save: $error');
+        DebugConsole.warn(
+            'skipping room ${entry.key} during save: ${errorText(error)}');
       }
     }
 
@@ -838,7 +849,8 @@ class ProfilesController with ChangeNotifier {
     _operationQueue = result.then<void>(
       (_) {},
       onError: (Object error, StackTrace stackTrace) {
-        DebugConsole.warn('profile operation failed: $error\n$stackTrace');
+        DebugConsole.warn(
+            'profile operation failed: ${errorText(error)}\n$stackTrace');
       },
     );
 

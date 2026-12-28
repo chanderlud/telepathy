@@ -206,7 +206,7 @@ class NetworkSettingsController with ChangeNotifier {
             defaultOverlayFontBackgroundColor),
       );
     } on DartError catch (e) {
-      DebugConsole.warn('invalid overlay config format: $e');
+      DebugConsole.warn('invalid overlay config format: ${e.message}');
 
       return OverlayConfig(
         enabled: defaultOverlayEnabled,

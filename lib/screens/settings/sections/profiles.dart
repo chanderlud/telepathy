@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/utils/console.dart';
+import 'package:telepathy/core/utils/frontend_errors.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/ui/ui.dart';
 
@@ -27,7 +28,8 @@ class ProfileSettingsState extends State<ProfileSettings> {
     try {
       await profilesController.createProfile(profileName);
     } catch (error) {
-      DebugConsole.warn('create of profile "$profileName" failed: $error');
+      DebugConsole.warn(
+          'create of profile "$profileName" failed: ${errorText(error)}');
       if (mounted) {
         TpToast.show(
           context,
@@ -104,7 +106,7 @@ class ProfileSettingsState extends State<ProfileSettings> {
               );
             } catch (error) {
               DebugConsole.warn(
-                'delete of profile ${profile.id} failed: $error',
+                'delete of profile ${profile.id} failed: ${errorText(error)}',
               );
               if (profilesController.profiles.containsKey(profile.id)) {
                 // Nothing was deleted. The confirmation stays open for
@@ -289,7 +291,7 @@ class ProfileSettingsState extends State<ProfileSettings> {
                                   } catch (error) {
                                     DebugConsole.warn(
                                       'switchActiveProfile failed for '
-                                      '${profile.id}: $error; '
+                                      '${profile.id}: ${errorText(error)}; '
                                       'frontend active profile left unchanged',
                                     );
                                   }

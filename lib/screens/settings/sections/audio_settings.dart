@@ -55,7 +55,8 @@ class _AudioSettingsState extends State<AudioSettings> {
         await preferencesController.clearCustomRingtone(telepathy);
       }
     } catch (error) {
-      DebugConsole.error('Failed to change the custom ringtone: $error');
+      DebugConsole.error(
+          'Failed to change the custom ringtone: ${errorText(error)}');
       if (mounted) {
         showErrorDialog(
           context,

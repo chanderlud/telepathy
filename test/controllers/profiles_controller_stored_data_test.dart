@@ -57,6 +57,12 @@ Future<ProfilesController> _start(
 bool _warned(String about) => console.logs
     .any((Log log) => log.type == 'warning' && log.message.contains(about));
 
+/// The warning about a record that was left out, which starts with [start].
+String _warning(String start) => console.logs
+    .singleWhere(
+        (Log log) => log.type == 'warning' && log.message.startsWith(start))
+    .message;
+
 /// What an earlier version, a damaged disk or another program can have left
 /// in storage, and what the profile list does with it.
 void main() {
@@ -206,6 +212,11 @@ void main() {
       expect(controller.contactWithPeerId(peers[3]), isNull);
       expect(controller.getContact('good'), isNotNull);
       expect(controller.getContact('bad-peer'), isNull);
+
+      final String warning =
+          _warning('invalid contact "Mallory" (bad-peer) in home-contacts: ');
+      expect(warning, isNot(contains('Instance of')));
+      expect(warning.split('home-contacts: ').last, isNotEmpty);
     });
 
     test('keep a volume inside the range, and lose one outside it', () async {
@@ -321,7 +332,10 @@ void main() {
 
       expect(controller.rooms.keys, <String>['before', 'after']);
       expect(controller.contacts.values.single.nickname(), 'Friend');
-      expect(_warned('invalid room format for unreadable'), isTrue);
+      expect(
+          _warning('invalid room'),
+          'invalid room "Unreadable" (unreadable) in home-rooms: '
+          'cannot read the member ID "not a peer id"');
     });
 
     test('that are not a JSON object mean no rooms', () async {

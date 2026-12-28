@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart' show ChangeNotifier, kIsWeb;
 import 'package:telepathy/core/utils/console.dart';
+import 'package:telepathy/core/utils/frontend_errors.dart';
 import 'package:telepathy/core/rust/lib.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 
@@ -70,7 +71,8 @@ class AudioDevices extends ChangeNotifier {
         notifyListeners();
       }
     } catch (e, st) {
-      DebugConsole.debug('Failed to update audio devices: $e\n$st');
+      DebugConsole.debug(
+          'Failed to update audio devices: ${errorText(e)}\n$st');
     } finally {
       _refreshing = false;
     }
