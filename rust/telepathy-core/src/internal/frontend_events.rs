@@ -31,7 +31,9 @@ const MAX_UNANSWERED_CHAT_MESSAGES: usize = 100;
 /// four maximum-size frames.
 const MAX_UNANSWERED_CHAT_BYTES: usize = 4 * SESSION_MAX_FRAME_LENGTH;
 
-type Delivery<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+type Delivery = Pin<Box<dyn Future<Output = ()> + Send>>;
+/// Resolves with the room state it delivered, if it was one that later states replace.
+type StartedDelivery = Pin<Box<dyn Future<Output = Option<RoomSubject>> + Send>>;
 type Dispatcher = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
 /// One observation for the frontend.
@@ -68,12 +70,36 @@ impl From<Statistics> for Observation {
     }
 }
 
+/// What a state of a room is about. While the frontend has not answered one state of a
+/// subject, only the latest later one is kept.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum RoomSubject {
+    Connection(CallId),
+    Member(CallId, String),
+}
+
+impl RoomSubject {
+    /// A room emits every other state once.
+    fn of(call: CallId, state: &CallState) -> Option<Self> {
+        match state {
+            CallState::Connected => Some(Self::Connection(call)),
+            CallState::RoomJoin(peer) | CallState::RoomLeave(peer) => {
+                Some(Self::Member(call, peer.clone()))
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Delivers frontend observations from one dispatcher task. Each callback is called and
 /// polled once in emission order, which is when the Flutter binding posts the message to
-/// Dart. A callback the frontend never answers delays nothing else.
+/// Dart. A callback the frontend never answers delays nothing but the state of a room below.
 ///
 /// A peer's newer session status abandons its older unanswered one, so a stalled frontend
 /// retains one per peer. A status emitted with [`Self::emit_and_wait`] is kept.
+///
+/// A room member decides how often it joins and leaves. Its next state waits until the
+/// frontend has answered the one before, and a newer one replaces it meanwhile.
 #[derive(Clone)]
 pub(crate) struct FrontendEvents {
     inner: Arc<Inner>,
@@ -98,6 +124,20 @@ impl FrontendEvents {
         self.send(observation.into(), None, None, None);
     }
 
+    /// Delivers a state of the room `call` without waiting for the frontend to answer. The
+    /// frontend hears no state of the room after `ended` fires.
+    pub(crate) fn room_state(&self, call: CallId, state: CallState, ended: CancellationToken) {
+        self.start();
+        let _ = self.inner.sender.send(Dispatch::Deliver {
+            room_subject: RoomSubject::of(call, &state),
+            observation: Observation::Call(call, state),
+            answered: None,
+            failed: None,
+            cancellation: Some(ended),
+            charge: None,
+        });
+    }
+
     /// Delivers a state of `call` without waiting for the frontend to answer.
     pub(crate) fn call_state(&self, call: CallId, state: CallState) {
         self.emit(Observation::Call(call, state));
@@ -114,6 +154,7 @@ impl FrontendEvents {
             failed: Some(failed),
             cancellation: None,
             charge: None,
+            room_subject: None,
         });
         receiver
     }
@@ -197,8 +238,8 @@ impl FrontendEvents {
         );
     }
 
-    /// Resolves once every observation emitted before this call has been
-    /// invoked. Never waits for the frontend to answer.
+    /// Resolves once every observation emitted before this call has been invoked, except for
+    /// room states behind an unanswered one. Never waits for the frontend to answer.
     pub(crate) async fn flush_invocations(&self) {
         let (done, receiver) = oneshot::channel();
         self.start();
@@ -223,6 +264,7 @@ impl FrontendEvents {
             failed: None,
             cancellation,
             charge,
+            room_subject: None,
         });
     }
 
@@ -280,6 +322,7 @@ enum Dispatch {
         failed: Option<oneshot::Sender<()>>,
         cancellation: Option<CancellationToken>,
         charge: Option<ChatCharge>,
+        room_subject: Option<RoomSubject>,
     },
     Flush(oneshot::Sender<()>),
 }
@@ -409,7 +452,7 @@ fn invoke(
     on_event: &EventHandler,
     observation: Observation,
     failed: Option<oneshot::Sender<()>>,
-) -> Delivery<'static> {
+) -> Delivery {
     let event = match observation {
         Observation::Manager(state) => CoreEvent::Manager(state),
         Observation::Call(call, state) => CoreEvent::Call {
@@ -440,66 +483,107 @@ fn invoke(
 }
 
 async fn dispatch(on_event: EventHandler, mut receiver: UnboundedReceiver<Dispatch>) {
-    let mut in_flight = FuturesUnordered::new();
+    let mut in_flight: FuturesUnordered<StartedDelivery> = FuturesUnordered::new();
     // The cancellation of each peer's latest unanswered session status.
     let mut session_statuses: HashMap<PublicKey, CancellationToken> = HashMap::new();
+    // The room states the frontend has not answered, each with the latest that waits for it.
+    let mut room_states: HashMap<RoomSubject, Option<Dispatch>> = HashMap::new();
+    let mut released = None;
     loop {
-        select! {
-            biased;
-            next = receiver.recv() => match next {
-                Some(Dispatch::Deliver { observation, answered, failed, mut cancellation, charge }) => {
-                    // A newer status for the peer cancels this token, and so does the
-                    // status's own end, so the entry can be forgotten. A status someone
-                    // waits for keeps its delivery.
-                    let mut session_token = None;
-                    if let Observation::Session(_, peer) = &observation
-                        && answered.is_none()
-                    {
-                        let superseded = cancellation
-                            .as_ref()
-                            .map_or_else(CancellationToken::new, CancellationToken::child_token);
-                        session_statuses.retain(|_, delivery| !delivery.is_cancelled());
-                        if let Some(older) = session_statuses.insert(*peer, superseded.clone()) {
-                            older.cancel();
-                        }
-                        cancellation = Some(superseded.clone());
-                        session_token = Some(superseded);
+        let next = match released.take() {
+            Some(waited) => Some(waited),
+            None => select! {
+                biased;
+                next = receiver.recv() => next,
+                Some(answered) = in_flight.next(), if !in_flight.is_empty() => {
+                    released = take_waiting(&mut room_states, answered);
+                    continue;
+                }
+            },
+        };
+        match next {
+            Some(Dispatch::Deliver {
+                observation,
+                answered,
+                failed,
+                mut cancellation,
+                charge,
+                room_subject,
+            }) => {
+                if let Some(subject) = &room_subject {
+                    if let Some(waiting) = room_states.get_mut(subject) {
+                        *waiting = Some(Dispatch::Deliver {
+                            observation,
+                            answered,
+                            failed,
+                            cancellation,
+                            charge,
+                            room_subject,
+                        });
+                        continue;
                     }
-                    let delivery = deliver(
-                        invoke(&on_event, observation, failed),
-                        answered,
-                        cancellation,
-                        charge,
-                    );
-                    // Exempt from the task's cooperative budget. An exhausted budget
-                    // would make the first poll below return before it invokes the
-                    // callback, which then runs out of order or never.
-                    let mut delivery: Delivery<'_> = Box::pin(tokio::task::unconstrained(async move {
+                    room_states.insert(subject.clone(), None);
+                }
+                // A newer status for the peer cancels this token, and so does the
+                // status's own end, so the entry can be forgotten. A status someone
+                // waits for keeps its delivery.
+                let mut session_token = None;
+                if let Observation::Session(_, peer) = &observation
+                    && answered.is_none()
+                {
+                    let superseded = cancellation
+                        .as_ref()
+                        .map_or_else(CancellationToken::new, CancellationToken::child_token);
+                    session_statuses.retain(|_, delivery| !delivery.is_cancelled());
+                    if let Some(older) = session_statuses.insert(*peer, superseded.clone()) {
+                        older.cancel();
+                    }
+                    cancellation = Some(superseded.clone());
+                    session_token = Some(superseded);
+                }
+                let delivery = deliver(
+                    invoke(&on_event, observation, failed),
+                    answered,
+                    cancellation,
+                    charge,
+                );
+                // Exempt from the task's cooperative budget. An exhausted budget
+                // would make the first poll below return before it invokes the
+                // callback, which then runs out of order or never.
+                let mut delivery: StartedDelivery =
+                    Box::pin(tokio::task::unconstrained(async move {
                         delivery.await;
                         if let Some(session_token) = session_token {
                             session_token.cancel();
                         }
+                        room_subject
                     }));
-                    // Poll once before taking the next observation, so that callbacks are
-                    // invoked in emission order.
-                    if poll_fn(|cx| Poll::Ready(delivery.as_mut().poll(cx)))
-                        .await
-                        .is_pending()
-                    {
-                        in_flight.push(delivery);
+                // Poll once before taking the next observation, so that callbacks are
+                // invoked in emission order.
+                match poll_fn(|cx| Poll::Ready(delivery.as_mut().poll(cx))).await {
+                    Poll::Pending => in_flight.push(delivery),
+                    Poll::Ready(answered) => {
+                        released = take_waiting(&mut room_states, answered);
                     }
                 }
-                Some(Dispatch::Flush(done)) => {
-                    let _ = done.send(());
-                }
-                None => break,
-            },
-            Some(()) = in_flight.next(), if !in_flight.is_empty() => {}
+            }
+            Some(Dispatch::Flush(done)) => {
+                let _ = done.send(());
+            }
+            None => break,
         }
     }
     // Deliveries already invoked, such as the final `Stopped` or `CallEnded`, run until
     // the frontend answers.
     while in_flight.next().await.is_some() {}
+}
+
+/// The room state that waited for the answer to one of `subject`.
+fn take_waiting(
+    room_states: &mut HashMap<RoomSubject, Option<Dispatch>>,
+    subject: Option<RoomSubject>,
+) -> Option<Dispatch> {
+    room_states.remove(&subject?).flatten()
 }
 
 async fn deliver(
@@ -631,6 +715,143 @@ pub(crate) mod tests {
             ),
             "the dial's wait for its Connecting answer must stay open"
         );
+    }
+
+    /// A frontend that answers nothing until it wakes up, and what it was told.
+    struct SleepingFrontend {
+        events: FrontendEvents,
+        told: Arc<Mutex<Vec<String>>>,
+        unanswered: Arc<AtomicUsize>,
+        awake: Arc<Semaphore>,
+    }
+
+    impl SleepingFrontend {
+        fn new() -> Self {
+            let told = Arc::new(Mutex::new(Vec::new()));
+            let unanswered = Arc::new(AtomicUsize::new(0));
+            let awake = Arc::new(Semaphore::new(0));
+            let events = {
+                let (told, unanswered) = (Arc::clone(&told), Arc::clone(&unanswered));
+                let awake = Arc::clone(&awake);
+                FrontendEvents::new(Arc::new(move |event| {
+                    if let CoreEvent::Call { call_id, state } = event {
+                        told.lock().unwrap().push(format!("{call_id} {state:?}"));
+                    }
+                    unanswered.fetch_add(1, SeqCst);
+                    let (held, awake) = (Unanswered(Arc::clone(&unanswered)), awake.clone());
+                    Box::pin(async move {
+                        let _held = held;
+                        let _awake = awake.acquire().await?;
+                        Ok(())
+                    })
+                }))
+            };
+            Self {
+                events,
+                told,
+                unanswered,
+                awake,
+            }
+        }
+
+        async fn wake_up(&self) {
+            self.awake.add_permits(1);
+            let answered = async {
+                while self.unanswered.load(SeqCst) > 0 {
+                    sleep(Duration::from_millis(1)).await;
+                }
+            };
+            timeout(Duration::from_secs(5), answered).await.unwrap();
+            self.events.flush_invocations().await;
+        }
+
+        fn told(&self) -> Vec<String> {
+            std::mem::take(&mut *self.told.lock().unwrap())
+        }
+    }
+
+    /// One member can join and leave hundreds of times a second.
+    #[tokio::test]
+    async fn a_sleeping_frontend_holds_two_states_per_room_member_and_wakes_up_to_the_last() {
+        let frontend = SleepingFrontend::new();
+        let room = |state| {
+            let events = &frontend.events;
+            events.room_state(CallId(7), state, CancellationToken::new());
+        };
+        let join = |member: &str| room(CallState::RoomJoin(member.into()));
+        let leave = |member: &str| room(CallState::RoomLeave(member.into()));
+
+        room(CallState::Waiting);
+        for _ in 0..10_000 {
+            room(CallState::Connected);
+            join("amara");
+            leave("amara");
+            join("björn");
+            leave("björn");
+        }
+        join("björn");
+        frontend.events.flush_invocations().await;
+
+        assert_eq!(
+            frontend.told(),
+            [
+                "7 Waiting",
+                "7 Connected",
+                "7 RoomJoin(\"amara\")",
+                "7 RoomJoin(\"björn\")"
+            ]
+        );
+        assert_eq!(frontend.unanswered.load(SeqCst), 4);
+
+        frontend.wake_up().await;
+
+        let mut later = frontend.told();
+        later.sort();
+        assert_eq!(
+            later,
+            [
+                "7 Connected",
+                "7 RoomJoin(\"björn\")",
+                "7 RoomLeave(\"amara\")"
+            ]
+        );
+        // Awake, it hears every state again.
+        join("amara");
+        frontend.events.flush_invocations().await;
+        frontend.wake_up().await;
+        leave("amara");
+        frontend.events.flush_invocations().await;
+        assert_eq!(
+            frontend.told(),
+            ["7 RoomJoin(\"amara\")", "7 RoomLeave(\"amara\")"]
+        );
+    }
+
+    #[tokio::test]
+    async fn no_state_of_a_room_follows_its_end_and_the_next_room_starts_afresh() {
+        let frontend = SleepingFrontend::new();
+        let events = &frontend.events;
+        let ended = CancellationToken::new();
+        let member = || "amara".to_string();
+        events.room_state(CallId(7), CallState::RoomJoin(member()), ended.clone());
+        events.room_state(CallId(7), CallState::RoomLeave(member()), ended.clone());
+        events.flush_invocations().await;
+        assert_eq!(frontend.told(), ["7 RoomJoin(\"amara\")"]);
+
+        ended.cancel();
+        events.call_state(CallId(7), CallState::CallEnded(String::new(), false));
+        let next = CancellationToken::new();
+        events.room_state(CallId(8), CallState::RoomJoin(member()), next.clone());
+        events.room_state(CallId(8), CallState::RoomLeave(member()), next);
+        events.flush_invocations().await;
+
+        assert_eq!(
+            frontend.told(),
+            ["7 CallEnded(\"\", false)", "8 RoomJoin(\"amara\")"]
+        );
+        frontend.wake_up().await;
+
+        assert_eq!(frontend.told(), ["8 RoomLeave(\"amara\")"]);
     }
 
     fn chat_of(text: usize, file_name: usize, file: usize) -> ReceivedChat {
