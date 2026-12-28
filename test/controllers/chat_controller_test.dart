@@ -251,7 +251,93 @@ void main() {
         isTrue);
     expect(await attach('one-byte.bin', () => Stream<List<int>>.value([0])),
         isFalse);
-    expect(chat.attachments, hasLength(2));
+    expect(await attach('empty.txt', () => const Stream<List<int>>.empty()),
+        isTrue,
+        reason: 'an empty file takes no room');
+    expect(chat.attachments, hasLength(3));
+  });
+
+  test(
+      'two files read at once that only fit one at a time: the second is '
+      'refused', () async {
+    const int half = 5 * 1024 * 1024;
+    final StreamController<List<int>> first = StreamController<List<int>>();
+    final StreamController<List<int>> second = StreamController<List<int>>();
+    final Future<bool> a = chat.addAttachment('a.mov', () => first.stream,
+        generation: chat.callGeneration);
+    final Future<bool> b = chat.addAttachment('b.mov', () => second.stream,
+        generation: chat.callGeneration);
+
+    // Each read sees an empty draft while its bytes arrive.
+    first.add(Uint8List(half));
+    second.add(Uint8List(half));
+    await pumpEventQueue();
+    await first.close();
+    await second.close();
+
+    expect(await a, isTrue);
+    expect(await b, isFalse);
+    expect(chat.attachments.single.$1, startsWith('a-'));
+  });
+
+  test('a file whose call ended after its last byte is dropped quietly',
+      () async {
+    final StreamController<List<int>> read = StreamController<List<int>>();
+    final Future<bool> pending = chat.addAttachment(
+        'scan.png', () => read.stream,
+        generation: chat.callGeneration);
+    read.add(_png);
+    await pumpEventQueue();
+    calls.endOfCall();
+    await read.close();
+
+    expect(await pending, isTrue);
+    expect(chat.attachments, isEmpty);
+  });
+
+  test(
+      'a call with another contact that follows without a pause starts a '
+      'new chat', () async {
+    await receive([message('For Ada only')]);
+    chat.messageInput.text = 'a draft for Ada';
+    final int generation = chat.callGeneration;
+    int notifications = 0;
+    chat.addListener(() => notifications++);
+
+    // The call moves to Grace with no idle state in between.
+    calls.setActiveContact(_grace);
+
+    expect(chat.active, isTrue);
+    expect(chat.callGeneration, generation + 1);
+    expect(chat.messages, isEmpty);
+    expect(chat.messageInput.text, isEmpty);
+    expect(notifications, 1);
+  });
+
+  test('messages and files that are not pictures leave the previews alone',
+      () async {
+    await receive([
+      message('A picture', attachments: [('photo.png', _png)]),
+    ]);
+    expect(chat.messages.single.sent, isFalse);
+    expect(_attachment(chat, 0).preview, isNotNull);
+    int notifications = 0;
+    chat.addListener(() => notifications++);
+
+    // More files than the chat keeps previews for, none of them a picture.
+    await receive([
+      message('Notes', attachments: [
+        for (int i = 0; i < 60; i++) ('notes-$i.txt', _bytes('notes')),
+      ]),
+    ]);
+    chat.messageSent(_sent('Thanks'),
+        sentText: 'Thanks', sentAttachments: <DraftAttachment>[]);
+
+    expect(_attachment(chat, 0).preview, isNotNull);
+    expect(notifications, 2, reason: 'a received and a sent message');
+    chat.attachments.add(('a.txt', _bytes('a'), file: null));
+    chat.removeAttachment('a.txt');
+    expect(notifications, 3);
   });
 
   test('a sent message takes its own text and files out of the composer', () {

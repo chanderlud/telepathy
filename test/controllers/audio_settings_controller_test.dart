@@ -41,31 +41,74 @@ void main() {
     final controller = await load();
     store.parking = true;
 
-    final Future<void> first = controller.updateOutputVolume(3);
-    final Future<void> second = controller.updateOutputVolume(9);
-    final Future<void> device =
-        controller.updateInputDevice(_usbMic.id, name: _usbMic.name);
+    final List<String> saved = <String>[];
+    Future<void> change(String what, Future<void> update) =>
+        update.then((_) => saved.add(what));
+    final List<Future<void>> changes = <Future<void>>[
+      change('volume 3', controller.updateOutputVolume(3)),
+      change('volume 9', controller.updateOutputVolume(9)),
+      change('input volume', controller.updateInputVolume(-2)),
+      change('sound volume', controller.updateSoundVolume(4)),
+      change('sensitivity', controller.updateInputSensitivity(20)),
+      change('denoise', controller.updateUseDenoise(false)),
+      change('model', controller.setDenoiseModel('Hogwash')),
+      change('input', controller.updateInputDevice(_usbMic.id, name: 'Yeti')),
+      change('output', controller.updateOutputDevice(_dac.id, name: 'Modi')),
+      change(
+          'names',
+          controller.rememberDeviceNames(
+            inputDevices: const [_default, _usbMic],
+            outputDevices: const [_default, _dac],
+          )),
+    ];
     await pumpEventQueue();
     expect(controller.outputVolume, 9, reason: 'in use at once');
     expect(store.waiting, <String>['outputVolume'],
         reason: 'a store may finish two writes in either order');
+    expect(saved, isEmpty, reason: 'a change is done once it is on the disk');
 
-    store.finish('outputVolume');
-    await pumpEventQueue();
-    expect(store.waiting, <String>['outputVolume']);
-    store.finish('outputVolume');
-    await pumpEventQueue();
-    expect(store.waiting, <String>['inputDeviceId']);
-    store.finish('inputDeviceId');
-    await pumpEventQueue();
-    store.finish('inputDeviceName');
-    await Future.wait(<Future<void>>[first, second, device]);
+    // Each write comes up only when the one before it is through.
+    final List<String> order = <String>[];
+    while (store.waiting.isNotEmpty) {
+      order.add(store.waiting.single);
+      store.finish(store.waiting.single);
+      await pumpEventQueue();
+    }
+    await Future.wait(changes);
+    expect(order, <String>[
+      'outputVolume',
+      'outputVolume',
+      'inputVolume',
+      'soundVolume',
+      'inputSensitivity',
+      'useDenoise',
+      'denoiseModel',
+      'inputDeviceId',
+      'inputDeviceName',
+      'outputDeviceId',
+      'outputDeviceName',
+      'inputDeviceName',
+      'outputDeviceName',
+    ]);
+    expect(saved, <String>[
+      'volume 3',
+      'volume 9',
+      'input volume',
+      'sound volume',
+      'sensitivity',
+      'denoise',
+      'model',
+      'input',
+      'output',
+      'names',
+    ]);
 
     store.parking = false;
     final reloaded = await load();
     expect(reloaded.outputVolume, 9);
     expect(reloaded.inputDeviceId, _usbMic.id);
     expect(reloaded.inputDeviceName, _usbMic.name);
+    expect(reloaded.outputDeviceName, _dac.name);
   });
 
   test('nothing stored means the defaults, and loading announces them',
@@ -176,6 +219,31 @@ void main() {
     final reloaded = await load();
     expect(reloaded.outputDeviceName, _dac.name);
     expect(reloaded.inputDeviceName, _usbMic.name);
+  });
+
+  test('a device that is missing keeps its name when the other one is renamed',
+      () async {
+    final controller = await load();
+    await controller.updateInputDevice(_usbMic.id, name: 'Yeti Stereo');
+    await controller.updateOutputDevice(_dac.id, name: 'Modi (old name)');
+
+    // The microphone is unplugged, and the DAC shows up under a new name.
+    await controller.rememberDeviceNames(
+      inputDevices: const [_default],
+      outputDevices: const [_default, _dac],
+    );
+    expect(controller.inputDeviceName, 'Yeti Stereo');
+    expect(controller.outputDeviceName, _dac.name);
+
+    await controller.rememberDeviceNames(
+      inputDevices: const [_default, _usbMic],
+      outputDevices: const [_default],
+    );
+    expect(controller.inputDeviceName, _usbMic.name);
+    expect(controller.outputDeviceName, _dac.name);
+    final reloaded = await load();
+    expect(reloaded.inputDeviceName, _usbMic.name);
+    expect(reloaded.outputDeviceName, _dac.name);
   });
 
   test('selecting a device stores its name, and Default clears it', () async {
