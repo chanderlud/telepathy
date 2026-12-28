@@ -993,6 +993,7 @@ async fn a_carried_call_that_nobody_reads_is_held_until_the_acceptance_ends() {
     assert_eq!(callee.slot.current(), CallSlotState::Idle);
     assert_eq!(callee.ends_heard(), 1);
 }
+
 /// The negotiation that placed the user's own call gave it up. With the session lost the
 /// call stays for a replacement to place.
 #[tokio::test(start_paused = true)]
@@ -1175,4 +1176,35 @@ async fn an_offer_of_a_paused_peer_still_closes_the_prompt_it_replaces() {
     assert!(callee.heard.is_closed(third.call));
     assert_eq!(callee.heard.prompts_shown(), 3);
     assert_eq!(callee.ends_heard(), 0);
+}
+
+/// Nobody told these calls why they are over, so the user reads that the session stopped,
+/// as something this side did.
+#[tokio::test(start_paused = true)]
+async fn a_call_that_ends_without_its_session_tells_the_user_that_the_session_stopped() {
+    fn stopped(states: &[CallState]) -> bool {
+        matches!(states, [CallState::CallEnded(message, false)] if message == "The session was stopped")
+    }
+
+    // The contact was removed while the accepted call was set up.
+    let (mut callee, ..) = Callee::accepted().await;
+    callee.slot.abandon(Some(callee.peer));
+    let states = callee.heard.call_states();
+    assert!(stopped(&states), "abandoned: {states:?}");
+
+    // The user accepted while the caller moved its offer, and the offer never came again.
+    let (mut callee, ringing) = Callee::ringing();
+    ringing.outcome.leave(true);
+    assert!(callee.slot.answer(ringing.call, true));
+    assert_eq!(callee.slot.current(), CallSlotState::AwaitingRedrive);
+    sleep(REDRIVE_WINDOW + TICK).await;
+    let states = callee.heard.call_states();
+    assert!(stopped(&states), "held from the start: {states:?}");
+
+    // The negotiation stopped waiting in the moment the user accepted.
+    let (mut callee, ringing) = Callee::ringing();
+    assert!(callee.slot.answer(ringing.call, true));
+    ringing.outcome.leave(false);
+    let states = callee.heard.call_states();
+    assert!(stopped(&states), "acceptance left unread: {states:?}");
 }
