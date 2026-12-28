@@ -648,6 +648,59 @@ pub(crate) mod tests {
         }
     }
 
+    /// A frontend that answers nothing until it wakes up, and what it was told.
+    struct SleepingFrontend {
+        events: FrontendEvents,
+        told: Arc<Mutex<Vec<String>>>,
+        unanswered: Arc<AtomicUsize>,
+        awake: Arc<Semaphore>,
+    }
+
+    impl SleepingFrontend {
+        fn new() -> Self {
+            let told = Arc::new(Mutex::new(Vec::new()));
+            let unanswered = Arc::new(AtomicUsize::new(0));
+            let awake = Arc::new(Semaphore::new(0));
+            let events = {
+                let (told, unanswered) = (Arc::clone(&told), Arc::clone(&unanswered));
+                let awake = Arc::clone(&awake);
+                FrontendEvents::new(Arc::new(move |event| {
+                    if let CoreEvent::Call { call_id, state } = event {
+                        told.lock().unwrap().push(format!("{call_id} {state:?}"));
+                    }
+                    unanswered.fetch_add(1, SeqCst);
+                    let (held, awake) = (Unanswered(Arc::clone(&unanswered)), awake.clone());
+                    Box::pin(async move {
+                        let _held = held;
+                        let _awake = awake.acquire().await?;
+                        Ok(())
+                    })
+                }))
+            };
+            Self {
+                events,
+                told,
+                unanswered,
+                awake,
+            }
+        }
+
+        async fn wake_up(&self) {
+            self.awake.add_permits(1);
+            let answered = async {
+                while self.unanswered.load(SeqCst) > 0 {
+                    sleep(Duration::from_millis(1)).await;
+                }
+            };
+            timeout(Duration::from_secs(5), answered).await.unwrap();
+            self.events.flush_invocations().await;
+        }
+
+        fn told(&self) -> Vec<String> {
+            std::mem::take(&mut *self.told.lock().unwrap())
+        }
+    }
+
     #[tokio::test]
     async fn a_stalled_frontend_retains_one_session_status_per_peer() {
         let invoked = Arc::new(Mutex::new(Vec::new()));
@@ -715,59 +768,6 @@ pub(crate) mod tests {
             ),
             "the dial's wait for its Connecting answer must stay open"
         );
-    }
-
-    /// A frontend that answers nothing until it wakes up, and what it was told.
-    struct SleepingFrontend {
-        events: FrontendEvents,
-        told: Arc<Mutex<Vec<String>>>,
-        unanswered: Arc<AtomicUsize>,
-        awake: Arc<Semaphore>,
-    }
-
-    impl SleepingFrontend {
-        fn new() -> Self {
-            let told = Arc::new(Mutex::new(Vec::new()));
-            let unanswered = Arc::new(AtomicUsize::new(0));
-            let awake = Arc::new(Semaphore::new(0));
-            let events = {
-                let (told, unanswered) = (Arc::clone(&told), Arc::clone(&unanswered));
-                let awake = Arc::clone(&awake);
-                FrontendEvents::new(Arc::new(move |event| {
-                    if let CoreEvent::Call { call_id, state } = event {
-                        told.lock().unwrap().push(format!("{call_id} {state:?}"));
-                    }
-                    unanswered.fetch_add(1, SeqCst);
-                    let (held, awake) = (Unanswered(Arc::clone(&unanswered)), awake.clone());
-                    Box::pin(async move {
-                        let _held = held;
-                        let _awake = awake.acquire().await?;
-                        Ok(())
-                    })
-                }))
-            };
-            Self {
-                events,
-                told,
-                unanswered,
-                awake,
-            }
-        }
-
-        async fn wake_up(&self) {
-            self.awake.add_permits(1);
-            let answered = async {
-                while self.unanswered.load(SeqCst) > 0 {
-                    sleep(Duration::from_millis(1)).await;
-                }
-            };
-            timeout(Duration::from_secs(5), answered).await.unwrap();
-            self.events.flush_invocations().await;
-        }
-
-        fn told(&self) -> Vec<String> {
-            std::mem::take(&mut *self.told.lock().unwrap())
-        }
     }
 
     /// One member can join and leave hundreds of times a second.
