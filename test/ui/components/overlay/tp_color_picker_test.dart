@@ -129,6 +129,30 @@ void main() {
         reason: 'external updates must not echo back as changes');
   });
 
+  testWidgets(
+      'keeps the chosen color when its parent rebuilds with the old one',
+      (WidgetTester tester) async {
+    final List<Color> chosen = <Color>[];
+    Widget dialog(double width) => tpTestApp(
+          home: Center(
+            child: TpColorPicker(
+              pickerColor: const Color(0xFF5538E5),
+              width: width,
+              onColorChanged: chosen.add,
+            ),
+          ),
+        );
+    await tester.pumpWidget(dialog(300));
+    await tester.enterText(find.byType(EditableText), '#FFE53935');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+
+    await tester.pumpWidget(dialog(280));
+
+    expect(_hexText(tester), '#FFE53935');
+    expect(chosen, <Color>[const Color(0xFFE53935)]);
+  });
+
   testWidgets('invalid hex marks the field and does not emit, blur reverts',
       (WidgetTester tester) async {
     final _HarnessState state = await _pump(tester, const Color(0xFF5538E5));

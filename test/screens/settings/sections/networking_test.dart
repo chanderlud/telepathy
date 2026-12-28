@@ -451,6 +451,7 @@ void main() {
       await expectRefused(tester, 'Listen Port', <String, String>{
         '': 'Listen port must be a number',
         'any': 'Listen port must be a number',
+        '0x50': 'Listen port must be a number',
         '-1': 'Listen port must be between 0 and 65535',
         '65536': 'Listen port must be between 0 and 65535',
       });
@@ -514,6 +515,7 @@ void main() {
         ':53': 'DNS endpoint must be host:port',
         'localhost:': 'DNS endpoint must be host:port',
         'localhost:dns': 'DNS endpoint port must be a number',
+        'localhost:0x35': 'DNS endpoint port must be a number',
         'localhost:-1': 'DNS endpoint port must be between 0 and 65535',
         'localhost:65536': 'DNS endpoint port must be between 0 and 65535',
       });

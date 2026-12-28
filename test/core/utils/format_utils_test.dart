@@ -37,6 +37,16 @@ void main() {
     expect(roundToTotalDigits(-12.34), '-12.3');
   });
 
+  test('a number that rounds up to one more digit still has three', () {
+    expect(roundToTotalDigits(9.994), '9.99');
+    expect(roundToTotalDigits(9.996), '10.0');
+    expect(roundToTotalDigits(99.94), '99.9');
+    expect(roundToTotalDigits(99.96), '100');
+    expect(roundToTotalDigits(-9.996), '-10.0');
+    expect(formatBandwidth(99999), '100 KB');
+    expect(formatBandwidth(99999999), '100 MB');
+  });
+
   test('a number with three digits or more keeps its size', () {
     expect(roundToTotalDigits(123.4), '123');
     expect(roundToTotalDigits(999), '999');

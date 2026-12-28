@@ -377,7 +377,8 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
   /// What the form holds. A listen port that is not a number is null.
   ({int? listenPort, List<String> bindAddresses, NetworkSettings settings})
       _entered() {
-    final int? listenPort = int.tryParse(_listenPortInput.text.trim());
+    final int? listenPort =
+        int.tryParse(_listenPortInput.text.trim(), radix: 10);
     final List<String> bindAddresses = _parts(_bindAddressesInput.text, ',');
     return (
       listenPort: listenPort,
@@ -435,7 +436,7 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
     if (host.isEmpty) {
       return 'DNS endpoint host is required';
     }
-    final int? port = int.tryParse(portText);
+    final int? port = int.tryParse(portText, radix: 10);
     if (port == null) {
       return 'DNS endpoint port must be a number';
     }

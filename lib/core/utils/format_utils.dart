@@ -1,3 +1,5 @@
+import 'dart:math' show pow;
+
 String formatTime(int milliseconds) {
   int seconds = milliseconds ~/ 1000;
   int minutes = seconds ~/ 60;
@@ -22,12 +24,14 @@ String formatBandwidth(int? bytes) {
   }
 }
 
+/// Writes [number] with three digits, or more when its integer part has more.
 String roundToTotalDigits(double number) {
-  int integerDigits = number.abs().toInt().toString().length;
-
-  int fractionalDigits = 3 - integerDigits;
-  if (fractionalDigits < 0) {
-    fractionalDigits = 0;
+  int fractionalDigits = 2;
+  // Rounding can add a digit, as from 9.996 to 10.00.
+  while (fractionalDigits > 0 &&
+      double.parse(number.toStringAsFixed(fractionalDigits)).abs() >=
+          pow(10, 3 - fractionalDigits)) {
+    fractionalDigits--;
   }
 
   return number.toStringAsFixed(fractionalDigits);
