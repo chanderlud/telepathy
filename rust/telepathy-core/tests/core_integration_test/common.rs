@@ -117,6 +117,11 @@ impl Default for SessionStatusProbe {
 }
 
 impl SessionStatusProbe {
+    /// The status the frontend heard last for the peer.
+    pub(super) fn status(&self, peer_id: &[u8]) -> Option<SessionStatus> {
+        self.statuses.lock().unwrap().get(peer_id).cloned()
+    }
+
     pub(super) fn connected_count(&self, peer_id: &[u8]) -> usize {
         self.connected_counts
             .lock()
