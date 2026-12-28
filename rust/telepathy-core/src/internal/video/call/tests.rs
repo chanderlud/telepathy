@@ -84,7 +84,7 @@ use crate::internal::session::SessionState;
 use crate::internal::session::{control_codec, read_message};
 use crate::internal::video::platform::{Decoder, Device, Encoder};
 use crate::internal::video::{VIDEO_PROTOCOL_REVISION, VideoCodec};
-use crate::types::{VideoLifecycleEvent, VideoPhase};
+use crate::types::{VideoLifecycleEvent, VideoMediaFormat, VideoPhase};
 use speedy::{Readable, Writable};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::AtomicUsize;
@@ -351,8 +351,145 @@ async fn unanswered_offer_expires_and_tells_the_peer() {
         Coordinator::peer_receives(&call.remote, &mut call.peer_reads).await,
         VideoControl::stop(session_id, VideoTerminalReason::Failed)
     );
+    assert!(video.offers.is_none(), "an offer expires once");
     let ended = terminal(&mut call.lifecycle, session_id).await;
     assert_eq!(ended.terminal_reason, Some(VideoTerminalReason::Failed));
+    drop(video);
+    call.close().await;
+}
+
+/// An offer that is kept after its end would expire a second time.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_end_of_a_local_offer_forgets_it() {
+    let mut call = Coordinator::connect().await;
+    let mut video = CallVideo::new(&call.state.video, &call.config, &call.local, idle_port());
+    let unsupported = VideoRejectReason::UnsupportedCodec;
+    let answers: [(fn(VideoSessionId, VideoRejectReason) -> VideoEnvelope, _); 3] = [
+        (
+            |session_id, reason| VideoEnvelope::seal(VideoControl::reject(session_id, reason)),
+            VideoTerminalReason::Rejected,
+        ),
+        (
+            |session_id, _| {
+                let stopped = VideoTerminalReason::Stopped;
+                VideoEnvelope::seal(VideoControl::stop(session_id, stopped))
+            },
+            VideoTerminalReason::Stopped,
+        ),
+        (
+            |session_id, _| newer_envelope(VideoControl::ready(session_id)),
+            VideoTerminalReason::Failed,
+        ),
+    ];
+    for (answer, reason) in answers {
+        let session_id = start(&mut video, call.peer, &mut call.control).await;
+        assert!(video.offers.is_some());
+
+        video.receive(&answer(session_id, unsupported)).await;
+
+        assert!(video.offers.is_none(), "{reason:?}");
+        let ended = terminal(&mut call.lifecycle, session_id).await;
+        assert_eq!(ended.terminal_reason, Some(reason));
+    }
+
+    let session_id = start(&mut video, call.peer, &mut call.control).await;
+    let (result, outcome) = oneshot::channel();
+    let stop = VideoCommand::Stop { session_id, result };
+    video
+        .handle_command(call.peer, &mut call.control, stop)
+        .await
+        .unwrap();
+    assert_eq!(outcome.await.unwrap(), VideoStopOutcome::Stopped);
+    assert!(video.offers.is_none());
+    drop(video);
+    call.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_same_offer_can_wait_for_the_preparation_in_progress() {
+    let call = Coordinator::connect().await;
+    let mut video = CallVideo::new(&call.state.video, &call.config, &call.local, idle_port());
+    let session_id = VideoSessionId::new();
+    let offer = |session_id, width, height| {
+        VideoEnvelope::seal(VideoControl::offer(session_id, display(width, height)))
+    };
+    assert_eq!(video.receive(&offer(session_id, 1280, 720)).await, None);
+
+    assert_eq!(video.receive(&offer(session_id, 1280, 720)).await, None);
+    let refused = VideoRejectReason::SessionUnavailable;
+    let other = VideoSessionId::new();
+    assert_eq!(
+        video.receive(&offer(other, 1280, 720)).await,
+        Some(VideoControl::reject(other, refused))
+    );
+    assert_eq!(
+        video.receive(&offer(session_id, 640, 360)).await,
+        Some(VideoControl::reject(session_id, refused))
+    );
+
+    assert!(video.admission.is_some());
+    drop(video);
+    call.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_that_cannot_be_played_is_rejected_with_the_reason() {
+    let call = Coordinator::connect().await;
+    let mut video = CallVideo::new(&call.state.video, &call.config, &call.local, idle_port());
+    let hevc = VideoMediaFormat::MpegTs(VideoCodec::Hevc);
+    let playback = PlaybackConfig::new(Decoder::H264, 1280, 720);
+    let later = Instant::now() + VIDEO_NEGOTIATION_TIMEOUT;
+    for (prepared, deadline, reason) in [
+        (
+            Err(VideoUnavailable::FormatUnavailable(hevc)),
+            later,
+            VideoRejectReason::UnsupportedCodec,
+        ),
+        (
+            Err(VideoUnavailable::SourceUnavailable(VideoSource::Display)),
+            later,
+            VideoRejectReason::UnsupportedSource,
+        ),
+        (
+            Err(VideoUnavailable::RuntimeUnavailable),
+            later,
+            VideoRejectReason::SessionUnavailable,
+        ),
+        // The peer has given up on an offer whose preparation took this long.
+        (
+            Ok(playback),
+            Instant::now(),
+            VideoRejectReason::SessionUnavailable,
+        ),
+    ] {
+        let session_id = VideoSessionId::new();
+        assert_eq!(
+            video
+                .finish_admission(session_id, display(1280, 720), deadline, prepared)
+                .await,
+            VideoControl::reject(session_id, reason)
+        );
+    }
+    drop(video);
+    call.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_that_starts_on_a_closed_connection_ends_with_the_transport() {
+    let mut call = Coordinator::connect().await;
+    let mut video = CallVideo::new(&call.state.video, &call.config, &call.local, idle_port());
+    let session_id = start(&mut video, call.peer, &mut call.control).await;
+    call.local.close(0u32.into(), b"network lost");
+
+    let ready = VideoEnvelope::seal(VideoControl::ready(session_id));
+    assert_eq!(video.receive(&ready).await, None);
+
+    assert_eq!(
+        terminal(&mut call.lifecycle, session_id)
+            .await
+            .terminal_reason,
+        Some(VideoTerminalReason::TransportEnded)
+    );
     drop(video);
     call.close().await;
 }
