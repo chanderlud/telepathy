@@ -253,6 +253,20 @@ void main() {
         reason: 'the hang-up ends the call itself once the backend is done');
   });
 
+  testWidgets('a call that ended without a reason opens no dialog',
+      (WidgetTester tester) async {
+    await open(tester);
+    await ring(tester, 7);
+    await press(tester, 'Accept');
+    await deliver(tester, call(7, const CallState.connected()));
+
+    await deliver(tester, call(7, const CallState.callEnded('', true)));
+
+    expect(state.callLifecycle, CallLifecycle.idle);
+    expect(find.byType(TpDialog), findsNothing);
+    await tester.pump(const Duration(seconds: 1));
+  });
+
   testWidgets('a sound that loads too late does not play for the next call',
       (WidgetTester tester) async {
     await open(tester);

@@ -105,6 +105,17 @@ void main() {
           isNotEmpty);
     });
 
+    test('closes a client it opened itself', () async {
+      final _ClosingClient client = _ClosingClient();
+
+      await http.runWithClient(
+        () => UpdateChecker(installedVersion: () async => '2.8.1').check(),
+        () => client,
+      );
+
+      expect(client.closed, isTrue);
+    });
+
     test('leaves a client it was given open', () async {
       final _ClosingClient client = _ClosingClient();
 
