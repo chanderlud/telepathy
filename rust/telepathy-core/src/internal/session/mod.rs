@@ -491,6 +491,7 @@ mod tests {
     use super::*;
     use crate::internal::call::slot::StartedCall;
     use crate::internal::video::VideoControl;
+    use crate::internal::video::call::tests::iroh_pair;
     use crate::types::VideoSessionId;
     use futures_util::poll;
     use iroh::RelayUrl;
@@ -597,6 +598,37 @@ mod tests {
         state.request_start_call(call);
         let mut requested = pin!(state.start_call_requested(&slot));
         assert!(poll!(&mut requested).is_pending(), "the call is over");
+    }
+
+    #[tokio::test]
+    async fn a_torn_down_or_dropped_session_is_stopped() {
+        let state = session();
+        assert_eq!(state.id(), state.id);
+        let stopped = state.stop_session.clone();
+        state.teardown().await;
+        assert!(stopped.is_cancelled());
+
+        let state = session();
+        let stopped = state.stop_session.clone();
+        drop(state);
+        assert!(stopped.is_cancelled());
+    }
+
+    /// The handshake has gone over the only path of a loopback connection.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_primary_path_of_a_direct_connection_is_its_address() {
+        let (_client, _server, connection, _inbound) = iroh_pair().await;
+        let state = session();
+
+        let path = state.sample_primary_path(&connection);
+
+        assert_eq!(
+            path,
+            Some(PrimaryPath {
+                relayed: false,
+                remote_address: "127.0.0.1".to_string(),
+            })
+        );
     }
 
     #[test]
