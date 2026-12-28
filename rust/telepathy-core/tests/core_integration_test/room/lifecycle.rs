@@ -4525,3 +4525,64 @@ async fn a_member_saved_during_the_room_keeps_its_session_and_shows_its_end() {
     .expect("the contact still shows as connected");
     user.telepathy.shutdown().await;
 }
+/// The room's controller still closes the microphone while the manager lifetime that ended
+/// it, the next one and the shutdown each end the room.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_that_closes_slowly_reports_its_end_once_at_shutdown() {
+    init_test_tracing();
+    let states = Arc::new(Mutex::new(Vec::new()));
+    let key = SecretKey::generate();
+    let members = [key.public(), SecretKey::generate().public()];
+    let microphone = OutputOpenGate::default();
+    let client = Arc::new(
+        build_client_with(
+            shared_relay_map(),
+            key,
+            vec![],
+            &CodecConfig::new(true, true, 5.0),
+            CallbackCapturingAudioHost::new(StreamErrorProbe::new(), StreamErrorProbe::new())
+                .with_input_close_gate(microphone.clone()),
+            states.clone(),
+            CallbackSpec {
+                lifecycle: ManagerLifecycle::Restartable,
+                ..Default::default()
+            },
+        )
+        .await,
+    );
+    client
+        .telepathy
+        .join_room(members.map(|member| member.to_string()).to_vec())
+        .await
+        .unwrap();
+
+    client
+        .telepathy
+        .set_identity(&SecretKey::generate().to_bytes(), vec![])
+        .await
+        .unwrap();
+    let closing = microphone.clone();
+    tokio::task::spawn_blocking(move || closing.wait_until_entered())
+        .await
+        .unwrap();
+    let shutdown = tokio::spawn({
+        let client = Arc::clone(&client);
+        async move { client.telepathy.shutdown().await }
+    });
+    wait_for_log_line(
+        &["shutdown_joining_room_controllers"],
+        "the shutdown waits for the room",
+    )
+    .await;
+    let ended = |state: &CallState| matches!(state, CallState::CallEnded(..));
+    let early = call_state_snapshot(&states).iter().any(ended);
+    microphone.release();
+    shutdown.await.unwrap();
+
+    assert!(!early, "the room still closes its microphone");
+    let reports = call_state_snapshot(&states)
+        .into_iter()
+        .filter(ended)
+        .count();
+    assert_eq!(reports, 1);
+}

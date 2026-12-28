@@ -222,7 +222,7 @@ impl RoomRegistry {
     /// the controller, unless the user hung up before.
     pub(crate) async fn reset_active(&self) {
         if let Some(state) = self.active.write().await.as_mut() {
-            state.stopped_with_manager = !state.cancel.is_cancelled();
+            state.stopped_with_manager |= !state.cancel.is_cancelled();
             state.end_call.notify_one();
             state.cancel.cancel();
         }
@@ -531,6 +531,7 @@ fn live_room(active: &Option<RoomState>) -> Option<&RoomState> {
 mod tests {
     use super::*;
     use crate::internal::call::slot::CallSlotState;
+    use crate::internal::frontend_events::FrontendEvents;
     use crate::internal::messages::AudioHeader;
     use futures_util::FutureExt;
     use iroh::SecretKey;
@@ -1094,5 +1095,52 @@ mod tests {
         assert_ne!(owner, retry.owner());
         assert!(!rooms.cancel_if_match(owner));
         assert!(!retry.cancellation().is_cancelled());
+    }
+    /// The drain of a manager lifetime and the shutdown both end the room, and its
+    /// controller can take long to clean up.
+    #[tokio::test]
+    async fn a_room_reports_its_end_once_unless_the_user_hung_up_first() {
+        const HANG_UP: bool = true;
+        const MANAGER: bool = false;
+        for (order, reports) in [
+            (&[MANAGER][..], 1),
+            (&[MANAGER, MANAGER], 1),
+            (&[MANAGER, MANAGER, MANAGER], 1),
+            (&[MANAGER, HANG_UP, MANAGER], 1),
+            (&[HANG_UP], 0),
+            (&[HANG_UP, MANAGER, MANAGER], 0),
+        ] {
+            let (events, mut heard) = FrontendEvents::recorded();
+            let slot = CallSlot::new(events);
+            let rooms = RoomRegistry::new(&slot);
+            let peers = members();
+            let mut join = rooms.begin_join(&peers, &CancellationToken::new()).unwrap();
+            let (owner, generation) = (join.owner(), join.identity().generation);
+            join.controller_spawned();
+            let (sender, _receiver) = mpsc::channel(32);
+            join.publish(
+                sender,
+                CancellationToken::new(),
+                Arc::new(Notify::new()),
+                capture_plan(),
+            )
+            .await
+            .unwrap()
+            .stop_previous();
+
+            for hang_up in order {
+                if *hang_up {
+                    assert!(rooms.end_call(owner).await);
+                } else {
+                    rooms.reset_active().await;
+                }
+            }
+            assert!(heard.call_states().is_empty(), "the room is not over yet");
+            rooms.finish(generation, owner, None).await;
+            rooms.reset_active().await;
+
+            assert_eq!(heard.call_states().len(), reports, "{order:?}");
+            assert_eq!(slot.current(), CallSlotState::Idle);
+        }
     }
 }
