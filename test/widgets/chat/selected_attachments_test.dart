@@ -82,6 +82,33 @@ void main() {
     expect(buttonShows(tester, _budget), isFalse);
   }, variant: TargetPlatformVariant.desktop());
 
+  testWidgets('a tap on a file whose button is hidden only shows the button',
+      (WidgetTester tester) async {
+    await show(tester);
+
+    // A touch screen on a desktop sends no hover before it.
+    await tester.tapAt(tester.getCenter(removeButton(_photo)));
+    await tester.pumpAndSettle();
+    expect(removed, isEmpty);
+    expect(buttonShows(tester, _photo), isTrue);
+    expect(buttonShows(tester, _budget), isFalse);
+
+    await tester.tapAt(tester.getCenter(removeButton(_photo)));
+    expect(removed, <String>[_photo]);
+  }, variant: TargetPlatformVariant.desktop());
+
+  testWidgets('a screen reader removes a file whose button is hidden',
+      (WidgetTester tester) async {
+    final SemanticsHandle semantics = tester.ensureSemantics();
+    await show(tester);
+    expect(buttonShows(tester, _photo), isFalse);
+
+    tester.semantics.tap(find.semantics.byLabel('Remove attachment $_photo'));
+
+    expect(removed, <String>[_photo]);
+    semantics.dispose();
+  }, variant: TargetPlatformVariant.desktop());
+
   testWidgets('the keyboard reaches the button of each file, which then shows',
       (WidgetTester tester) async {
     await show(tester);
