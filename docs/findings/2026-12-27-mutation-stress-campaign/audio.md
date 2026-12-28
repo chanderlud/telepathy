@@ -422,7 +422,7 @@ of the range limit, so it is never better than a nearer one. Two checks support 
 | Fuzz `wav` | 601 s | 243,565 inputs, clean |
 | Fuzz `wav`, with extensible formats | 301 s | 92,492 inputs, clean |
 | Random encoder layouts and signals | 300 s | 32,149 streams of 20 chunks, no drift |
-| `media::` unit tests in core, 50 times, at `f7ed7aac` | 40 s | All passed |
+| `media::` unit tests in core, 50 times, at `f7ed7aac` | 121 s | All passed |
 | `cpal_host`, `player` and `internal::traits`, 50 times | 196 s | All passed |
 | `media::` and `room::lifecycle` integration tests, 10 times | 703 s | All passed |
 | `media::` integration tests, 10 times, at `f7ed7aac` | 223 s | All passed |
