@@ -424,6 +424,61 @@ mod tests {
         assert_eq!(requests(&overlay), (false, false), "no call is running");
     }
 
+    #[tokio::test]
+    async fn only_a_change_of_an_enabled_overlay_asks_for_the_window() {
+        let overlay = Overlay::default();
+        overlay.enable().await;
+        overlay.show();
+        assert_eq!(requests(&overlay), (true, true));
+        overlay.show();
+        assert_eq!(requests(&overlay), (false, false), "it is shown already");
+        overlay.hide();
+        overlay.show();
+        assert_eq!(requests(&overlay), (true, true), "the next call shows it");
+
+        // The user disables it during the call and enables it after the call.
+        overlay.disable();
+        overlay.hide();
+        overlay.enable().await;
+        assert_eq!(requests(&overlay), (false, false));
+        overlay.show();
+        assert_eq!(requests(&overlay), (true, true));
+        overlay.enable().await;
+        assert_eq!(requests(&overlay), (false, false), "it is enabled already");
+    }
+
+    #[tokio::test]
+    async fn moving_asks_for_a_move_only_when_something_changed() {
+        let overlay = Overlay::default();
+        for (x, y, width, height) in [
+            (40, 0, 0, 0),
+            (40, -20, 0, 0),
+            (40, -20, 600, 0),
+            (40, -20, 600, 38),
+        ] {
+            overlay.move_overlay(x, y, width, height);
+            assert_eq!(requests(&overlay), (true, false));
+            overlay.move_overlay(x, y, width, height);
+            assert_eq!(requests(&overlay), (false, false));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_style_asks_for_a_redraw_and_the_same_style_does_not() {
+        let overlay = Overlay::default();
+        let styles: [fn(&Overlay); 3] = [
+            |overlay| overlay.set_font_height(41),
+            |overlay| overlay.set_background_color(0x8011_2233),
+            |overlay| overlay.set_font_color(0xFFAA_BBCC),
+        ];
+        for set_style in styles {
+            set_style(&overlay);
+            assert_eq!(requests(&overlay), (false, true));
+            set_style(&overlay);
+            assert_eq!(requests(&overlay), (false, false));
+        }
+    }
+
     #[cfg(windows)]
     #[tokio::test]
     async fn the_window_of_an_overlay_enabled_during_a_call_is_visible() {
