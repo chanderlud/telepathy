@@ -582,7 +582,7 @@ mod tests {
     use crate::adapters::{MpscSink, MpscSource};
     use crate::devices::DeviceDirection;
     use crate::devices::scripted_device::ScriptedDevice;
-    use crate::io::{AudioInputBuilder, AudioOutputBuilder, AudioOutputHandle};
+    use crate::io::{AudioDataSource, AudioInputBuilder, AudioOutputBuilder, AudioOutputHandle};
     use bytes::Bytes;
     use nnnoiseless::FRAME_SIZE;
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -810,6 +810,31 @@ mod tests {
             );
         }
         assert!(device.play::<f32>(100).iter().all(|&sample| sample == 0.0));
+    }
+
+    #[test]
+    fn playback_recovers_after_silence_and_plays_a_boxed_source() {
+        let device = ScriptedDevice::new(1, 48_000, SampleFormat::F32);
+        let (sender, receiver) = mpsc::channel();
+        let source: Box<dyn AudioDataSource> = Box::new(MpscSource::new(receiver));
+        let _output = AudioOutputBuilder::new()
+            .source(source)
+            .build(&CpalAudioHost::from(device.host()))
+            .unwrap();
+        let frame: Bytes = 16_384_i16.to_ne_bytes().repeat(FRAME_SIZE).into();
+
+        for talkspurt in 0..3 {
+            sender.send(frame.clone()).unwrap();
+            let mut heard = 0;
+            let ended = wait_until(|| {
+                let played = device.play::<f32>(FRAME_SIZE);
+                heard += played.iter().filter(|&&sample| sample > 0.49).count();
+                heard > 0 && played.iter().all(|&sample| sample == 0.0)
+            });
+            assert!(ended, "talkspurt {talkspurt} was not heard to its end");
+            // The rest of the frame is the fade in.
+            assert!(heard >= FRAME_SIZE - TRANSITION_LENGTH, "{heard} samples");
+        }
     }
 
     /// A callback shorter than the fade must still reach the full level or silence.

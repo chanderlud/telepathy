@@ -913,4 +913,34 @@ mod tests {
             assert_eq!(fnv1a(&stream), hash, "bits={residual_bits}");
         }
     }
+
+    /// The rate left for samples after the side data of a chunk, less the share of
+    /// periods that get one bit more.
+    #[test]
+    fn the_target_rate_pays_for_the_side_data() {
+        let target = |residual_bits: f32, vbr_residual_beam_width: u8| {
+            let settings = EncoderSettings {
+                vbr: true,
+                residual_bits,
+                vbr_residual_beam_width,
+                ..EncoderSettings::default()
+            };
+            VbrEncoder::new(&header(), &settings).vbr_target_bitrate
+        };
+        // Per sample: 128 bits of predictor state in 480, and 4 + 2 bits in 20.
+        let side_data = 128.0 / 480.0 + 6.0 / 20.0;
+        for (residual_bits, effort, correction) in [
+            (5.0, 0, 0.05),
+            (5.0, 2, 0.10 + 0.0016),
+            (7.5, 2, 0.15 + 0.0008),
+            (8.0, 2, 0.10 + 0.0016),
+        ] {
+            let expected = residual_bits - side_data - correction;
+            let actual = target(residual_bits, effort);
+            assert!(
+                (actual - expected).abs() < 1e-5,
+                "{residual_bits} bits, effort {effort}: {actual}, not {expected}"
+            );
+        }
+    }
 }
