@@ -201,7 +201,7 @@ impl std::fmt::Display for ProcessingError {
                 write!(f, "resampler construction error: {}", err)
             }
             ProcessingError::Resample(err) => write!(f, "resample error: {}", err),
-            ProcessingError::Buffer(err) => write!(f, "audio buffer error: {:?}", err),
+            ProcessingError::Buffer(err) => write!(f, "audio buffer error: {}", err),
             ProcessingError::Slice(err) => write!(f, "slice conversion error: {}", err),
             ProcessingError::Codec(err) => write!(f, "codec error: {}", err),
             ProcessingError::ResamplerZeroChannels => {
@@ -217,11 +217,10 @@ impl std::error::Error for ProcessingError {
         match self {
             ProcessingError::ResamplerConstruction(err) => Some(err),
             ProcessingError::Resample(err) => Some(err),
+            ProcessingError::Buffer(err) => Some(err),
             ProcessingError::Slice(err) => Some(err),
             ProcessingError::Codec(err) => Some(err),
-            ProcessingError::Buffer(_)
-            | ProcessingError::ResamplerZeroChannels
-            | ProcessingError::Panicked(_) => None,
+            ProcessingError::ResamplerZeroChannels | ProcessingError::Panicked(_) => None,
         }
     }
 }
@@ -623,6 +622,126 @@ mod tests {
                 Some("invalid SEA frame"),
             ),
             (
+                DeviceError::NoDefaultDevice {
+                    direction: DeviceDirection::Input,
+                }
+                .into(),
+                "no default input device",
+                None,
+            ),
+            (
+                DeviceError::EnumerateInput(device_failure()).into(),
+                "enumerate input devices",
+                Some("used by another app"),
+            ),
+            (
+                DeviceError::EnumerateOutput(device_failure()).into(),
+                "enumerate output devices",
+                Some("used by another app"),
+            ),
+            (
+                DeviceError::InvalidDeviceId {
+                    direction: DeviceDirection::Output,
+                    id: "Kopfhörer".to_string(),
+                    parse: "Kopfhörer".parse::<cpal::DeviceId>().unwrap_err(),
+                }
+                .into(),
+                "invalid output device ID \"Kopfhörer\"",
+                Some("failed to parse device ID"),
+            ),
+            (
+                DeviceError::UnsupportedSampleFormat {
+                    direction: DeviceDirection::Input,
+                    sample_format: SampleFormat::I24,
+                }
+                .into(),
+                "sample format I24 for input device",
+                None,
+            ),
+            (
+                DeviceError::BuildInputStream {
+                    config: None,
+                    source: device_failure(),
+                }
+                .into(),
+                "build input stream",
+                Some("used by another app"),
+            ),
+            (
+                DeviceError::BuildOutputStream {
+                    config: None,
+                    source: device_failure(),
+                }
+                .into(),
+                "build output stream",
+                Some("used by another app"),
+            ),
+            (
+                DeviceError::StreamPlay {
+                    direction: DeviceDirection::Output,
+                    source: device_failure(),
+                }
+                .into(),
+                "start output stream",
+                Some("used by another app"),
+            ),
+            (
+                DeviceError::Other {
+                    operation: "a device change",
+                    source: device_failure(),
+                }
+                .into(),
+                "during a device change",
+                Some("used by another app"),
+            ),
+            (DeviceError::NoOutputDevice.into(), "no output device", None),
+            (
+                Error::Stream(StreamError::Play {
+                    direction: StreamDirection::Output,
+                    source: device_failure(),
+                }),
+                "start output stream",
+                Some("used by another app"),
+            ),
+            (
+                rubato::ResamplerConstructionError::InvalidChunkSize(0).into(),
+                "resampler construction",
+                Some("chunk_size"),
+            ),
+            (
+                rubato::ResampleError::WrongNumberOfInputChannels {
+                    expected: 2,
+                    actual: 1,
+                }
+                .into(),
+                "resample error",
+                Some("channels"),
+            ),
+            (
+                audioadapter_buffers::SizeError::Total {
+                    actual: 479,
+                    required: 480,
+                }
+                .into(),
+                "buffer error",
+                Some("479"),
+            ),
+            (
+                <[u8; 2]>::try_from(&[0_u8][..]).unwrap_err().into(),
+                "slice conversion",
+                Some("slice"),
+            ),
+            (
+                rtrb::chunks::ChunkError::TooFewSlots(3).into(),
+                "chunk error",
+                Some("too few slots"),
+            ),
+            (
+                Error::Channel(ChannelError::BlockingWriteCanceled),
+                "write canceled",
+                None,
+            ),
+            (
                 Error::Processing(ProcessingError::Panicked("index out of range".to_string())),
                 "panicked: index out of range",
                 None,
@@ -678,6 +797,40 @@ mod tests {
             (
                 Error::AudioFile(AudioFileError::MissingChunk { id: "fmt " }),
                 "no usable \"fmt\" chunk",
+                None,
+            ),
+            (
+                Error::AudioFile(AudioFileError::TooLarge {
+                    actual: 6_001,
+                    limit: 6_000,
+                }),
+                "too many frames: got 6001, limit 6000",
+                None,
+            ),
+            (
+                Error::AudioFile(AudioFileError::TooShort {
+                    actual: 12,
+                    required: 44,
+                }),
+                "got 12 bytes, need at least 44",
+                None,
+            ),
+            (
+                Error::AudioFile(AudioFileError::UnsupportedSampleFormat {
+                    audio_format: 1,
+                    bits_per_sample: 24,
+                }),
+                "audio_format=1, bits_per_sample=24",
+                None,
+            ),
+            (
+                Error::AudioFile(AudioFileError::ZeroChannels),
+                "zero channels",
+                None,
+            ),
+            (
+                Error::AudioFile(AudioFileError::ZeroSampleRate),
+                "zero sample rate",
                 None,
             ),
             (
