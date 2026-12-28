@@ -1,7 +1,7 @@
 """Runs run-in-user-namespace.sh with its namespace runner in a real user namespace.
 
-Only root may create one on a host that blocks them for its users, so these tests run
-under run-privileged.sh.
+Only root may create one on a host that blocks them for its users. There these tests run
+under run-privileged.sh, and elsewhere as the user.
 """
 
 from __future__ import annotations
@@ -32,8 +32,18 @@ def _can_map_another_user() -> bool:
     return os.geteuid() == 0 and int(users) > 1
 
 
+def _user_can_make_namespaces() -> bool:
+    if os.geteuid() == 0 or shutil.which("unshare") is None:
+        return False
+    probe = subprocess.run(["unshare", "--user", "--map-root-user", "true"], capture_output=True)
+    return probe.returncode == 0
+
+
+AS_ROOT = _can_map_another_user()
+
 pytestmark = pytest.mark.skipif(
-    not _can_map_another_user(), reason="needs a root that can map another user"
+    not (AS_ROOT or _user_can_make_namespaces()),
+    reason="needs user namespaces, or a root that can map another user",
 )
 
 # Maps the namespace's root to the owner of the checkout, as unshare does for its caller.
@@ -67,14 +77,14 @@ os.execvp(command[0], command)
 # Puts the services where the namespace expects them behind Slirp.
 SLIRP = """#!/usr/bin/env bash
 set -euo pipefail
-pid="${{@: -2:1}}"
+enter=(nsenter --target "${{@: -2:1}}" {namespaces})
 if [[ -n "{interface_name}" ]]; then
-  nsenter --target "$pid" --net ip link add "{interface_name}" type dummy
-  nsenter --target "$pid" --net ip addr add 192.0.2.100/24 dev "{interface_name}"
-  nsenter --target "$pid" --net ip addr add 192.0.2.2/32 dev "{interface_name}"
-  nsenter --target "$pid" --net ip link set "{interface_name}" up
+  "${{enter[@]}}" ip link add "{interface_name}" type dummy
+  "${{enter[@]}}" ip addr add 192.0.2.100/24 dev "{interface_name}"
+  "${{enter[@]}}" ip addr add 192.0.2.2/32 dev "{interface_name}"
+  "${{enter[@]}}" ip link set "{interface_name}" up
 fi
-exec nsenter --target "$pid" --net {python} "{services}"
+exec "${{enter[@]}}" {python} "{services}"
 """
 
 SERVICES = """
@@ -104,19 +114,26 @@ while True:
 class Launcher:
     def __init__(self, folder: Path, interface: str = "tp-slirp0") -> None:
         self.folder = folder
-        self.uid = uid = int(os.environ.get("SUDO_UID") or SYSTEM_TEST_ROOT.stat().st_uid)
+        owner = os.environ.get("SUDO_UID") or SYSTEM_TEST_ROOT.stat().st_uid
+        self.uid = uid = int(owner) if AS_ROOT else os.getuid()
         commands = folder / "commands"
         commands.mkdir()
         services = folder / "services.py"
         services.write_text(SERVICES, encoding="utf-8")
-        for name, body in {
+        stand_ins = {
             "cargo": "#!/bin/sh\n",
             "docker": "#!/bin/sh\n",
-            "unshare": UNSHARE.format(python=sys.executable, uid=uid),
             "slirp4netns": SLIRP.format(
-                python=sys.executable, services=services, interface_name=interface
+                python=sys.executable,
+                services=services,
+                interface_name=interface,
+                # A user has rights over the network only inside the user namespace.
+                namespaces="--net" if AS_ROOT else "--user --preserve-credentials --net",
             ),
-        }.items():
+        }
+        if AS_ROOT:
+            stand_ins["unshare"] = UNSHARE.format(python=sys.executable, uid=uid)
+        for name, body in stand_ins.items():
             (commands / name).write_text(body, encoding="utf-8")
             (commands / name).chmod(0o755)
         self.environment = os.environ | {
@@ -126,24 +143,24 @@ class Launcher:
             "SYSTEM_TEST_ARTIFACTS_DIR": str(folder / "artifacts"),
             "SYSTEM_TEST_ORDER_SEED": "seed-ø",
         }
-        for path in (folder, *folder.rglob("*")):
-            os.chown(path, uid, uid)
+        if AS_ROOT:
+            for path in (folder, *folder.rglob("*")):
+                os.chown(path, uid, uid)
 
     def start(self, *command: str) -> subprocess.Popen[str]:
         # The launcher refuses root. The capabilities let its unshare make the namespaces
         # on a host that blocks them for users.
         capabilities = "+sys_admin,+setuid,+setgid"
+        as_user = [
+            "setpriv",
+            f"--reuid={self.uid}",
+            f"--regid={self.uid}",
+            "--clear-groups",
+            f"--inh-caps={capabilities}",
+            f"--ambient-caps={capabilities}",
+        ]
         return subprocess.Popen(
-            [
-                "setpriv",
-                f"--reuid={self.uid}",
-                f"--regid={self.uid}",
-                "--clear-groups",
-                f"--inh-caps={capabilities}",
-                f"--ambient-caps={capabilities}",
-                str(LAUNCHER),
-                *command,
-            ],
+            [*(as_user if AS_ROOT else []), str(LAUNCHER), *command],
             env=self.environment,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
