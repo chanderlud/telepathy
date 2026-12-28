@@ -35,7 +35,7 @@ tags: [flutter, boundary, sorting, layout-overflow, validation, stored-data, mut
 
 # Flutter boundaries, orderings and long names that no test reached
 
-Findings MS-FLUTTER-01 to 05, 10, 12 to 14, 22 and 35 of the
+Findings MS-FLUTTER-01 to 05, 10, 12 to 14, 22, 35, 41 to 46, 48 and 52 to 54 of the
 [mutation and stress campaign](../../findings/2026-12-27-mutation-stress-campaign/flutter.md).
 
 ## Problem
@@ -55,6 +55,16 @@ These defects sat at a boundary value, in an ordering, or behind an input that t
 | MS-FLUTTER-14 | A number rounded to three digits was padded with zeros to four characters, so 123 read as 1230 | The padding is gone |
 | MS-FLUTTER-22 | The overlay's position box was drawn where the stored place put it, which can be outside the preview after a change of monitor | The box is drawn at the nearest edge of the preview |
 | MS-FLUTTER-35 | The screenshare page kept the copy of the stored settings it read when it opened, and filled every edit from that copy | The page reads the stored settings again once the backend has taken a save |
+| MS-FLUTTER-41 | `int.tryParse` read a port such as `0x50` as 80 | Ports are parsed with radix 10 |
+| MS-FLUTTER-42 | The color picker compared the color of its parent with the one it shows, so a rebuild took a choice back | It takes a color only when the parent passes a new one |
+| MS-FLUTTER-43 | The digits of a rate were counted before rounding, so 99,999 bytes read 100.0 KB | They are counted after rounding |
+| MS-FLUTTER-44 | A `DartError` printed only its type into the log | `errorText` gives its message, and the warning names the record |
+| MS-FLUTTER-45 | The title of the incoming-call prompt grew with the contact's name and pushed Accept off the screen | The title has at most three lines |
+| MS-FLUTTER-46 | The resize corner covered the smallest overlay box | The corner leaves the top left half of a small box free |
+| MS-FLUTTER-48 | The fallback for a damaged stored overlay caught an error type that preferences never throw | Any error means the default overlay |
+| MS-FLUTTER-52 | The button that removes a file from the composer was built only under the mouse | It always shows on touch platforms, and the keyboard and a screen reader reach it on a desktop |
+| MS-FLUTTER-53 | Contact names were compared by code unit, so lower case came last | Names are compared in lower case |
+| MS-FLUTTER-54 | The accent field dropped the leading zeros of a color | It always shows eight digits |
 
 ## Prevention
 
@@ -64,3 +74,5 @@ These defects sat at a boundary value, in an ordering, or behind an input that t
 - Read stored data as if another program wrote it. Decode inside a `try`, and fall back to what a new installation starts with.
 - Give a form that edits a value the checks of the form that creates it.
 - After a save, read back what was stored before the next edit starts from it. Let the fake in the test report the values it took. A fake that always reports nothing stored made the stale copy look right.
+- An action that appears on hover needs a way in for touch, the keyboard and a screen reader. Test it on a touch platform and with Tab.
+- When a fallback catches one error type, test it with the error the store really throws.

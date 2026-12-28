@@ -32,7 +32,7 @@ tags: [flutter, async-race, dispose, mounted, preferences, ringtone, call-lifecy
 
 # Flutter work that finishes after its page, its call or its turn
 
-Findings MS-FLUTTER-06 to 09, 11, 18 to 21 and 30 of the
+Findings MS-FLUTTER-06 to 09, 11, 18 to 21, 30, 40, 47, 49 to 51 and 55 of the
 [mutation and stress campaign](../../findings/2026-12-27-mutation-stress-campaign/flutter.md).
 
 ## Problem
@@ -51,6 +51,12 @@ Each of these waited on something outside the widget tree and then acted as if n
 | MS-FLUTTER-20 | The save of a new profile | The create dialog was closed, and the failure went nowhere |
 | MS-FLUTTER-21 | The system switching the overlay | The overlay section was closed |
 | MS-FLUTTER-30 | A preference write, or the backend taking network settings | A later write or save of the same setting was already out |
+| MS-FLUTTER-40 | The microphone prompt, or the backend's answer to End Test | A call was accepted, and its status was overwritten |
+| MS-FLUTTER-47 | Nothing, but the dialog that used the page's text controller could outlive the page | The controller could not be disposed |
+| MS-FLUTTER-49 | The file of a noise suppression model | Another model was chosen |
+| MS-FLUTTER-50 | The call-ended sound after hanging up | Another call was on screen |
+| MS-FLUTTER-51 | The answer to the unsaved changes prompt | The settings page was gone |
+| MS-FLUTTER-55 | A codec, overlay or screenshare save | The page that asked for it does not wait, so a failure was an uncaught error |
 
 ## Solution
 
@@ -58,6 +64,9 @@ Each of these waited on something outside the widget tree and then acted as if n
 - **Look again after every wait.** The connected and call-ended sounds are checked against the screen once their asset has loaded and again once playback has started, and a sound that is stale by then is cancelled. `_incomingCallClosed` completes a completer only once. `AudioDevices` returns after `listDevices` when it was disposed. The dialogs and settings sections check `mounted` before they touch a controller or call `setState`, and still store what the backend already took.
 - **Give operations on one resource a turn.** `TurnQueue` in `lib/core/utils/turn_queue.dart` runs operations in the order they were added. The custom ringtone, the audio settings, the preference switches, the accent, the codec and overlay settings and the saves of the network settings each use one. A store promises no order for two writes that are out at once, and a guard in a widget's State lasts only as long as its page.
 - **Report a failed save where the user still is.** A profile that could not be created shows a toast on the profiles page, because its dialog has closed by then.
+- **Let one place report the end of an operation.** A sound test reports its own end. End Test only asks the backend to stop it.
+- **Fix the race in every copy.** The three hang-up buttons each repeated the code of the call-ended sound. They now share `endCallOnScreen`.
+- **Number the choices when only the last one counts.** `updateDenoiseModel` drops a file that has loaded after a newer choice.
 
 ## Tests
 

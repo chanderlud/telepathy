@@ -642,6 +642,278 @@ This question came from the review of the rooms area. `Room.fromJson` asks the c
 
 No record hides or loses another one, so the code was left as it is. Two things are open for a decision. A record that cannot be read could be kept in storage as it is. The warning could carry the message of the error. Damaged contacts are handled the same way.
 
+### MS-FLUTTER-40. A sound test and a call that starts beside it overwrite each other
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | medium |
+| Location | `lib/controllers/state_controller.dart` and `lib/screens/settings/sections/audio_settings.dart` |
+| Status | Fixed in `8ec5435d` |
+
+**Mechanism.** Sound Test asked for the microphone and then marked the app as being in a test, without looking at the call state again. End Test waited for `endCall` and then set the status to Inactive. The backend releases the call slot before that answer arrives, so a call can take it in between.
+
+**Trigger.** Accepting a call while Android or iOS still asks for the microphone, or in the moment after End Test.
+
+**Reproduction.** `gives way to a call that starts during the microphone prompt` and `that has ended leaves the call after it alone` in `audio_settings_test.dart`.
+
+**Fix.** A test does not start beside a live call, only the test itself reports its end, and neither changes the status of a live call.
+
+### MS-FLUTTER-41. A port written as a hexadecimal number is accepted
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/screens/settings/sections/networking.dart` |
+| Status | Fixed in `30962534` |
+
+**Mechanism.** `int.tryParse` reads `0x50` as 80, for the listen port and in the check of the DNS endpoint.
+
+**Trigger.** Typing `0x50` as a port.
+
+**Reproduction.** The rows `0x50` and `localhost:0x35` in the tables of `networking_test.dart`.
+
+**Fix.** Ports are parsed with radix 10.
+
+### MS-FLUTTER-42. The color picker returns to its first color when its parent rebuilds
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/ui/components/tp_color_picker.dart` |
+| Status | Fixed in `30962534` |
+
+**Mechanism.** The picker compared the color its parent passes with the one it shows. A parent that does not follow the picker still passes the first one.
+
+**Trigger.** A rebuild of the picker's dialog after a color was chosen. Only the Windows overlay section opens it.
+
+**Reproduction.** `keeps the chosen color when its parent rebuilds with the old one` in `tp_color_picker_test.dart`.
+
+**Fix.** The picker takes a color only when the parent passes a different one than before.
+
+### MS-FLUTTER-43. A rate just below a unit has four digits
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/core/utils/format_utils.dart` |
+| Status | Fixed in `30962534` |
+
+**Mechanism.** The digits were counted before rounding, so 99,999 bytes per second read `100.0 KB`.
+
+**Trigger.** A rate that rounds up to one more digit.
+
+**Reproduction.** `a number that rounds up to one more digit still has three` in `format_utils_test.dart`.
+
+**Fix.** The digits are counted after rounding.
+
+### MS-FLUTTER-44. The log does not say which stored record failed or why
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/controllers/profiles_controller.dart` and `lib/core/utils/frontend_errors.dart` |
+| Status | Fixed in `d22a828b` |
+
+**Mechanism.** A `DartError` prints as `Instance of 'DartError'`. The warning about a stored room or contact named only its key, and uncaught backend errors reached the trace file the same way.
+
+**Trigger.** A stored room with a member ID the backend cannot read, or any uncaught backend error.
+
+**Reproduction.** The tests about damaged records in `profiles_controller_stored_data_test.dart` and `an uncaught backend error reaches the trace with its message` in `frontend_errors_test.dart`.
+
+**Fix.** `errorText` gives the message of a backend error, and the warning names the record, its storage key and the reason.
+
+### MS-FLUTTER-45. A call from a contact with a very long name cannot be answered
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | medium |
+| Location | `lib/core/utils/dialog_utils.dart`, `acceptCallPrompt` |
+| Status | Fixed in `33159dbe` |
+
+**Mechanism.** The title of the prompt took as many lines as the name needed. A contact's name has no limit, and the title of a dialog does not scroll.
+
+**Trigger.** A contact name of some hundred characters on a phone.
+
+**Reproduction.** `a call from a contact with a very long name can be answered` in `dialog_utils_test.dart`. Before the fix Accept ended at y = 1670 on a screen 640 px high.
+
+**Fix.** The title has at most three lines.
+
+### MS-FLUTTER-46. The smallest overlay box cannot be dragged
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/screens/settings/sections/overlay/overlay_position_widget.dart` |
+| Status | Fixed in `3156421f` |
+
+**Mechanism.** The corner that resizes the box is 20 px wide and covered a box of 10 px completely.
+
+**Trigger.** Shrinking the overlay to its smallest size, on Windows.
+
+**Reproduction.** `the box is drawn where the overlay is at its smallest` in `overlay_settings_test.dart`.
+
+**Fix.** The corner leaves the top left half of a small box free.
+
+### MS-FLUTTER-47. The name field of the create profile dialog is never disposed
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/screens/settings/sections/profiles.dart` |
+| Status | Fixed in `9e4a90ad` |
+
+**Mechanism.** The page owned the text controller of a dialog that can outlive it, so it could not dispose it. A name typed into a dismissed dialog also came back in the next one.
+
+**Trigger.** Dismissing the dialog with a name typed.
+
+**Reproduction.** `the create dialog opens empty after one that was dismissed` in `profiles_test.dart`.
+
+**Fix.** The dialog is a widget of its own that owns its field.
+
+### MS-FLUTTER-48. A stored overlay value of the wrong type stops the app at startup
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | medium |
+| Location | `lib/controllers/network_settings_controller.dart`, `loadOverlayConfig` |
+| Status | Fixed in `52587aba` |
+
+**Mechanism.** The fallback to the default overlay caught `DartError`, which preferences never throw. The failed cast left `init`, which `main` awaits before `runApp`.
+
+**Trigger.** An overlay preference that was edited or written with another type.
+
+**Reproduction.** `an unreadable stored overlay starts the app with the default one` in `test/core/network_settings_test.dart`.
+
+**Fix.** Any error while reading the overlay means the default one.
+
+### MS-FLUTTER-49. A noise suppression model that loads slowly replaces a later choice
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | medium |
+| Location | `lib/core/utils/asset_loader.dart`, `updateDenoiseModel` |
+| Status | Fixed in `bea76063` |
+
+**Mechanism.** The model file was loaded and then handed over, whatever was chosen meanwhile.
+
+**Trigger.** Choosing Hogwash and then Vanilla before the file has loaded.
+
+**Reproduction.** `the model chosen last is used, however long an earlier one loads` in `asset_loader_test.dart`.
+
+**Fix.** A model that is no longer the last choice is dropped.
+
+### MS-FLUTTER-50. Hanging up plays the call-ended sound into the next call
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `contact_widget.dart`, `room_widget.dart` and `room_details_widget.dart` |
+| Status | Fixed in `67e3f6a6` |
+
+**Mechanism.** The three End buttons each held a copy of the race fixed as MS-FLUTTER-06 for calls the backend ends.
+
+**Trigger.** Accepting a call right after hanging up, while the sound loads or starts.
+
+**Reproduction.** `the end of a call is not heard over the call that follows` in `contacts_call_target_test.dart`, for all three buttons and both waits.
+
+**Fix.** The buttons share `endCallOnScreen`, which checks for a live call after each wait.
+
+### MS-FLUTTER-51. Settings rebuilds itself after it closed
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/screens/settings/view.dart`, `tapHandler` |
+| Status | Fixed in `67e3f6a6` |
+
+**Mechanism.** Choosing another section with unsaved network settings waits for a confirmation and then called `setState` without a `mounted` check.
+
+**Trigger.** The settings page is removed while its confirmation is open.
+
+**Reproduction.** `an answer that comes after Settings is gone changes nothing` in `settings_system_back_test.dart`.
+
+**Fix.** The section changes only while the page is there. The page also disposes the controller of its log search.
+
+### MS-FLUTTER-52. A file in the composer cannot be removed without a mouse
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | medium |
+| Location | `lib/widgets/chat/selected_attachments.dart` |
+| Status | Fixed in `2d2bd44b` and `53c043de` |
+
+**Mechanism.** The button that removes a file was built only while a mouse hovered over it.
+
+**Trigger.** Attaching a file on Android or iOS, or without a mouse on a desktop.
+
+**Reproduction.** `a file can be removed where there is no mouse` and `the keyboard reaches the button of each file, which then shows` in `selected_attachments_test.dart`.
+
+**Fix.** The button always shows on touch platforms. On a desktop Tab and a screen reader reach it while it is hidden, and it shows once it has the focus.
+
+### MS-FLUTTER-53. Contact names are sorted with capital letters first
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/widgets/contacts/sorted_contacts_list.dart` |
+| Status | Fixed in `0edf8387` |
+
+**Mechanism.** The names were compared by code unit, so lower case came after every capital.
+
+**Trigger.** A contact named `ada` beside one named `Zoë`.
+
+**Reproduction.** `capital letters make no difference to the order` in `sorted_contacts_list_test.dart`.
+
+**Fix.** Names are compared in lower case.
+
+### MS-FLUTTER-54. A stored accent with little opacity shows as an invalid color
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/screens/settings/sections/general.dart` |
+| Status | Fixed in `ab721a67` |
+
+**Mechanism.** The field wrote the color as hex without its leading zeros, so `0x0a1e88e5` showed as `#a1e88e5`, which the form's own check refuses.
+
+**Trigger.** Opening the general section after saving an accent whose opacity is below 16 of 255.
+
+**Reproduction.** `the stored color is shown with all of its eight digits` in `general_test.dart`.
+
+**Fix.** The field always shows eight digits.
+
+### MS-FLUTTER-55. A codec, overlay or screenshare save that fails is an uncaught error
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/controllers/network_settings_controller.dart` |
+| Status | Fixed in `7ce057be` |
+
+**Mechanism.** The settings pages do not wait for these saves, and nothing caught their errors.
+
+**Trigger.** Changing one of these settings on a full disk.
+
+**Reproduction.** `codec, overlay and screenshare settings outlive a failed save` in `network_settings_controller_test.dart`.
+
+**Fix.** The three saves log their failure, and the setting stays in use.
+
 ## What was not covered
 
 - **Web-only code.** `lib/core/utils/file_utils_web.dart`, `io_shim_stub.dart`, `shell_runner_web.dart` and `lib/core/rust_init_web.dart` compile only for the web. The three `*_web_test.dart` files find no tests on the Dart VM, so nothing here ran them. Every branch behind `kIsWeb` is in the same position, and so is every branch behind `Platform.isWindows`, `isMacOS`, `isAndroid` or `isIOS`. Their mutants are listed as unreachable on this platform.
