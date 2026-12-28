@@ -1841,8 +1841,9 @@ async fn ms_calls_01_messages_of_the_previous_call_leave_the_next_offer_waiting(
     );
 }
 
-/// The callee writes without a pause, so a message is always waiting to be read when the
-/// caller's deadline passes.
+/// From a second before the caller's deadline the callee writes answers to another offer
+/// without a pause. The caller logs each one, so it reads more slowly than the callee
+/// writes and always has one waiting when the deadline passes.
 #[tokio::test(flavor = "multi_thread")]
 async fn ms_calls_02_an_offer_expires_while_the_callee_keeps_writing() {
     init_test_tracing();
@@ -1850,16 +1851,23 @@ async fn ms_calls_02_an_offer_expires_while_the_callee_keeps_writing() {
     let caller = &fixture.caller;
 
     caller.telepathy.start_call(&fixture.callee).await.unwrap();
-    next_offer(&mut fixture.recv).await;
+    let offer_id = next_offer(&mut fixture.recv).await;
     let offered = Instant::now();
     let caller_window = HELLO_TIMEOUT + CALLER_OFFER_MARGIN;
+    let ahead = Duration::from_secs(1);
+    sleep(caller_window - ahead).await;
+    let another_offer = ScriptedControl::Busy {
+        offer_id: offer_id.wrapping_add(1),
+    };
+    // A deadline that waits for a pause in the reading comes more than a second late.
+    let on_time = Duration::from_millis(600);
     let ends = holds_within(
         || call_ended(&fixture.caller_states).is_some(),
-        caller_window + DEADLINE_SLACK,
+        ahead + on_time,
     );
     let expired = tokio::select! {
         expired = ends => expired,
-        () = write_without_pause(&mut fixture.send, ScriptedControl::KeepAlive) => {
+        () = write_without_pause(&mut fixture.send, another_offer) => {
             panic!("the caller closed the session")
         }
     };
@@ -1874,6 +1882,7 @@ async fn ms_calls_02_an_offer_expires_while_the_callee_keeps_writing() {
     let unanswered = format!("{} did not respond to the call", fixture.callee.nickname());
     assert_eq!(end, Some((unanswered, true)));
 }
+
 /// What a scripted callee reads within two seconds, for a caller that ends its offer.
 async fn said_within_two_seconds(recv: &mut ScriptedRecv) -> Vec<ScriptedControl> {
     let mut said = Vec::new();
