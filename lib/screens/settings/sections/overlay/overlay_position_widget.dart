@@ -136,7 +136,8 @@ class OverlayPositionWidgetState extends State<OverlayPositionWidget> {
                 child: GestureDetector(
                   onPanUpdate: _onDragUpdate,
                   onPanStart: (_) {},
-                  onPanEnd: (_) {},
+                  onPanEnd: (_) =>
+                      unawaited(networkSettingsController.saveOverlayConfig()),
                   child: Container(
                       decoration: BoxDecoration(
                         color: networkSettingsController
@@ -160,7 +161,8 @@ class OverlayPositionWidgetState extends State<OverlayPositionWidget> {
                 child: GestureDetector(
                   onPanUpdate: _onResizeUpdate,
                   onPanStart: (_) {},
-                  onPanEnd: (_) {},
+                  onPanEnd: (_) =>
+                      unawaited(networkSettingsController.saveOverlayConfig()),
                   child: const MouseRegion(
                     cursor: SystemMouseCursors.resizeDownRight,
                     child: SizedBox(

@@ -300,6 +300,9 @@ void main() {
     expect(overlay.moved!.height, closeTo(38, 1));
     expect(network.overlayConfig.x, closeTo(overlay.moved!.x, 1));
     expect(network.overlayConfig.y, closeTo(overlay.moved!.y, 1));
+    // The app can be closed while the section is open.
+    expect(await SharedPreferencesAsync().getDouble('overlayX'),
+        closeTo(overlay.moved!.x, 1));
 
     await _drag(tester, _overlayBox, const Offset(3000, 3000));
     expect(overlay.moved!.x, closeTo(1920 - 600, 1));
@@ -320,6 +323,8 @@ void main() {
     expect(overlay.moved!.width, closeTo(600 + 40 * scale, 3));
     expect(overlay.moved!.height, closeTo(38 + 30 * scale, 3));
     expect(overlay.moved!.x, closeTo(24, 1));
+    expect(await SharedPreferencesAsync().getDouble('overlayWidth'),
+        closeTo(overlay.moved!.width, 1));
 
     await _drag(tester, _resizeCorner, const Offset(3000, 3000));
     expect(overlay.moved!.width, closeTo(1920 - 24, 2));
