@@ -806,6 +806,7 @@ void main() {
       await tester.tap(_callButton);
       await tester.pump();
 
+      expect(stateController.status, 'Connecting');
       expect(stateController.pendingContact, same(alice));
       expect(find.bySemanticsLabel('End call icon'), findsOneWidget);
       expect(find.bySemanticsLabel('Call icon'), findsNothing);

@@ -27,6 +27,23 @@ void main() {
   }
 
   testWidgets(
+      'the session manager is named, and offers a restart once it failed',
+      (WidgetTester tester) async {
+    final Harness harness = await Harness.create();
+    final Finder restart = find.bySemanticsLabel('Restart session manager');
+    setCanvasSize(tester, const Size(1280, 800));
+    harness.stateController.setSessionManager(ManagerState.active);
+    await pumpApp(tester, harness);
+    expect(find.text('Session Manager'), findsOneWidget);
+    expect(restart, findsNothing);
+
+    harness.stateController.setSessionManager(ManagerState.failed);
+    await tester.pump();
+    expect(find.text('Session Manager'), findsOneWidget);
+    expect(restart, findsOneWidget);
+  });
+
+  testWidgets(
       'wide compact height shows 3 rows that exactly fill the '
       'viewport (no fat rows)', (WidgetTester tester) async {
     // The compact flag alone would pick two rows here, although three fit.
