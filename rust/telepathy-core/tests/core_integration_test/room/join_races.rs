@@ -23,6 +23,7 @@ use telepathy_core::internal::call::slot::{CallSlotSnapshot, CallSlotState};
 use telepathy_core::types::{CallState, CodecConfig, Contact, ManagerState};
 use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
+use tokio_util::sync::CancellationToken;
 
 /// Bound on steps that take milliseconds, so a wedged controller fails the test's own
 /// assertion before nextest's 60 s slow timeout.
@@ -554,6 +555,51 @@ async fn a_room_published_between_two_manager_lifetimes_ends_at_shutdown() {
     client.telepathy.end_call().await;
     assert!(shutdown.is_ok(), "shutdown waits for a room nobody ended");
     assert_eq!(slot.state, CallSlotState::Idle);
+}
+
+/// Whoever cancels a join can start the next call as soon as the join has returned.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_join_returns_once_its_room_has_released_the_slot() {
+    init_test_tracing();
+    let input_open_gate = InputOpenGate::default();
+    let host = InputOpenGatedHost {
+        inner: CallbackCapturingAudioHost::new(StreamErrorProbe::new(), StreamErrorProbe::new()),
+        input_open_gate: input_open_gate.clone(),
+    };
+    let client = Arc::new(
+        build_client(
+            shared_relay_map(),
+            SecretKey::generate(),
+            vec![],
+            &CodecConfig::new(true, true, 5.0),
+            host,
+            Arc::default(),
+        )
+        .await,
+    );
+    let operation = CancellationToken::new();
+    let mut join_task = tokio::spawn({
+        let (client, operation) = (Arc::clone(&client), operation.clone());
+        async move {
+            client
+                .telepathy
+                .join_room_with_operation(vec![], &operation)
+                .await
+        }
+    });
+    timeout(ORPHAN_STEP_BOUND, input_open_gate.entered_notify.notified())
+        .await
+        .expect("the room controller opens the microphone");
+
+    operation.cancel();
+    let early = timeout(Duration::from_millis(200), &mut join_task).await;
+    assert!(early.is_err(), "the room still opens its microphone");
+    input_open_gate.release();
+    let joined = timeout(ORPHAN_STEP_BOUND, join_task).await.unwrap();
+
+    assert!(joined.unwrap().unwrap().is_none());
+    assert_slot_idle_after(&call_slot(&client));
+    client.telepathy.shutdown().await;
 }
 
 /// Finding `room_controller-3` before the controller exists: `shutdown()` has nothing to
