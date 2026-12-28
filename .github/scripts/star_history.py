@@ -48,7 +48,7 @@ def monotone_path(pts):
         d += f" C{x0 + h:.1f},{y0 + t[i] * h:.1f} {x1 - h:.1f},{y1 - t[i + 1] * h:.1f} {x1:.1f},{y1:.1f}"
     return d
 
-def render(dates, t):
+def render_curve(dates, t):
     # Ending at the latest star keeps the SVG unchanged until the star count changes.
     t0, t1 = dates[0], dates[-1]
     span = (t1 - t0).total_seconds() or 1
@@ -64,10 +64,9 @@ def render(dates, t):
         ts = t0.timestamp() + span * k / SAMPLES
         pts.append((PAD_L + pw * k / SAMPLES, y(bisect_right(stamps, ts))))
     line = monotone_path(pts)
-    area = f"{line} L{x(t1):.1f},{y(0):.1f} L{PAD_L},{y(0):.1f} Z"
+    area = f"{line} L{pts[-1][0]:.1f},{y(0):.1f} L{PAD_L},{y(0):.1f} Z"
 
-    out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" '
-           f'font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="12">']
+    out = []
     for n in range(0, ymax + 1, step):
         out.append(f'<line x1="{PAD_L}" x2="{W - PAD_R}" y1="{y(n):.1f}" y2="{y(n):.1f}" stroke="{t["grid"]}"/>')
         out.append(f'<text x="{PAD_L - 8}" y="{y(n) + 4:.1f}" text-anchor="end" fill="{t["muted"]}">{n}</text>')
@@ -79,9 +78,16 @@ def render(dates, t):
                 out.append(f'<text x="{x(d):.1f}" y="{H - PAD_B + 20}" text-anchor="middle" fill="{t["muted"]}">{d:%b %Y}</text>')
     out.append(f'<path d="{area}" fill="{t["fill"]}"/>')
     out.append(f'<path d="{line}" fill="none" stroke="{t["line"]}" stroke-width="2.5" stroke-linecap="round"/>')
-    out.append(f'<text x="{W - PAD_R}" y="{PAD_T - 10}" text-anchor="end" fill="{t["fg"]}" font-weight="600">{len(dates)} stars</text>')
-    out.append("</svg>")
-    return "\n".join(out)
+    return out
+
+def render(dates, t):
+    return "\n".join([
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" '
+        f'font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="12">',
+        *(render_curve(dates, t) if dates else []),
+        f'<text x="{W - PAD_R}" y="{PAD_T - 10}" text-anchor="end" fill="{t["fg"]}" font-weight="600">{len(dates)} stars</text>',
+        "</svg>",
+    ])
 
 if __name__ == "__main__":
     dates = fetch_star_dates()
