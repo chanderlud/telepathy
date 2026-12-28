@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' show Color;
 
 import 'package:flutter_test/flutter_test.dart';
@@ -9,6 +10,8 @@ import 'package:telepathy/core/constants/network_constants.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/models/overlay_config.dart';
+
+import '../support/parked_preferences.dart';
 
 const String _relay = 'https://relay-us.iroh.example/';
 const String _pkarr = 'https://pkarr.iroh.example/';
@@ -221,4 +224,87 @@ void main() {
 
     expect((await controller.loadNetworkSettings()).dns, isNull);
   });
+
+  test('codec and overlay changes are saved one at a time', () async {
+    final ParkedPreferences store = ParkedPreferences();
+    SharedPreferencesAsyncPlatform.instance = store;
+    controller = NetworkSettingsController(options: SharedPreferencesAsync());
+    addTearDown(controller.dispose);
+    controller.codecConfig = await controller.loadCodecConfig();
+    controller.overlayConfig = await controller.loadOverlayConfig();
+    store.parking = true;
+
+    final Future<void> first = controller.updateCodec(residualBits: 3);
+    final Future<void> second = controller.updateCodec(residualBits: 7);
+    controller.overlayConfig.fontHeight = 28;
+    final Future<void> overlay = controller.saveOverlayConfig();
+    await pumpEventQueue();
+    expect(controller.codecConfig.residualBits, 7);
+    expect(store.waiting, <String>['codecEnabled'],
+        reason: 'the second change has not reached the store yet');
+
+    // Let every write through as it comes up.
+    final List<String> order = <String>[];
+    while (store.waiting.isNotEmpty) {
+      order.add(store.waiting.single);
+      store.finish(store.waiting.single);
+      await pumpEventQueue();
+    }
+    await Future.wait(<Future<void>>[first, second, overlay]);
+
+    expect(
+        order.where((String key) => key == 'codecResidualBits'), hasLength(2));
+    expect(order.last, 'overlayBackgroundColor');
+    store.parking = false;
+    expect((await controller.loadCodecConfig()).residualBits, 7);
+    expect((await controller.loadOverlayConfig()).fontHeight, 28);
+  });
+
+  test('a second save of the network settings waits for the first', () async {
+    controller.networkSettings = defaults;
+    final _SlowBackend slow = _SlowBackend();
+    const NetworkSettings later = NetworkSettings(
+      listenPort: 40999,
+      bindAddresses: <String>['127.0.0.1'],
+    );
+
+    final Future<AppliedNetworkSettings> first =
+        controller.applyNetworkSettings(_custom, telepathy: slow);
+    final Future<AppliedNetworkSettings> second =
+        controller.applyNetworkSettings(later, telepathy: slow);
+    while (slow.waiting.isEmpty) {
+      await pumpEventQueue();
+    }
+    await pumpEventQueue();
+    expect(slow.waiting, hasLength(1),
+        reason: 'the second save has not reached the backend');
+    expectSettings(await controller.loadNetworkSettings(), _custom);
+
+    // The first save is refused after the second was asked for.
+    slow.waiting.removeAt(0).completeError(const NetworkSettingsError(
+        field: NetworkSettingsField.relays, message: 'no such relay'));
+    await expectLater(first, throwsA(isA<NetworkSettingsError>()));
+    while (slow.waiting.isEmpty) {
+      await pumpEventQueue();
+    }
+    slow.waiting.removeAt(0).complete();
+    await second;
+
+    expectSettings(controller.networkSettings, later);
+    expectSettings(await controller.loadNetworkSettings(), later);
+  });
+}
+
+/// A backend that takes settings over only when the test lets it.
+class _SlowBackend extends Fake implements Telepathy {
+  final List<Completer<void>> waiting = <Completer<void>>[];
+
+  @override
+  Future<AppliedNetworkSettings> applyNetworkSettings(
+      {required NetworkSettings settings}) async {
+    final Completer<void> taken = Completer<void>();
+    waiting.add(taken);
+    await taken.future;
+    return AppliedNetworkSettings(settings: settings);
+  }
 }

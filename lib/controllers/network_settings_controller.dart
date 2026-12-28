@@ -7,6 +7,7 @@ import 'package:telepathy/core/constants/audio_constants.dart';
 import 'package:telepathy/core/constants/network_constants.dart';
 import 'package:telepathy/core/constants/overlay_constants.dart';
 import 'package:telepathy/core/utils/console.dart';
+import 'package:telepathy/core/utils/turn_queue.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
@@ -72,6 +73,22 @@ class NetworkSettingsController with ChangeNotifier {
   Future<AppliedNetworkSettings> applyNetworkSettings(
     NetworkSettings settings, {
     required Telepathy telepathy,
+  }) =>
+      _networkChanges
+          .add(() => _applyNetworkSettings(settings, telepathy: telepathy));
+
+  /// A change stores its settings, hands them over and restores the previous
+  /// ones when it is refused. A second one in between would be stored and then
+  /// undone by the refusal of the first.
+  final TurnQueue _networkChanges = TurnQueue();
+
+  /// The writes of the codec, overlay and screenshare settings, which a store
+  /// may finish in either order when two run at once.
+  final TurnQueue _writes = TurnQueue();
+
+  Future<AppliedNetworkSettings> _applyNetworkSettings(
+    NetworkSettings settings, {
+    required Telepathy telepathy,
   }) async {
     try {
       await _storeNetworkSettings(settings);
@@ -132,10 +149,8 @@ class NetworkSettingsController with ChangeNotifier {
     return ScreenshareConfig.newInstance(buffer: buffer);
   }
 
-  Future<void> saveScreenshareConfig() async {
-    await options.setString(
-        'screenshareConfigBuffer', base64Encode(screenshareConfig.toBytes()));
-  }
+  Future<void> saveScreenshareConfig() => _writes.add(() => options.setString(
+      'screenshareConfigBuffer', base64Encode(screenshareConfig.toBytes())));
 
   Future<CodecConfig> loadCodecConfig() async {
     final int vbrEffort = await options.getInt('codecVbrEffort') ?? 0;
@@ -163,10 +178,12 @@ class NetworkSettingsController with ChangeNotifier {
       vbrEffort: (vbrEffort ?? codecConfig.vbrEffort).clamp(0, maxVbrEffort),
     );
     notifyListeners();
-    await options.setBool('codecEnabled', updated.enabled);
-    await options.setBool('codecVbr', updated.vbr);
-    await options.setDouble('codecResidualBits', updated.residualBits);
-    await options.setInt('codecVbrEffort', updated.vbrEffort);
+    await _writes.add(() async {
+      await options.setBool('codecEnabled', updated.enabled);
+      await options.setBool('codecVbr', updated.vbr);
+      await options.setDouble('codecResidualBits', updated.residualBits);
+      await options.setInt('codecVbrEffort', updated.vbrEffort);
+    });
   }
 
   Future<OverlayConfig> loadOverlayConfig() async {
@@ -205,7 +222,9 @@ class NetworkSettingsController with ChangeNotifier {
     }
   }
 
-  Future<void> saveOverlayConfig() async {
+  Future<void> saveOverlayConfig() => _writes.add(_writeOverlayConfig);
+
+  Future<void> _writeOverlayConfig() async {
     await options.setBool('overlayEnabled', overlayConfig.enabled);
     await options.setDouble('overlayX', overlayConfig.x);
     await options.setDouble('overlayY', overlayConfig.y);
