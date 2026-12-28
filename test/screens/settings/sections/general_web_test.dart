@@ -69,7 +69,8 @@ void main() {
             tester.getBottomLeft(find.text('Audio Options')).dy,
         lessThan(30),
         reason: 'no gap is left where the selectors would be');
-    expect(app.audioDevices.periodicTimer, isNull,
+    expect(app.audioDevices.periodicTimer, isNull);
+    expect(app.audioDevices.hasLoadedDevices, isFalse,
         reason: 'there is nothing to look up');
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 3));
