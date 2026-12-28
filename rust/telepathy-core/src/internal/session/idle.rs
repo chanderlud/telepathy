@@ -194,6 +194,7 @@ where
         // A candidate waiting for this session can take over now. It must not wait for
         // this session's peer to receive the last messages.
         state.mark_finished();
+        info!(event = "session_flushing", session.id = %state.id);
         send.finish().await;
         Ok(())
     }
