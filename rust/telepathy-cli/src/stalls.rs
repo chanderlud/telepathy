@@ -362,12 +362,7 @@ mod tests {
     fn stalling_host_passes_on_what_the_host_it_wraps_reports() {
         let (stalls, mut events) = stalls();
         let host = StallingAudioHost::new(
-            MockAudioHost::new(
-                MockAudioInput::default(),
-                44_100,
-                MockAudioOutput::default(),
-                96_000,
-            ),
+            MockAudioHost::new(MockAudioInput::default(), 44_100, MockAudioOutput, 96_000),
             stalls,
         );
 

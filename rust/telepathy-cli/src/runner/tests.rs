@@ -1,4 +1,4 @@
-use super::{send_ack_ok, spawn_event_forwarder};
+use super::{MAX_PARSE_LINE_LEN, send_ack_ok, spawn_event_forwarder, truncate_line};
 use crate::callbacks::Hub;
 use crate::events::Event;
 use crate::output::OutputLine;
@@ -25,6 +25,16 @@ fn chat_messages(count: usize) -> Vec<ReceivedChat> {
             }],
         })
         .collect()
+}
+
+#[test]
+fn echo_of_a_refused_line_is_cut_after_the_limit_in_characters() {
+    let at_limit = "é".repeat(MAX_PARSE_LINE_LEN);
+    assert_eq!(truncate_line(&at_limit), at_limit);
+    assert_eq!(truncate_line("{\"id\": 7}"), "{\"id\": 7}");
+
+    let over_limit = format!("{at_limit}tail");
+    assert_eq!(truncate_line(&over_limit), format!("{at_limit}..."));
 }
 
 fn video_event(session: u8, phase: VideoPhase, ended: Option<VideoTerminalReason>) -> CoreEvent {
