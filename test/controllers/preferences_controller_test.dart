@@ -12,9 +12,11 @@ import 'package:telepathy/app.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/frb_generated.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/utils/console.dart';
 
 import '../support/mock_app.dart';
 import '../support/native_rust_lib.dart';
+import '../support/parked_preferences.dart';
 import '../support/ringtone_files.dart';
 
 /// Accepts only the ringtones the core accepts: SEA files.
@@ -48,6 +50,16 @@ final class _FailingPreferences extends InMemorySharedPreferencesAsync {
     }
     return super.setString(key, value, options);
   }
+}
+
+/// Preferences that refuse every switch.
+final class _ReadOnlyPreferences extends InMemorySharedPreferencesAsync {
+  _ReadOnlyPreferences() : super.empty();
+
+  @override
+  Future<bool> setBool(
+          String key, bool value, SharedPreferencesOptions options) =>
+      throw PlatformException(code: 'read-only');
 }
 
 bool _isSea(Uint8List bytes) =>
@@ -171,6 +183,70 @@ void main() {
     expect(second.customRingtoneFile, isNull);
     expect(second.customRingtoneLost, isFalse);
     expect(telepathy.customRingtones, isEmpty);
+  });
+
+  test('a switch is in use before it is saved, and saves take turns', () async {
+    final ParkedPreferences store = ParkedPreferences();
+    SharedPreferencesAsyncPlatform.instance = store;
+    final PreferencesController preferences = await start();
+    expect(preferences.efficiencyMode, isFalse);
+    expect(preferences.playCustomRingtones, isTrue);
+    expect(preferences.automaticUpdateChecks, isTrue);
+    int notifications = 0;
+    preferences.addListener(() => notifications++);
+    store.parking = true;
+
+    final List<Future<void>> saves = <Future<void>>[
+      preferences.updateEfficiencyMode(true),
+      preferences.updateEfficiencyMode(false),
+      preferences.updatePlayCustomRingtones(false),
+      preferences.updateAutomaticUpdateChecks(false),
+    ];
+    await pumpEventQueue();
+    expect(notifications, 4, reason: 'a switch does not wait for the disk');
+    expect(preferences.efficiencyMode, isFalse);
+    expect(preferences.playCustomRingtones, isFalse);
+    expect(preferences.automaticUpdateChecks, isFalse);
+    expect(store.waiting, <String>['efficiencyMode'],
+        reason: 'a store may finish two writes in either order');
+
+    final List<String> order = <String>[];
+    while (store.waiting.isNotEmpty) {
+      order.add(store.waiting.single);
+      store.finish(store.waiting.single);
+      await pumpEventQueue();
+    }
+    await Future.wait(saves);
+    expect(order, <String>[
+      'efficiencyMode',
+      'efficiencyMode',
+      'playCustomRingtones',
+      'automaticUpdateChecks',
+    ]);
+
+    store.parking = false;
+    final PreferencesController restarted = await start();
+    expect(restarted.efficiencyMode, isFalse);
+    expect(restarted.playCustomRingtones, isFalse);
+    expect(restarted.automaticUpdateChecks, isFalse);
+  });
+
+  test('a switch that cannot be saved is still in use, and the failure logged',
+      () async {
+    SharedPreferencesAsyncPlatform.instance = _ReadOnlyPreferences();
+    final PreferencesController preferences = await start();
+    int notifications = 0;
+    preferences.addListener(() => notifications++);
+    console.logs.clear();
+
+    await preferences.updateEfficiencyMode(true);
+
+    expect(preferences.efficiencyMode, isTrue);
+    expect(notifications, 1);
+    expect(
+        console.logs.where((Log log) =>
+            log.type == 'error' && log.message.contains('read-only')),
+        hasLength(1));
   });
 
   group('a change made while another is still being saved', () {

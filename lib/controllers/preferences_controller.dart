@@ -32,10 +32,24 @@ class PreferencesController with ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> updatePlayCustomRingtones(bool play) async {
+  final TurnQueue _switchWrites = TurnQueue();
+
+  /// A switch is in use from the moment it is flipped. Writes take turns,
+  /// because a store may finish two of them in either order, and one that
+  /// fails is only logged.
+  Future<void> _saveSwitch(String key, bool value) =>
+      _switchWrites.add(() async {
+        try {
+          await options.setBool(key, value);
+        } catch (error) {
+          DebugConsole.error('Failed to save $key: $error');
+        }
+      });
+
+  Future<void> updatePlayCustomRingtones(bool play) {
     playCustomRingtones = play;
-    await options.setBool('playCustomRingtones', play);
     notifyListeners();
+    return _saveSwitch('playCustomRingtones', play);
   }
 
   /// Each change to the custom ringtone reads and replaces the same stored
@@ -108,15 +122,15 @@ class PreferencesController with ChangeNotifier {
     }
   }
 
-  Future<void> updateEfficiencyMode(bool enabled) async {
+  Future<void> updateEfficiencyMode(bool enabled) {
     efficiencyMode = enabled;
-    await options.setBool('efficiencyMode', enabled);
     notifyListeners();
+    return _saveSwitch('efficiencyMode', enabled);
   }
 
-  Future<void> updateAutomaticUpdateChecks(bool enabled) async {
+  Future<void> updateAutomaticUpdateChecks(bool enabled) {
     automaticUpdateChecks = enabled;
-    await options.setBool('automaticUpdateChecks', enabled);
     notifyListeners();
+    return _saveSwitch('automaticUpdateChecks', enabled);
   }
 }
