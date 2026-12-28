@@ -181,6 +181,7 @@ def test_session_reports_every_failure_and_keeps_its_evidence(tmp_path: Path) ->
         r"test_fails\[\S+\] profile=bad_mobile system_test_order_seed=seed-ø", result.stdout
     ), output
     assert re.search(r"test_setup_fails\[\S+\] profile=none system_test", result.stdout), output
+    assert not re.search(r"(test_passes|test_skips)\[\S+\] profile=", result.stdout), output
 
     artifacts = tmp_path / "artifacts"
     assert stat.S_IMODE(artifacts.stat().st_mode) == 0o700

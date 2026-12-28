@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from inspect import unwrap
 from types import SimpleNamespace
 
 import pytest
 
 import conftest as system_conftest
+from harness.topology import NetworkProfile, TopologyManager
 
 
 def test_seeded_shuffle_is_deterministic() -> None:
@@ -184,3 +186,71 @@ def test_artifact_folder_name_keeps_only_safe_characters() -> None:
         == "tests_test_rooms.py__test_zoë_joins_iter-0-wan_"
     )
 
+
+def test_debug_artifact_payload_keeps_the_network_and_every_actor() -> None:
+    def actor(name: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            stdout_lines=lambda: [{"type": "ready", "name": name}], stderr_lines=lambda: [name]
+        )
+
+    topology = TopologyManager()
+    topology.client_namespaces = ["ns-0-cli-0"]
+    topology._gateway_ips = {"ns-0-cli-0": "100.80.0.1"}
+    no_report = SimpleNamespace(longreprtext="")
+
+    def payload(failed: bool = True, **fixtures: object) -> dict:
+        return system_conftest._build_debug_artifact_payload(
+            nodeid="test_node",
+            failed=failed,
+            setup_report=None,
+            call_report=no_report,
+            teardown_report=SimpleNamespace(longreprtext="left a rule"),
+            funcargs=fixtures,
+            order_seed="seed-alpha",
+        )
+
+    # The room fixtures give their actors in a group, the pair fixture in a dict.
+    room = SimpleNamespace(actors={"zoë": actor("zoë"), "bob": actor("bob")})
+    failed = payload(
+        profile=NetworkProfile("wan", 80, 20, 0.2, False, 101),
+        topology=topology,
+        cli_pair={"alice": actor("alice")},
+        room_cli_three=room,
+        room_cli_four="not a group",
+    )
+
+    transcript = lambda name: {"stdout": [{"type": "ready", "name": name}], "stderr": [name]}
+    assert failed["reports"] == {"setup": "", "call": "", "teardown": "left a rule"}
+    assert failed["profile"] == {
+        "name": "wan", "delay_ms": 80, "jitter_ms": 20, "loss_pct": 0.2, "burst_loss": False,
+        "seed": 101,
+    }  # fmt: skip
+    assert failed["topology"] == {
+        "client_namespaces": ["ns-0-cli-0"],
+        "discovery": {
+            "ns-0-cli-0": {
+                "relay_url": "http://100.64.0.1:3340",
+                "dns_endpoint": "100.80.0.1:5300",
+                "dns_origin_domain": "dns.iroh.test.",
+                "pkarr_relay": "http://100.80.0.1:8080/pkarr",
+            }
+        },
+    }
+    assert failed["cli_pair"] == {"alice": transcript("alice")}
+    assert failed["room_cli_three"] == {"zoë": transcript("zoë"), "bob": transcript("bob")}
+    assert "room_cli_four" not in failed
+    assert payload(failed=False).keys() == {"nodeid", "failed", "reports"}
+
+
+@pytest.mark.parametrize(
+    ("worker", "tag"),
+    [(None, "0"), ("", "0"), ("master", "0"), ("gw0", "0"), ("gw15", "15"), ("main", "0")],
+)
+def test_worker_tag_keeps_the_topologies_of_two_workers_apart(
+    monkeypatch: pytest.MonkeyPatch, worker: str | None, tag: str
+) -> None:
+    monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
+    if worker is not None:
+        monkeypatch.setenv("PYTEST_XDIST_WORKER", worker)
+
+    assert unwrap(system_conftest.worker_tag)() == tag
