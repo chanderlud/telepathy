@@ -248,10 +248,16 @@ fn log_joining_room_controllers(count: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::internal::call::slot::CallSlot;
+    use crate::internal::call::slot::{CallSlot, CallSlotState};
+    use crate::internal::directory::DirectoryHandle;
     use crate::internal::room::RoomRegistry;
+    use crate::internal::room::controller::tests::{Member, Studio, handle};
+    use futures_util::poll;
     use std::pin::pin;
-    use std::task::{Context, Waker};
+    use std::sync::atomic::Ordering::Relaxed;
+    use std::time::Duration;
+    use tokio::task::yield_now;
+    use tokio::time::timeout;
 
     #[tokio::test]
     async fn a_new_room_drops_the_handles_of_finished_ones() {
@@ -259,8 +265,11 @@ mod tests {
         let operation = CancellationToken::new();
         for _ in 0..25 {
             assert!(register_controller(&handles, &operation, async {}).await);
-            tokio::task::yield_now().await;
+            yield_now().await;
         }
+        let panicked = async { panic!("the controller failed") };
+        assert!(register_controller(&handles, &operation, panicked).await);
+        yield_now().await;
         let running = async { std::future::pending().await };
         assert!(register_controller(&handles, &operation, running).await);
         assert!(register_controller(&handles, &operation, async {}).await);
@@ -274,24 +283,124 @@ mod tests {
 
     #[tokio::test]
     async fn shutdown_while_waiting_for_registration_leaves_release_to_caller() {
-        let handles = Mutex::default();
-        let drain = handles.lock().await;
-        let slot = CallSlot::default();
-        let rooms = RoomRegistry::new(&slot);
-        let operation = CancellationToken::new();
-        let join = rooms.begin_join(&[], &operation).unwrap();
-        let cancel = join.cancellation();
-        let mut registration = pin!(register_controller(&handles, &cancel, async {}));
-        let mut cx = Context::from_waker(Waker::noop());
-        assert!(registration.as_mut().poll(&mut cx).is_pending());
+        // The registration finds the lock free and its operation cancelled at once, in
+        // either order.
+        for _ in 0..20 {
+            let handles = Mutex::default();
+            let drain = handles.lock().await;
+            let slot = CallSlot::default();
+            let rooms = RoomRegistry::new(&slot);
+            let operation = CancellationToken::new();
+            let join = rooms.begin_join(&[], &operation).unwrap();
+            let cancel = join.cancellation();
+            let mut registration = pin!(register_controller(&handles, &cancel, async {}));
+            assert!(poll!(registration.as_mut()).is_pending());
 
-        rooms.cancel_unpublished();
-        assert!(drain.is_empty());
-        drop(drain);
-        assert!(!registration.await);
-        assert!(handles.lock().await.is_empty());
-        drop(join);
-        let retry = rooms.begin_join(&[], &operation).unwrap();
-        assert!(slot.is_current(retry.owner()));
+            rooms.cancel_unpublished();
+            assert!(drain.is_empty());
+            drop(drain);
+            assert!(!registration.await);
+            assert!(handles.lock().await.is_empty());
+            drop(join);
+            let retry = rooms.begin_join(&[], &operation).unwrap();
+            assert!(slot.is_current(retry.owner()));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_controller_that_panicked_does_not_hold_up_the_shutdown() {
+        let handle = handle(&Studio::default(), &Arc::default(), |_| {});
+        let joins = &handle.room_joins;
+        let operation = CancellationToken::new();
+        let panicked = async { panic!("the controller failed") };
+        assert!(register_controller(&joins.controllers, &operation, panicked).await);
+        assert!(register_controller(&joins.controllers, &operation, yield_now()).await);
+
+        let joined = timeout(Duration::from_secs(5), joins.join_controllers()).await;
+
+        joined.expect("shutdown waits for a controller that is gone");
+        assert!(joins.controllers.lock().await.is_empty());
+    }
+
+    /// Cancels the join after each of its steps, before and after the controller has seen
+    /// that step.
+    #[tokio::test]
+    async fn a_join_cancelled_at_any_step_releases_the_slot_and_the_microphone() {
+        let member = Member::new().await;
+        for round in 0..80 {
+            let (steps, controller_runs) = (1 + round % 4, round % 8 < 4);
+            let studio = Studio::default();
+            let states = Arc::default();
+            let handle = handle(&studio, &states, |_| {});
+            // It never answers, which holds the join while it tells the members.
+            let (directory, _task) =
+                DirectoryHandle::new(handle.call_slot.clone(), Arc::clone(&handle.audio));
+            handle
+                .directories
+                .install(&directory, member.ours.remote_id());
+            let operation = CancellationToken::new();
+            let mut join = pin!(
+                handle
+                    .room_joins
+                    .join(vec![member.id.to_string()], &operation)
+            );
+            for _ in 0..steps {
+                yield_now().await;
+                assert!(poll!(join.as_mut()).is_pending());
+            }
+            if controller_runs {
+                yield_now().await;
+            }
+
+            operation.cancel();
+            let joined = timeout(Duration::from_secs(5), join).await;
+
+            let joined = joined.expect("the join goes on").unwrap();
+            let published = steps > 2;
+            assert_eq!(joined.is_some(), published, "after {steps} steps");
+            assert_eq!(handle.call_slot.current(), CallSlotState::Idle);
+            assert_eq!(handle.current_room_generation().await, None);
+            assert_eq!(studio.microphones_in_use.load(Relaxed), 0);
+            if steps < 2 || (steps == 2 && !controller_runs) {
+                assert_eq!(studio.microphones_opened.load(Relaxed), 0);
+            }
+            handle.events.flush_invocations().await;
+            let heard = states.lock().unwrap();
+            assert!(published || heard.is_empty(), "{heard:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_join_cancelled_behind_a_shutdown_starts_no_controller() {
+        let studio = Studio::default();
+        let handle = handle(&studio, &Arc::default(), |_| {});
+        let operation = CancellationToken::new();
+        let shutdown = handle.room_joins.controllers.lock().await;
+        let mut join = pin!(handle.room_joins.join(vec![], &operation));
+        for _ in 0..2 {
+            assert!(poll!(join.as_mut()).is_pending());
+        }
+
+        operation.cancel();
+
+        assert_eq!(join.await.unwrap(), None);
+        assert_eq!(handle.call_slot.current(), CallSlotState::Idle);
+        assert!(shutdown.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_join_after_the_shutdown_began_opens_no_microphone() {
+        let studio = Studio::default();
+        let handle = handle(&studio, &Arc::default(), |_| {});
+        handle.runtime.stop_manager.cancel();
+
+        let joined = handle
+            .room_joins
+            .join(vec![], &CancellationToken::new())
+            .await;
+
+        assert_eq!(joined.unwrap(), None);
+        assert_eq!(handle.call_slot.current(), CallSlotState::Idle);
+        assert_eq!(studio.microphones_opened.load(Relaxed), 0);
     }
 }
