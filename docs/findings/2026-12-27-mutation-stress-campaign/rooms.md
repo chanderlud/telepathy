@@ -453,6 +453,11 @@ failed dial held until its function returns, and all are caught. One of the firs
 | Random directory histories after MS-ROOMS-15, seed 5 | 20,000 histories, 51,627 starts woken, 22 s |
 | System tests for rooms, restarts and shutdown at 14468489, `run-privileged.sh` | 24 of 24, 63 s |
 | The same system tests at c905b003 | 24 of 24, 62 s |
+| After the review, at bcd71488 with retries off: main suite | 510 of 510, 20 s |
+| All integration tests | 359 of 359, 171 s |
+| Integration tests in `room::`, `runtime::`, `frontend::` and `contact_removal::`, `--stress-count 10` | 10 of 10 rounds of 104 tests, 608 s |
+| Unit tests of the rooms, the runtime, the frontend events and the room handshake, `--stress-count 10` | 10 of 10 rounds of 66 tests, 35 s |
+| The same system tests | 24 of 24, 60 s |
 | Random directory histories, 120 steps each with three peers | 3,000 and 60,000 histories without a missed wake-up or a session left running. With one wake-up removed the probe failed at history 7 |
 | Random scheduler histories, 400 steps each with up to 24 members, before 32018751 | 20,000 histories with 1.6 million dials, 535 s. No member starved and the limit on dials held |
 | The same with the final scheduler, seeds 11 to 14 | 4 runs of 5,000 histories, 190 s each, all passed |
