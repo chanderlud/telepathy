@@ -38,6 +38,8 @@ Base: `origin/master` a485f97b. Branch: `codex/msc-rooms`. Scope: `internal/room
 | MS-ROOMS-19 | Flaky test | Low | Fixed on `codex/msc-calls` | A session test takes a log line for the end of a session |
 | MS-ROOMS-20 | Growth | Medium | Fixed | A contact that reconnects again and again fills the memory while the frontend answers nothing |
 | MS-ROOMS-21 | Growth | Medium | Fixed | So does a contact that calls again and again, with up to 4 MiB for each call |
+| MS-ROOMS-22 | Growth | Low | Fixed | Each session of a call had its own limit of video events that wait for the frontend |
+| MS-ROOMS-23 | Flaky test | Low | Fixed, cause suspected | The video transport tests connect over every network of the machine |
 
 ### MS-ROOMS-01: a room published between two manager lifetimes holds shutdown forever
 
@@ -382,6 +384,39 @@ with a real contact that gives up four calls. Without the fix the frontend got a
 to the new code were built by hand, and all are caught.
 [Write-up](../../solutions/runtime-errors/room-events-pile-up-for-a-stopped-frontend-2026-12-28.md).
 
+### MS-ROOMS-22: each session of a call had its own limit of waiting video events
+
+**Location.** `VideoSessions` in `video/mod.rs`, `session_video` in `video/call/mod.rs`.
+
+**Mechanism.** 67ebe77f refuses the shares of a peer once 64 video events wait for the frontend
+(MS-VIDEO-02). The count was kept in the `VideoSessions` of one session. A session that replaces another
+got a new count, while the events of the old one still waited.
+
+**Trigger.** The caller of an accepted call connects again and sends its offer again, which moves the call
+to the new session. It fills the limit there and repeats that, while the frontend answers nothing. It works
+for ten seconds after the user accepted, because the acceptance moves with the call only for that long.
+
+**Reproduction.** A review found it with sessions that a test built directly.
+`the_sessions_a_call_moves_through_share_one_limit_of_waiting_events` in `video/call/tests/shares.rs` does it
+over the wire, with a caller that replaces its session during the call. Eight sessions left 512 events. With
+one acceptance, 231 sessions left 14,784 events in ten seconds over loopback in a debug build. After that the
+callee did not take the call on another session.
+
+**Fix.** d7d9add9. `FrontendEvents` keeps the count, so all sessions of the handle share it, and an event
+counts until the frontend has answered it. Only new offers of a peer are refused. The start and the end of
+every share that was admitted reach the frontend, also when its session was replaced while it ran. Seven
+changes to the fix were built by hand, and all are caught.
+[Write-up](../../solutions/runtime-errors/shares-offered-faster-than-the-frontend-listens-2026-12-28.md).
+
+### MS-ROOMS-23: video transport tests that use the machine's networks
+
+`late_stream_from_an_earlier_session_is_refused_without_failing_the_waiting_one` failed once in ten rounds
+of 135 tests with "client connects: timed out", after 30 seconds and before any video code had run. It
+passed 100 of 100 times alone and in 30 more rounds. `IrohPair` in `video/transport/tests.rs` took iroh's
+public preset and every address of the machine. That was one network card and eight Docker bridges, which
+come and go with other test runs, and no loopback address. That a bridge changed at that moment is a
+guess. dcbba6c9 binds loopback alone, as the other tests do.
+
 ### What a peer can send to a frontend that sleeps
 
 | Event | Caused by a peer | Bound |
@@ -392,8 +427,8 @@ to the new code were built by hand, and all are caught.
 | `Connected`, `RoomJoin`, `RoomLeave` of a room | A member joins and leaves | One with the frontend and one waiting for each member and for the room (MS-ROOMS-14) |
 | `Waiting`, `CallEnded` of a room | Its end by an error | One of each for a room, which only the user joins |
 | `Connected`, `CallEnded` of a direct call | The peer answers or hangs up | One of each for a call. Only the user starts or accepts one |
-| Chat | The peer of a call | 100 messages and 32 MiB for a call, then the call ends |
-| Video events | The peer of a call offers and stops shares | One at a time goes to the frontend. The queue before it had no bound. 67ebe77f on `codex/msc-video` refuses offers while 64 events wait |
+| Chat | The peer of a call | 100 messages and 32 MiB for a call, then the call ends. The messages of earlier calls stay too, but the user has to start or accept each call |
+| Video events | The peer of a call offers and stops shares | One at a time for each session goes to the frontend. Offers are refused while 64 events of all sessions together wait (MS-VIDEO-02 and MS-ROOMS-22) |
 | Statistics | None | One sample for a call. The collector waits for the answer |
 | Manager states | None. They follow from the user, the network or a fault of the core | The manager waits for the answer to `Starting` before it goes on |
 
@@ -529,6 +564,10 @@ too. It passes, and fails with the mutant.
 | All integration tests, `--stress-count 10` | 10 of 10 rounds of 360 tests, 1,735 s |
 | Unit tests of the rooms, the runtime, the frontend events and the room handshake, `--stress-count 10` | 10 of 10 rounds, 38 s |
 | All scenarios in `test_scenarios.py`, `run-privileged.sh` | 71 of 71, 76 s |
+| After MS-ROOMS-22, on the merged code at dcbba6c9 with retries off: main suite | 683 of 683, 25 s |
+| All integration tests | 395 of 395, 188 s |
+| Integration tests in `media::video_sessions::`, `frontend::` and `session::`, `--stress-count 10` | 10 of 10 rounds of 52 tests, 288 s |
+| Unit tests of the video, session and frontend event modules, `--stress-count 10` | 10 of 10 rounds of 135 tests, 27 s. The run before had the failure of MS-ROOMS-23 |
 | Random directory histories, 120 steps each with three peers | 3,000 and 60,000 histories without a missed wake-up or a session left running. With one wake-up removed the probe failed at history 7 |
 | Random scheduler histories, 400 steps each with up to 24 members, before 32018751 | 20,000 histories with 1.6 million dials, 535 s. No member starved and the limit on dials held |
 | The same with the final scheduler, seeds 11 to 14 | 4 runs of 5,000 histories, 190 s each, all passed |
