@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ui';
 
@@ -73,9 +74,21 @@ class NetworkSettingsController with ChangeNotifier {
   Future<AppliedNetworkSettings> applyNetworkSettings(
     NetworkSettings settings, {
     required Telepathy telepathy,
-  }) =>
-      _networkChanges
-          .add(() => _applyNetworkSettings(settings, telepathy: telepathy));
+  }) {
+    final Future<AppliedNetworkSettings> change = _networkChanges
+        .add(() => _applyNetworkSettings(settings, telepathy: telepathy));
+    final Future<void> end = change.then<void>((_) {}, onError: (Object _) {});
+    _networkChange = end;
+    unawaited(end.then((_) {
+      if (identical(_networkChange, end)) _networkChange = null;
+    }));
+    return change;
+  }
+
+  /// Completes when the last change of [networkSettings] was taken or refused.
+  /// Null while none is under way.
+  Future<void>? get networkChange => _networkChange;
+  Future<void>? _networkChange;
 
   /// A change stores its settings, hands them over and restores the previous
   /// ones when it is refused. A second one in between would be stored and then

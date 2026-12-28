@@ -747,6 +747,40 @@ void main() {
     expect(tester.getSemantics(save), isEnabledControl(true));
   }, skip: kIsWeb);
 
+  testWidgets('a page opened during a save waits for it and shows its result',
+      (WidgetTester tester) async {
+    for (final bool refused in <bool>[false, true]) {
+      final Completer<void> restart = Completer<void>();
+      final NetworkSettingsController controller = _controller();
+      final _FakeTelepathy telepathy = _FakeTelepathy()
+        ..restart = restart.future;
+      if (refused) {
+        telepathy.refusal = const NetworkSettingsError(message: 'in a call');
+      }
+      Future<void> open() => tester.pumpNetworkSettings(
+            controller: controller,
+            stateController: StateController(),
+            telepathy: telepathy,
+          );
+      await open();
+      final Finder port = textFieldLabelled('Listen Port');
+      await tester.enterText(port, '40199');
+      await tester.pump();
+      await tester.tap(buttonOf(find.text('Save Changes')));
+      await tester.pump();
+      await tester.pumpWidget(const SizedBox());
+
+      await open();
+      expect(tester.widget<EditableText>(port).readOnly, isTrue);
+      restart.complete();
+      await tester.pumpAndSettle();
+
+      expect(tester.widget<EditableText>(port).readOnly, isFalse);
+      expect(_fieldShowing(refused ? '40142' : '40199'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    }
+  }, skip: kIsWeb);
+
   testWidgets('nothing can be typed or switched while a save runs',
       (WidgetTester tester) async {
     final restart = Completer<void>();

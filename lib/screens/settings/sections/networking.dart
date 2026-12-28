@@ -46,8 +46,26 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
   @override
   void initState() {
     super.initState();
-    _saved = context.read<NetworkSettingsController>().networkSettings;
+    final NetworkSettingsController controller =
+        context.read<NetworkSettingsController>();
+    _saved = controller.networkSettings;
     _showSaved();
+    final Future<void>? change = controller.networkChange;
+    if (change != null) unawaited(_showResultOf(change, controller));
+  }
+
+  /// Locks the form until a save from an earlier visit to this page has ended.
+  /// Until then the settings it shows can be out of date.
+  Future<void> _showResultOf(
+      Future<void> change, NetworkSettingsController controller) async {
+    _isSaving = true;
+    await change;
+    if (!mounted) return;
+    setState(() {
+      _isSaving = false;
+      _saved = controller.networkSettings;
+      _showSaved();
+    });
   }
 
   void _showSaved() {
