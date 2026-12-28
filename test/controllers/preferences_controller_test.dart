@@ -186,6 +186,22 @@ void main() {
     expect(telepathy.customRingtones, isEmpty);
   });
 
+  test('a stored ringtone that cannot be read right now is kept', () async {
+    await SharedPreferencesAsync().setString('customRingtoneFile', wav.path);
+    // Reading a directory fails as a file does that another program holds.
+    final Directory held = Directory(stored.path)..createSync();
+    console.logs.clear();
+
+    final PreferencesController preferences = await start();
+
+    expect(preferences.customRingtoneFile, wav.path);
+    expect(preferences.customRingtoneLost, isFalse);
+    expect(await preferences.options.getString('customRingtoneFile'), wav.path);
+    expect(held.existsSync(), isTrue);
+    expect(console.logs.map((Log log) => log.message),
+        contains(startsWith('Could not restore the custom ringtone')));
+  });
+
   test('the app starts when a damaged ringtone cannot be removed', () async {
     final RefusingPreferences store = RefusingPreferences();
     SharedPreferencesAsyncPlatform.instance = store;

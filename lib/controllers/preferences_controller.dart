@@ -2,9 +2,9 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/player.dart';
+import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/core/utils/console.dart';
 import 'package:telepathy/core/utils/file_utils.dart';
-import 'package:telepathy/core/utils/frontend_errors.dart';
 import 'package:telepathy/core/utils/turn_queue.dart';
 
 class PreferencesController with ChangeNotifier {
@@ -99,8 +99,9 @@ class PreferencesController with ChangeNotifier {
   }
 
   /// Hands the stored ringtone to [telepathy]. Older versions stored only the
-  /// path of the WAV file, which is then converted again. A failure clears the
-  /// setting and sets [customRingtoneLost].
+  /// path of the WAV file, which is then converted again. A ringtone the backend
+  /// cannot use is removed, and [customRingtoneLost] is set. One that storage
+  /// did not hand over stays for the next start.
   Future<void> restoreCustomRingtone(Telepathy telepathy) =>
       _ringtoneChanges.add(() => _restoreCustomRingtone(telepathy));
 
@@ -116,9 +117,9 @@ class PreferencesController with ChangeNotifier {
       } else {
         await _selectCustomRingtone(path, telepathy);
       }
-    } catch (error) {
+    } on DartError catch (error) {
       DebugConsole.warn(
-          'Could not restore the custom ringtone: ${errorText(error)}');
+          'Could not restore the custom ringtone: ${error.message}');
       customRingtoneLost = true;
       try {
         await _clearCustomRingtone(telepathy);
@@ -126,6 +127,8 @@ class PreferencesController with ChangeNotifier {
         // Startup waits for this call, so the app would not open.
         DebugConsole.error('Failed to remove the custom ringtone: $error');
       }
+    } catch (error) {
+      DebugConsole.warn('Could not restore the custom ringtone: $error');
     }
   }
 
