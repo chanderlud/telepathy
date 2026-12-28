@@ -1104,6 +1104,40 @@ async fn ms_calls_03_an_offer_that_follows_an_open_prompt_asks_the_user() {
     call.shut_down().await;
 }
 
+/// The caller's answers to an offer the user gave up arrive while the caller's own offer
+/// rings. They say nothing about that offer.
+#[tokio::test(flavor = "multi_thread")]
+async fn late_answers_to_the_users_own_offer_leave_the_callers_prompt_open() {
+    let mut call = ScriptedCall::connected().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+
+    let offer_id = OFFER + 1;
+    let reason = ScriptedRejectReason::Declined;
+    let late_answers = [
+        ScriptedControl::Busy { offer_id },
+        ScriptedControl::Reject { offer_id, reason },
+        ScriptedControl::hello_ack(offer_id),
+    ];
+    for answer in late_answers.clone() {
+        call.send(answer).await;
+    }
+    let closed = || call.prompts.cancelled.load(Relaxed) > 0;
+    let read = || log_lines_containing(&["stale_offer_answer_ignored"]).len() >= late_answers.len();
+    let deadline = Instant::now() + PROMPTLY;
+    while !read() && !closed() && Instant::now() < deadline {
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    assert!(
+        read() && !closed(),
+        "the prompt closed or the answers were not read"
+    );
+    call.accept_offer(OFFER).await;
+    assert_eq!(call.ends_heard(), 0);
+    call.shut_down().await;
+}
+
 /// The caller writes withdrawals of other offers without a pause, so the callee nearly
 /// always has one to read while its user answers.
 #[tokio::test(flavor = "multi_thread")]

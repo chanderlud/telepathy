@@ -208,8 +208,18 @@ struct ParkedWinningDial {
 
 impl ParkedWinningDial {
     async fn new() -> Self {
-        let relay_map = shared_relay_map();
         let (key_b, key_a) = ordered_keys();
+        Self::parked(key_b, key_a).await
+    }
+
+    /// The keys the other way round, so B's parked dial would lose the collision.
+    async fn losing() -> Self {
+        let (key_a, key_b) = ordered_keys();
+        Self::parked(key_b, key_a).await
+    }
+
+    async fn parked(key_b: SecretKey, key_a: SecretKey) -> Self {
+        let relay_map = shared_relay_map();
         let peer_b = key_b.public();
         let caller = Contact::new("Aleksander Wójcik".into(), key_a.public().to_string()).unwrap();
         let endpoint = bind_scripted_peer(relay_map, key_a).await;
@@ -815,6 +825,34 @@ async fn offer_protocol_hang_up_while_the_replacement_takes_over_is_always_withd
         unheard.is_empty(),
         "the callee keeps ringing after hang-ups this long after the takeover: {unheard:?}"
     );
+}
+
+/// The callee's own dial is still connecting, but it would lose the collision and never
+/// replace this session. The answer does not wait for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn offer_protocol_an_answer_is_not_held_for_a_dial_that_would_lose() {
+    init_test_tracing();
+    let ParkedWinningDial {
+        callee,
+        accept_probe,
+        endpoint,
+        connection: _connection,
+        mut send,
+        mut recv,
+        ..
+    } = ParkedWinningDial::losing().await;
+    let offer_id = 0x0ff3_5c0d_e000_0003;
+    send_scripted_control(&mut send, ScriptedControl::hello(offer_id)).await;
+    accept_probe.wait_opened().await;
+
+    accept_probe.accept();
+    // A held answer waits five seconds for the dial.
+    let answer = read_scripted_control_within(&mut recv, Duration::from_secs(2)).await;
+    callee.session_status_probe.release_connecting();
+    callee.telepathy.shutdown().await;
+    endpoint.close().await;
+
+    assert_eq!(answer, Some(ScriptedControl::hello_ack(offer_id)));
 }
 
 #[tokio::test(flavor = "multi_thread")]
