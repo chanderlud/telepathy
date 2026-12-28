@@ -8,7 +8,7 @@ use crate::common::{
     DeviceSelectionProbe, InputSampleRateGate, MOCK_DEVICE_ID, ManagerLifecycle, OutputOpenGate,
     PendingAcceptProbe, STALE_INPUT_DEVICE_ID, StreamErrorProbe, build_client_with,
     call_state_snapshot, init_test_tracing, log_lines_containing, observe, shared_relay_map,
-    wait_for_log_line, wait_for_log_line_count, wait_for_room_join_count,
+    simulated_stream_error, wait_for_log_line, wait_for_log_line_count, wait_for_room_join_count,
     wait_for_room_leave_count,
 };
 use crate::scripted_peer::{
@@ -1807,6 +1807,30 @@ async fn sess_03_control_crossing_offers_for_the_same_room_join_it() {
     call.shut_down().await;
 }
 
+/// A goodbye of the room's previous generation can come ahead of the member's answer, so
+/// the room offer waits a moment for that answer before it gives the member up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_offer_waits_for_the_answer_behind_a_goodbye() {
+    let mut call = ScriptedCall::connected().await;
+    let (_, own_offer) = offer_room(&mut call).await;
+    let peer = call.caller.get_peer_id().to_string();
+
+    call.send(ScriptedControl::Goodbye { reason: HUNG_UP })
+        .await;
+    // The answer is written a moment after the app has read the goodbye. No wait at all
+    // would have ended by then, and the wait of half a second has not.
+    wait_for_log_line(
+        &["room_goodbye_during_negotiation_grace", &peer],
+        "the app reads the goodbye",
+    )
+    .await;
+    sleep(Duration::from_millis(50)).await;
+    call.send(ScriptedControl::hello_ack(own_offer)).await;
+
+    wait_for_room_join_count(&call.states, &peer, 1).await;
+    call.shut_down().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn sess_03_control_an_idle_session_declines_another_rooms_offer() {
     let mut call = ScriptedCall::connected_sorting_last().await;
@@ -2382,6 +2406,37 @@ async fn a_call_the_replacement_cannot_place_again_is_withdrawn() {
         read_scripted_control(&mut call.recv).await,
         ScriptedControl::Withdraw { offer_id }
     );
+    call.shut_down().await;
+}
+
+/// The microphone fails during a call, so the app ends the call with a goodbye. The peer
+/// hung up at the same moment, and its goodbye arrives during the user's next call.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_goodbye_that_crosses_a_device_failure_leaves_the_next_call_ringing() {
+    /// `GoodbyeReason::AudioDeviceError`.
+    const DEVICE_FAILED: u32 = 1;
+    let microphone = StreamErrorProbe::new();
+    let host = CallbackCapturingAudioHost::new(microphone.clone(), StreamErrorProbe::new());
+    let mut call = ScriptedCall::accepted_with(host).await;
+    let opened = Instant::now() + PROMPTLY;
+    while !microphone.captured() {
+        assert!(Instant::now() < opened, "the call opens the microphone");
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    microphone.trigger(simulated_stream_error("the microphone was unplugged"));
+    let device_failed = ScriptedControl::Goodbye {
+        reason: DEVICE_FAILED,
+    };
+    assert_eq!(read_scripted_control(&mut call.recv).await, device_failed);
+    call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
+
+    let next_offer = call.place_call().await;
+    call.send(ScriptedControl::Goodbye { reason: HUNG_UP })
+        .await;
+    call.send(ScriptedControl::hello_ack(next_offer)).await;
+    call.wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
+        .await;
     call.shut_down().await;
 }
 
