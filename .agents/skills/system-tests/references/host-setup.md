@@ -6,7 +6,7 @@ Docker socket access is equivalent to root on the host, whichever runner you use
 
 ## When the only account is root
 
-Both runners refuse to start as root, which is the default account of a new WSL distribution and of many containers. Make a normal user, and give that user the checkout, the Rust toolchain and the venv:
+Both runners refuse to start as root, which is the default account of a new WSL distribution and of many containers. When the user asks for environment setup, make a normal user, and give that user the checkout, the Rust toolchain and the venv:
 
 ```sh
 useradd --create-home --shell /bin/bash --groups docker telepathy

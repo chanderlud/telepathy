@@ -408,6 +408,10 @@ every share that was admitted reach the frontend, also when its session was repl
 changes to the fix were built by hand, and all are caught.
 [Write-up](../../solutions/runtime-errors/shares-offered-faster-than-the-frontend-listens-2026-12-28.md).
 
+**Limit left as it is.** One contact can use up the shared limit, and the shares of another contact are
+then refused until the frontend has answered. A frontend that answers nothing cannot take a call or show a
+share either, so the user loses nothing by it.
+
 ### MS-ROOMS-23: video transport tests that use the machine's networks
 
 `late_stream_from_an_earlier_session_is_refused_without_failing_the_waiting_one` failed once in ten rounds
