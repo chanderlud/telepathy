@@ -143,6 +143,7 @@ void main() {
 
     expect(second.customRingtoneFile, wav.path);
     expect(second.customRingtoneLost, isFalse);
+    expect(second.customRingtoneUnread, isFalse);
     expect(telepathy.customRingtones, <Uint8List>[sent, sent]);
     expect(support.listSync().map((FileSystemEntity entry) => entry.path),
         <String>[stored.path],
@@ -196,6 +197,7 @@ void main() {
 
     expect(preferences.customRingtoneFile, wav.path);
     expect(preferences.customRingtoneLost, isFalse);
+    expect(preferences.customRingtoneUnread, isTrue);
     expect(await preferences.options.getString('customRingtoneFile'), wav.path);
     expect(held.existsSync(), isTrue);
     expect(console.logs.map((Log log) => log.message),

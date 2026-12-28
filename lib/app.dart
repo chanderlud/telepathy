@@ -37,7 +37,7 @@ class _TelepathyAppState extends State<TelepathyApp>
     }
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _warnIfProfilesAreSessionOnly();
-      _warnIfCustomRingtoneWasLost();
+      _warnAboutRingtone();
       await _checkForUpdates();
     });
   }
@@ -53,18 +53,27 @@ class _TelepathyAppState extends State<TelepathyApp>
     }
   }
 
-  void _warnIfCustomRingtoneWasLost() {
-    if (!mounted || !context.read<PreferencesController>().customRingtoneLost) {
-      return;
-    }
-
+  /// Tells the user about a stored ringtone that the start could not use.
+  void _warnAboutRingtone() {
+    if (!mounted) return;
     final navigator = navigatorKey.currentState;
-    if (navigator?.mounted == true) {
+    if (navigator == null || !navigator.mounted) return;
+
+    final preferences = context.read<PreferencesController>();
+    if (preferences.customRingtoneLost) {
       showErrorDialog(
-        navigator!.context,
+        navigator.context,
         'Custom Ringtone Removed',
         'Telepathy could no longer read your custom ringtone. '
             'You can choose it again in the audio settings.',
+      );
+    } else if (preferences.customRingtoneUnread) {
+      showErrorDialog(
+        navigator.context,
+        'Custom Ringtone Unavailable',
+        'Telepathy could not read your custom ringtone, so your contacts hear '
+            'the default one. The next start tries again. You can also choose '
+            'it again in the audio settings.',
       );
     }
   }

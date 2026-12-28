@@ -136,6 +136,7 @@ void main() {
       {bool automaticUpdateChecks = false,
       bool sessionOnly = false,
       bool ringtoneLost = false,
+      bool ringtoneUnread = false,
       Future<List<SingleChildWidget>> Function(MockApp app)? settings}) async {
     window = <MethodCall>[];
     windowAnswer = null;
@@ -151,6 +152,7 @@ void main() {
     await app.options.setBool('automaticUpdateChecks', automaticUpdateChecks);
     await app.preferences.init();
     app.preferences.customRingtoneLost = ringtoneLost;
+    app.preferences.customRingtoneUnread = ringtoneUnread;
     telepathy = _WindowTelepathy(stateController: app.state);
     final List<SingleChildWidget>? own = await settings?.call(app);
 
@@ -524,8 +526,17 @@ void main() {
     await startApp(tester);
 
     expect(find.text('Custom Ringtone Removed'), findsNothing);
+    expect(find.text('Custom Ringtone Unavailable'), findsNothing);
     expect(find.text("Profiles Won't Be Saved"), findsNothing);
     expect(find.text('Update Available'), findsNothing);
+  });
+
+  testWidgets('a ringtone that could not be read is reported as kept',
+      (WidgetTester tester) async {
+    await startApp(tester, ringtoneUnread: true);
+
+    expect(find.text('Custom Ringtone Unavailable'), findsOneWidget);
+    expect(find.text('Custom Ringtone Removed'), findsNothing);
   });
 
   group('at startup', () {

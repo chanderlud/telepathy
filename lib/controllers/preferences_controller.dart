@@ -18,6 +18,9 @@ class PreferencesController with ChangeNotifier {
   /// whether [restoreCustomRingtone] had to remove the custom ringtone
   bool customRingtoneLost = false;
 
+  /// whether storage did not hand the custom ringtone over at the start
+  bool customRingtoneUnread = false;
+
   late bool efficiencyMode;
 
   late bool automaticUpdateChecks;
@@ -110,7 +113,8 @@ class PreferencesController with ChangeNotifier {
   /// Hands the stored ringtone to [telepathy]. Older versions stored only the
   /// path of the WAV file, which is then converted again. A ringtone the backend
   /// cannot use is removed, and [customRingtoneLost] is set. One that storage
-  /// did not hand over stays for the next start.
+  /// did not hand over stays for the next start, and [customRingtoneUnread] is
+  /// set.
   Future<void> restoreCustomRingtone(Telepathy telepathy) =>
       _ringtoneChanges.add(() => _restoreCustomRingtone(telepathy));
 
@@ -138,6 +142,7 @@ class PreferencesController with ChangeNotifier {
       }
     } catch (error) {
       DebugConsole.warn('Could not restore the custom ringtone: $error');
+      customRingtoneUnread = true;
     }
   }
 
