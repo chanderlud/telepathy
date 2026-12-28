@@ -10,6 +10,7 @@ symptoms:
   - "A CLI whose stdout was closed keeps running calls that nobody can observe"
   - "Memory grows for as long as a call runs while the stdout reader is stalled"
   - "A startup failure with a closed stdout exits with 101"
+  - "SIGINT does not end a CLI whose stdout is open and not read"
 root_cause: missing_error_handling
 resolution_type: code_fix
 related_components:
@@ -21,7 +22,7 @@ tags: [cli, stdout, backpressure, broken-pipe, exit-code]
 
 # Decide What the CLI Does When Nobody Reads Its Output
 
-Findings MS-TOOLING-04, 06 and 07 in the [tooling record](../../findings/2026-12-27-mutation-stress-campaign/tooling.md). The earlier
+Findings MS-TOOLING-04, 06, 07 and 28 in the [tooling record](../../findings/2026-12-27-mutation-stress-campaign/tooling.md). The earlier
 [SEC-045](../../findings/2026-12-19-security-audit/SEC-045-cli-stdout-backpressure-bypasses-the-core-chat-b.md)
 fix covered chat only.
 
@@ -36,10 +37,16 @@ fix covered chat only.
   handler until the line is written.
 - Print a startup error with `writeln!` and ignore the result. `println!` panics on a
   closed stdout, and exit code 101 reads as a task limit in the system tests.
+- After a shutdown the CLI waits for its reader without a time limit, because a slow reader
+  must get every reply. A SIGINT ends that wait with status 1. After two earlier SIGINTs the
+  output gets one more second.
+- Keep one `ctrl_c()` future across consecutive waits. A new one for each wait misses a
+  SIGINT that arrives between them.
+- A write to stdout runs on tokio's blocking pool, and dropping the runtime waits for it.
+  `main` calls `shutdown_background` when the run failed.
 
 ## Not changed
 
 Session statuses, call states and command replies still queue without a bound. The core
 abandons a peer's older session status when a newer one arrives, so holding one back would
-make statuses disappear that frontends and scenarios wait for. A SIGINT also does not end
-the wait for a stdout that is open and not read.
+make statuses disappear that frontends and scenarios wait for.

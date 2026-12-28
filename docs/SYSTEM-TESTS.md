@@ -120,6 +120,13 @@ forwarding for the run, restores the prior sysctl value, removes the test loopba
 alias, restores artifact ownership to the sudo caller, captures logs, and stops
 Compose.
 
+A SIGINT or SIGTERM for the wrapper stops pytest first. Pytest gets 30 seconds to stop its
+CLIs and remove their network, and is then killed. A killed pytest can leave `ns-*`
+namespaces and their forwarding rules behind. The next run removes those it needs.
+
+`test_network.py` and `test_user_namespace.py` create network and user namespaces of their
+own, so they need root and are skipped without it.
+
 Client veth subnets come from `100.80.0.0/12` (`CLIENT_NETWORK` in
 `system-tests/harness/topology.py`), outside the `10.0.0.0/8` ranges that cloud
 runners use for their own networks. Before probing forwarding, setup checks that

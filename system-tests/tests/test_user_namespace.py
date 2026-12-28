@@ -25,7 +25,16 @@ TOPOLOGY_SNAPSHOTS = (
     "namespaces.txt", "links.txt", "addresses.txt", "routes.txt", "forwarding.txt", "qdiscs.txt",
 )  # fmt: skip
 
-pytestmark = pytest.mark.skipif(os.geteuid() != 0, reason="needs root to create a user namespace")
+
+def _can_map_another_user() -> bool:
+    # The root that run-in-user-namespace.sh gives its tests is the only user it maps.
+    _, _, users = Path("/proc/self/uid_map").read_text(encoding="utf-8").split()[:3]
+    return os.geteuid() == 0 and int(users) > 1
+
+
+pytestmark = pytest.mark.skipif(
+    not _can_map_another_user(), reason="needs a root that can map another user"
+)
 
 # Maps the namespace's root to the owner of the checkout, as unshare does for its caller.
 UNSHARE = """#!{python}
