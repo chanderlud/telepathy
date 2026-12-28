@@ -356,7 +356,7 @@ impl Overlay {
 
     #[cfg(windows)]
     fn _disable(&self) {
-        let hwnd = HWND(self._window.load(Relaxed) as *mut _);
+        let hwnd = HWND(self._window.swap(0, Relaxed) as *mut _);
 
         unsafe {
             SendMessageA(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -556,6 +556,11 @@ mod tests {
         .expect("the window moves");
         overlay.disable();
         assert!(!unsafe { IsWindow(Some(window)) }.as_bool());
+        assert_eq!(
+            overlay._window.load(Relaxed),
+            0,
+            "Windows can give the handle to a window of another program"
+        );
         overlay.enable().await;
         let reopened = HWND(overlay._window.load(Relaxed) as *mut _);
         assert!(unsafe { IsWindow(Some(reopened)) }.as_bool());
