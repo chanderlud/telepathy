@@ -357,8 +357,8 @@ fn interleave_channel(channels: usize, channel_offset: usize, src: &[u8], dst: &
 
 #[cfg(test)]
 mod tests {
-    use super::{lms_prediction, lms_update_is_safe};
-    use crate::sea::codec::lms::SeaLMS;
+    use super::{EncoderBase, lms_prediction, lms_update_is_safe};
+    use crate::sea::codec::{common::SeaResidualSize, lms::SeaLMS};
 
     #[test]
     fn prediction_guard_mirrors_the_decoder_i32_loop() {
@@ -397,5 +397,62 @@ mod tests {
             weights: [i16::MIN as i32; 4],
         };
         assert!(lms_update_is_safe(&at_floor, 16));
+    }
+    /// A weight moves with the sign of its sample, and a silent one counts as positive.
+    #[test]
+    fn update_guard_follows_the_direction_of_each_weight() {
+        for (history, weight, residual, safe) in [
+            (1, i16::MAX, 16, false),
+            (1, i16::MAX, -16, true),
+            (0, i16::MAX, 16, false),
+            (0, i16::MIN, -16, false),
+            (-1, i16::MAX, 16, true),
+            (-1, i16::MAX, -16, false),
+            (-1, i16::MIN, 16, false),
+            // Residuals below 16 do not move a weight.
+            (1, i16::MAX, 15, true),
+        ] {
+            let lms = SeaLMS {
+                history: [history; 4],
+                weights: [weight as i32; 4],
+            };
+            assert_eq!(
+                lms_update_is_safe(&lms, residual),
+                safe,
+                "history {history}, weight {weight}, residual {residual}"
+            );
+        }
+    }
+
+    /// From weights at the ceiling, only a coarse fit stays in range, so the searches differ.
+    #[test]
+    fn only_the_guarded_search_keeps_the_weights_in_range() {
+        type Search =
+            fn(&mut EncoderBase, &[i16], &[SeaResidualSize], &mut [u8], &mut [u8], &mut [u64]);
+        let search = |search: Search| {
+            let mut encoder = EncoderBase::new(1, 4);
+            encoder.lms[0] = SeaLMS {
+                history: [0; 4],
+                weights: [i16::MAX as i32; 4],
+            };
+            let mut rank = [0];
+            search(
+                &mut encoder,
+                &[1_000],
+                &[SeaResidualSize::Three],
+                &mut [0],
+                &mut [0],
+                &mut rank,
+            );
+            let highest = encoder.lms[0].weights.into_iter().max().unwrap();
+            (rank[0], highest)
+        };
+
+        let (free_rank, free_weight) = search(EncoderBase::get_residuals_for_chunk);
+        let (guarded_rank, guarded_weight) = search(EncoderBase::get_residuals_for_chunk_exact_sse);
+
+        assert!(free_weight > i16::MAX as i32, "{free_weight}");
+        assert!(guarded_weight <= i16::MAX as i32, "{guarded_weight}");
+        assert!(free_rank < u64::MAX && guarded_rank < u64::MAX);
     }
 }
