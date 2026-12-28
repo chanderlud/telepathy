@@ -7,7 +7,7 @@ use crate::internal::error::{Error as CoreError, ErrorKind as CoreErrorKind};
 use crate::internal::video::platform::{Decoder, Device, Encoder, PlaybackConfig};
 use crate::internal::video::{
     VIDEO_NEGOTIATION_TIMEOUT, VIDEO_PREAMBLE_MAX_LENGTH, VideoCodec, VideoMediaDescriptor,
-    VideoPreamble, VideoSessionId, VideoWorkerStartup,
+    VideoPreamble, VideoSessionId, VideoWorkerStartup, encode_preamble,
 };
 use crate::types::RecordingConfig;
 use bytes::Bytes;
@@ -99,6 +99,13 @@ async fn preamble_round_trips_and_partial_preamble_is_unexpected_eof() {
     let (mut sender, mut receiver) = duplex(1024);
     let sent = preamble(1280, 720);
     write_preamble(&mut sender, sent).await.unwrap();
+    assert_eq!(read_preamble(&mut receiver).await.unwrap(), sent);
+
+    // Bytes after the last field are ignored.
+    let mut longest = encode_preamble(&sent).unwrap();
+    longest.resize(VIDEO_PREAMBLE_MAX_LENGTH, 0);
+    sender.write_u16(longest.len() as u16).await.unwrap();
+    sender.write_all(&longest).await.unwrap();
     assert_eq!(read_preamble(&mut receiver).await.unwrap(), sent);
 
     sender.write_all(&[0, 4, 1]).await.unwrap();
@@ -359,6 +366,28 @@ async fn receiver_closing_cleanly_is_a_clean_end_for_the_sender() {
             .is_err()
     );
 }
+
+/// A reset makes the receiver drop media that has not arrived yet, and report a failure.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_that_is_over_or_stopped_finishes_its_stream() {
+    let pair = IrohPair::connect().await;
+    let interrupted = || Err(CoreErrorKind::Io(std::io::ErrorKind::Interrupted.into()).into());
+    let stopped = CancellationToken::new();
+    stopped.cancel();
+    for (result, cancellation) in [(Ok(()), CancellationToken::new()), (interrupted(), stopped)] {
+        let mut stream = pair.outbound.open_uni().await.unwrap();
+        stream.write_all(b"the last frame").await.unwrap();
+        let mut received = pair.inbound.accept_uni().await.unwrap();
+
+        let was_ok = result.is_ok();
+        assert_eq!(close_sender(stream, result, &cancellation).is_ok(), was_ok);
+
+        let media = timeout(Duration::from_secs(5), received.read_to_end(64)).await;
+        assert_eq!(media.unwrap().unwrap(), b"the last frame");
+    }
+    pair.close().await;
+}
+
 /// A silent stream costs a slot until it is refused, so a peer that opens many holds up only
 /// its own shares.
 #[tokio::test(flavor = "multi_thread")]
