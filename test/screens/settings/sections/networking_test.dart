@@ -237,6 +237,8 @@ void main() {
       stateController: StateController(),
       telepathy: telepathy,
     );
+    expect(find.textContaining('cannot be changed during an active call'),
+        findsNothing);
 
     await tester.enterText(textFieldLabelled('Listen Port'), '40143');
     await tester.pump();
@@ -262,6 +264,13 @@ void main() {
     expect(find.text(reason), findsNothing, reason: 'no field is to blame');
     expect(tester.getSemantics(saveButton), isEnabledControl(true),
         reason: 'the user can try again');
+
+    telepathy.refusal = null;
+    await tester.tap(saveButton, warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(find.text('Settings saved'), findsOneWidget);
+    expect(bannerText, findsNothing);
+    await tester.pump(const Duration(seconds: 2));
   }, skip: kIsWeb);
 
   testWidgets('a custom section switched off and on again shows what was saved',

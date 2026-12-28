@@ -446,6 +446,26 @@ void main() {
 
   // The user can dismiss the confirmation or open something else before storage
   // answers.
+  testWidgets('a save that fails after the page closed says nothing',
+      (WidgetTester tester) async {
+    final Completer<void> disk = Completer<void>();
+    final profilesController = FakeProfilesController()
+      ..addProfile('Alpha')
+      ..createError = StateError('the keyring is locked')
+      ..creating = disk.future;
+    await tester.pumpProfileSettings(profilesController: profilesController);
+    await tester.openCreateProfileDialog();
+    await tester.enterText(find.byType(EditableText), 'Zoë’s Laptop');
+    await tester.tap(buttonOf(find.text('Create')));
+    await tester.pump();
+
+    await tester.pumpWidget(const SizedBox());
+    disk.complete();
+    await tester.pump();
+
+    expect(tester.takeException(), isNull);
+  });
+
   group('deleting a profile while storage is slow', () {
     late _SlowSecureStorage keyring;
     late _SlowPreferences options;
@@ -573,6 +593,22 @@ void main() {
       // Let the 4 s notice run out.
       await tester.pump(const Duration(seconds: 4));
       await tester.pumpAndSettle();
+    });
+
+    testWidgets('a cleanup that fails after the page closed says nothing',
+        (WidgetTester tester) async {
+      await openSettings(tester);
+      keyring.deletes.hold();
+      await tester.pressDeleteFor('Work Laptop');
+
+      await tester.pumpWidget(const SizedBox());
+      keyring.deletes.failWith(StateError('keyring is locked'));
+      keyring.deletes.release();
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(profilesController.profiles.values.map((p) => p.nickname),
+          isNot(contains('Work Laptop')));
     });
 
     testWidgets(
@@ -917,6 +953,9 @@ class FakeProfilesController extends ProfilesController {
   int _nextProfileId = 0;
   Object? removeError;
   Object? createError;
+
+  /// What the storage waits for before it creates a profile.
+  Future<void>? creating;
   bool removeCommitsBeforeFailure = false;
 
   @override
@@ -947,6 +986,7 @@ class FakeProfilesController extends ProfilesController {
   @override
   Future<String> createProfile(String nickname) async {
     createdNames.add(nickname);
+    await creating;
     if (createError case final Object error) throw error;
     addProfile(nickname);
     return 'profile-${_nextProfileId - 1}';

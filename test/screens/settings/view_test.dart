@@ -94,8 +94,10 @@ void main() {
 
     await tester.tapAt(const Offset(850, 800));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
 
-    expect(find.byType(SettingsMenu), findsOneWidget);
+    expect(tester.getTopLeft(find.byType(SettingsMenu)).dx, 0,
+        reason: 'the menu does not start to leave');
   });
 
   testWidgets('a page exactly 600 px wide has the narrow menu',

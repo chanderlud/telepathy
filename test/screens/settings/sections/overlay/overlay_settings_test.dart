@@ -12,6 +12,7 @@ import 'package:telepathy/core/rust/overlay.dart';
 import 'package:telepathy/models/overlay_config.dart';
 import 'package:telepathy/screens/settings/sections/overlay/overlay_position_widget.dart';
 import 'package:telepathy/screens/settings/sections/overlay/overlay_settings.dart';
+import 'package:telepathy/ui/ui.dart';
 
 import '../../../../support/control_finders.dart';
 import '../../../../support/fake_contact.dart';
@@ -283,6 +284,8 @@ void main() {
     expect(overlay.calls, <String>['font height 35']);
     expect(network.overlayConfig.fontHeight, 35);
     expect(await SharedPreferencesAsync().getInt('overlayFontHeight'), 35);
+    expect(tester.widget<TpSlider>(find.byType(TpSlider)).value, 35,
+        reason: 'the thumb follows');
   }, variant: _windows);
 
   testWidgets('dragging the box moves the overlay, and it stays on the screen',
@@ -420,6 +423,11 @@ void main() {
     expect(network.overlayConfig.backgroundColor, const Color(0x805538E5));
     expect(await SharedPreferencesAsync().getInt('overlayBackgroundColor'),
         0x805538E5);
+    final DecoratedBox preview = tester.widget<DecoratedBox>(find
+        .ancestor(of: _overlayBox, matching: find.byType(DecoratedBox))
+        .first);
+    expect(
+        (preview.decoration as BoxDecoration).color, const Color(0x805538E5));
 
     await pick(1, '#FF112233');
     expect(overlay.calls.last, 'font ff112233');
