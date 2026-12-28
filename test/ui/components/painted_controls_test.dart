@@ -259,16 +259,29 @@ void main() {
           looksLike(HSVColor.fromAHSV(1, hsv.hue, 1, 1).toColor()));
       expect(pixels.at(hues.topCenter + const Offset(0, 2)),
           looksLike(_colors.bgApp));
+      void expectRing(Rect strip, double fraction) => expect(<Color>[
+            for (double x = 6; x < 9; x += 0.5)
+              pixels.at(Offset(thumbX(strip, fraction) - x, strip.center.dy)),
+          ], contains(looksLike(const Color(0xFFFFFFFF), tolerance: 20)),
+              reason: 'the thumb has the color of the strip below it');
+      expectRing(hues, hsv.hue / 360);
 
       Rect opacity = control(tester, 'Opacity');
       expect(pixels.at(Offset(thumbX(opacity, 1), opacity.center.dy)),
           looksLike(color));
-      final Set<Color> clear = <Color>{
+      expectRing(opacity, 1);
+      final List<Color> clear = <Color>[
         for (double x = 5; x < 15; x++)
           pixels.at(Offset(opacity.left + x, opacity.center.dy)),
-      };
-      expect(clear.length, greaterThan(1),
+      ];
+      expect(
+          clear,
+          allOf(contains(looksLike(const Color(0xFFBDBDBD), tolerance: 16)),
+              contains(looksLike(const Color(0xFF757575), tolerance: 16))),
           reason: 'a checkerboard shows through where nothing is opaque');
+      expect(pixels.at(Offset(opacity.left, opacity.center.dy - 5)),
+          looksLike(_colors.bgApp, tolerance: 16),
+          reason: 'the ends of the strip are round');
 
       pixels = await show(tester, picker(color.withAlpha(0)));
       opacity = control(tester, 'Opacity');
