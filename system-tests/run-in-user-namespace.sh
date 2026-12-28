@@ -2,6 +2,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${SCRIPT_DIR}/stop-command.sh"
 DISCOVERY_HOST="192.0.2.2"
 SLIRP_INTERFACE="tp-slirp0"
 
@@ -59,8 +60,7 @@ cleanup() {
   set +e
   if [[ -n "${CHILD_PID}" ]] && kill -0 "${CHILD_PID}" 2>/dev/null; then
     touch "${NAMESPACE_GATE}"
-    kill -TERM "${CHILD_PID}" 2>/dev/null
-    wait "${CHILD_PID}" 2>/dev/null
+    stop_command "${CHILD_PID}"
   fi
   if [[ -n "${SLIRP_PID}" ]] && kill -0 "${SLIRP_PID}" 2>/dev/null; then
     kill -TERM "${SLIRP_PID}" 2>/dev/null

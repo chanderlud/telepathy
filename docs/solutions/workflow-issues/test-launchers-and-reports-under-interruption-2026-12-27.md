@@ -43,7 +43,9 @@ Findings MS-TOOLING-13, 15, 18, 19, 24, 30, 31 and 33 to 36 in the [tooling reco
   nothing behind.
 - Bound the wait for the command, then kill it with everything below it
   (`stop-command.sh`). A command under `sudo` has no process group of its own, so the
-  launcher walks the process tree.
+  launcher walks the process tree. Wait for that one job. A launcher can have a second
+  background job, such as `slirp4netns`, and a job that has ended is a zombie that
+  `kill -0` still finds, so read `jobs -rp` for its pid.
 - Ignore SIGINT and SIGTERM during the cleanup. Bash ends a script at a signal without a
   trap, so `trap - INT TERM` at the start of the cleanup lets a second Ctrl-C skip the rest.
 - A Python signal handler that raises can interrupt any line, also the one that starts the

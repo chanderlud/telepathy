@@ -12,7 +12,19 @@ print_process_tree() {
   done
 }
 
-# Stops the launcher's only background job, and kills it with everything below it when it
+# A job that has ended is a zombie until the launcher waits for it, and kill -0 still
+# finds a zombie.
+job_is_running() {
+  local running
+  for running in $(jobs -rp); do
+    if [[ "${running}" == "$1" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Stops one background job of the launcher, and kills it with everything below it when it
 # is still running after the grace period. Arguments after the pid, such as sudo, go in
 # front of kill.
 stop_command() {
@@ -21,12 +33,12 @@ stop_command() {
   "$@" kill -TERM "${pid}" 2>/dev/null
   local waited
   for ((waited = 0; waited < STOP_GRACE_SECONDS; waited++)); do
-    if [[ -z "$(jobs -rp)" ]]; then
+    if ! job_is_running "${pid}"; then
       break
     fi
     sleep 1
   done
-  if [[ -n "$(jobs -rp)" ]]; then
+  if job_is_running "${pid}"; then
     printf 'the tests did not stop within %s seconds and were killed.\n' "${STOP_GRACE_SECONDS}" >&2
     local tree
     mapfile -t tree < <(print_process_tree "${pid}")

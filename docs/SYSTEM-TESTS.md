@@ -97,6 +97,10 @@ Inside the namespace, host discovery is `192.0.2.2`: relay TCP/UDP `3340`, DNS U
 `5300`, and PKARR HTTP `8080`. Nested `100.80.0.0/12` client traffic is masqueraded
 through the Slirp TAP interface.
 
+A SIGINT or SIGTERM for the launcher stops pytest first, as it does for the privileged
+wrapper below. The namespaces end with their last process, so a killed pytest leaves none
+behind.
+
 A lock in `~/.cache/telepathy-system-tests.lock` serializes one account's runs,
 because Compose services bind fixed host ports. A second invocation fails clearly
 instead of stopping an active run. The lock does not cover other accounts, and all

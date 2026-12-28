@@ -621,7 +621,9 @@ def test_launcher_that_finds_the_lock_held_creates_nothing(tmp_path: Path, launc
 
 @pytest.mark.parametrize("tests_stop", [True, False], ids=["tests stop", "tests ignore SIGTERM"])
 @pytest.mark.parametrize(("sent", "status"), [(signal.SIGTERM, 143), (signal.SIGINT, 130)])
-@pytest.mark.parametrize("launcher", ["run-privileged.sh", "browser/run.sh"])
+@pytest.mark.parametrize(
+    "launcher", ["run-in-user-namespace.sh", "run-privileged.sh", "browser/run.sh"]
+)
 def test_terminated_launcher_stops_its_tests_and_cleans_up(
     tmp_path: Path, launcher: str, sent: signal.Signals, status: int, tests_stop: bool
 ) -> None:
@@ -647,8 +649,21 @@ def test_terminated_launcher_stops_its_tests_and_cleans_up(
     )
     for command in ("ip", "chown"):
         _write_fake_command(commands / command, f'printf "{command} %s\\n" "$*" >> "{log}"')
-    # The launcher counts its grace period in sleeps.
-    _write_fake_command(commands / "sleep", 'exec /bin/sleep 0.01')
+    # The user-namespace launcher reaches its tests through these two.
+    _write_fake_command(
+        commands / "unshare",
+        'while [[ "$1" == --* ]]; do shift; done\nexec "$@"',
+    )
+    slirp_pid = tmp_path / "slirp-pid"
+    _write_fake_command(
+        commands / "slirp4netns",
+        f'echo $$ > "{slirp_pid}"; echo ready >&3; while true; do sleep 0.1; done',
+    )
+    # The launcher counts its grace period in sleeps of one second.
+    _write_fake_command(
+        commands / "sleep",
+        f'if [[ "$1" == 1 ]]; then echo "waited a second" >> "{log}"; fi\nexec /bin/sleep 0.01',
+    )
     pids = tmp_path / "pids"
     on_term = f'printf "tests stopped\\n" >> "{log}"; kill "$worker"; exit 143' if tests_stop else ""
     _write_fake_command(
@@ -660,19 +675,20 @@ def test_terminated_launcher_stops_its_tests_and_cleans_up(
         f'printf "tests started\\n" >> "{log}"\n'
         "while true; do sleep 0.1; done",
     )
-    process = subprocess.Popen(
-        [str(Path(__file__).parents[1] / launcher), "python3", "-m", "pytest"],
-        env=os.environ
-        | {
-            "PATH": f"{commands}:{os.environ['PATH']}",
-            "HOME": str(tmp_path),
-            "TMPDIR": str(tmp_path),
-            "SYSTEM_TEST_ARTIFACTS_DIR": str(tmp_path / "artifacts"),
-            "BROWSER_TEST_ARTIFACTS_DIR": str(tmp_path / "artifacts"),
-        },
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    with (tmp_path / "stderr").open("wb") as stderr:
+        process = subprocess.Popen(
+            [str(Path(__file__).parents[1] / launcher), "python3", "-m", "pytest"],
+            env=os.environ
+            | {
+                "PATH": f"{commands}:{os.environ['PATH']}",
+                "HOME": str(tmp_path),
+                "TMPDIR": str(tmp_path),
+                "SYSTEM_TEST_ARTIFACTS_DIR": str(tmp_path / "artifacts"),
+                "BROWSER_TEST_ARTIFACTS_DIR": str(tmp_path / "artifacts"),
+            },
+            stdout=subprocess.DEVNULL,
+            stderr=stderr,
+        )
     try:
         deadline = time.monotonic() + 30
         while not (log.exists() and "tests started" in log.read_text(encoding="utf-8")):
@@ -682,16 +698,19 @@ def test_terminated_launcher_stops_its_tests_and_cleans_up(
 
         process.send_signal(sent)
         exit_status = process.wait(timeout=30)
-        survivors = [pid for pid in _read_pids(pids) if _process_is_running(pid)]
+        started = _read_pids(pids) + _read_pids(slirp_pid)
+        survivors = [pid for pid in started if _process_is_running(pid)]
     finally:
         process.kill()
         process.wait()
-        _kill_all(_read_pids(pids))
+        _kill_all(_read_pids(pids) + _read_pids(slirp_pid))
 
     lines = log.read_text(encoding="utf-8").splitlines()
     assert exit_status == status
     assert survivors == [], "the tests outlived their launcher"
     assert ("tests stopped" in lines) == tests_stop
+    killed = "were killed" in (tmp_path / "stderr").read_text(encoding="utf-8")
+    assert killed == (not tests_stop)
     assert list(tmp_path.glob("telepathy-*-tests-*")) == [], "the state folder is left"
     if launcher == "run-privileged.sh":
         # The host gets back what the launcher changed.
@@ -704,6 +723,7 @@ def test_terminated_launcher_stops_its_tests_and_cleans_up(
     assert compose_down in lines
     if tests_stop:
         assert lines.index("tests stopped") < lines.index(compose_down)
+        assert lines.count("waited a second") < 30, "the launcher waited out its grace period"
 
 
 @pytest.mark.parametrize("second", [signal.SIGTERM, signal.SIGINT])
