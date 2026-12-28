@@ -181,8 +181,8 @@ void main() {
       unawaited(turns.add(() => store('b'), repeatable: true));
       await tester.pump();
       turns.startWaiting();
-      bool created = false;
-      unawaited(turns.add(() async => created = true));
+      int created = 0;
+      unawaited(turns.add(() async => created++));
       unawaited(turns.add(() => store('c'), repeatable: true));
       slow.complete();
       await tester.pump();
@@ -190,12 +190,13 @@ void main() {
 
       await tester.pump(TurnQueue.maxEarlyWait);
       expect(stored, <String>['a', 'b', 'c']);
-      expect(created, isTrue);
+      expect(created, 1);
 
       // It ends after all, and what was stored since then is stored again.
       hanging.complete();
       await tester.pump();
       expect(stored, <String>['a', 'b', 'c', 'b', 'b', 'c']);
+      expect(created, 1, reason: 'it is not repeatable');
     });
 
     test('report a failure only in their turn', () async {
