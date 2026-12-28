@@ -430,8 +430,8 @@ where
         // Set by the first goodbye in a room negotiation, which can come from the
         // previous room generation. The peer's answer has until this deadline to arrive.
         let mut room_goodbye_grace_deadline: Option<Instant> = None;
-        // A goodbye with a reason that the peer may have written for the previous call.
-        // Without an answer to this offer by the deadline, the goodbye was the answer.
+        // The last goodbye since one with a reason that the peer may have written for the
+        // previous call. Without an answer to this offer by the deadline, it was the answer.
         let mut held_goodbye: Option<(GoodbyeReason, Instant)> = None;
 
         loop {
@@ -511,22 +511,28 @@ where
                             // After both sides ended a call at once, the peer's goodbye
                             // for it can arrive here.
                             let crossing_goodbye = io.state.observe_peer_message(&message);
-                            if crossing_goodbye
-                                && !is_in_room
+                            if !is_in_room
                                 && let ProtocolMessage::Goodbye { reason } = message
                             {
                                 // A callee never answers a direct Hello with a plain
                                 // goodbye, and a dialing peer withdraws its offer only
                                 // after its Hello, so this one is stale.
-                                if reason == GoodbyeReason::None {
+                                if crossing_goodbye && reason == GoodbyeReason::None {
                                     info!(event = "stale_call_goodbye_ignored", peer.id = %peer);
                                     continue;
                                 }
-                                // A callee whose setup fails answers with such a reason,
-                                // so only an answer that follows shows that it is stale.
-                                if !reason.is_session_loss() {
+                                // A callee whose setup fails answers with a reason, so
+                                // only an answer that follows shows that such a goodbye
+                                // is stale. Another goodbye is no answer and waits too.
+                                if !reason.is_session_loss()
+                                    && (crossing_goodbye || held_goodbye.is_some())
+                                {
                                     info!(event = "call_goodbye_held_for_answer", peer.id = %peer, %reason);
-                                    held_goodbye = Some((reason, Instant::now() + GOODBYE_GRACE));
+                                    let deadline = held_goodbye.map_or_else(
+                                        || Instant::now() + GOODBYE_GRACE,
+                                        |(_, first_deadline)| first_deadline,
+                                    );
+                                    held_goodbye = Some((reason, deadline));
                                     continue;
                                 }
                             }
