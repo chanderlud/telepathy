@@ -359,11 +359,18 @@ mod tests {
 
         audio.reset_peer_output_volume(&peer).unwrap();
         let replacement = audio.output_volume_for_peer(peer).unwrap();
+        assert_eq!(replacement.load(Relaxed), db_to_multiplier(-6.0));
         audio.set_output_volume(-4.0).unwrap();
         assert_eq!(replacement.load(Relaxed), db_to_multiplier(-4.0));
         assert_eq!(room_stream.load(Relaxed), db_to_multiplier(-4.0));
         assert_eq!(stream.load(Relaxed), db_to_multiplier(-9.0));
+
+        audio.set_peer_output_volume(&contact).unwrap();
+        audio.reset_peer_output_volumes().unwrap();
+        let after_reset = audio.output_volume_for_peer(peer).unwrap();
+        assert_eq!(after_reset.load(Relaxed), db_to_multiplier(-4.0));
     }
+
     #[test]
     fn volumes_and_the_threshold_are_given_in_decibels() {
         let audio = AudioControls::new(&CodecConfig::default());
@@ -413,12 +420,10 @@ mod tests {
         let longest = ringtone(MINUTE, 212);
         audio.set_custom_ringtone(Some(longest.clone())).unwrap();
 
-        // Just inside and just outside the size limit, with audio that would be fine.
-        let chunk_len = (MAX_RINGTONE_LENGTH - 14) / 100;
-        assert!(chunk_len <= u16::MAX as usize);
-        let mut largest = ringtone(100, chunk_len);
-        largest.resize(MAX_RINGTONE_LENGTH, 0);
-        largest.truncate(14 + 100 * chunk_len);
+        // Exactly at the size limit. The last chunk is cut in the padding after its audio.
+        let mut largest = ringtone(101, MAX_RINGTONE_LENGTH / 100 - 100);
+        largest.truncate(MAX_RINGTONE_LENGTH);
+        assert_eq!(largest.len(), MAX_RINGTONE_LENGTH);
         assert!(check_ringtone(&largest).is_ok());
 
         for (name, refused, message) in [
@@ -438,6 +443,7 @@ mod tests {
         audio.set_custom_ringtone(None).unwrap();
         assert_eq!(audio.custom_ringtone(), None);
     }
+
     /// Levels reach these setters from stored settings, so a broken one must not outlive
     /// the next valid one.
     #[test]
