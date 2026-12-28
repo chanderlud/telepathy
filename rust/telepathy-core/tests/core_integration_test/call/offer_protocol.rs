@@ -496,6 +496,8 @@ async fn offer_protocol_late_answers_for_an_earlier_offer_leave_the_current_offe
     .await;
     let disturbed_states = call_state_snapshot(&fixture.caller_states);
     let disturbed_slot = slot_state(caller);
+    // The caller withdrew the first offer, so nobody is in a call that it would have to end.
+    let said = read_scripted_control_within(&mut fixture.recv, Duration::from_millis(100)).await;
 
     // The answer to the live offer still ends it.
     send_scripted_control(
@@ -524,6 +526,7 @@ async fn offer_protocol_late_answers_for_an_earlier_offer_leave_the_current_offe
         "late answers for offer {first_offer:#x} changed the caller's live offer \
          {second_offer:#x}: slot {disturbed_slot:?}, call states {disturbed_states:?}"
     );
+    assert_eq!(said, None, "the caller answered a late answer");
     assert!(ended, "the Reject for the live offer must end it");
     let declined = format!("{} did not accept the call", fixture.callee.nickname());
     assert!(
@@ -687,6 +690,43 @@ async fn offer_protocol_caller_keeps_its_offer_until_a_slow_replacement_arrives(
     callee.caller.telepathy.end_call().await;
     callee.caller.telepathy.shutdown().await;
     callee.endpoint.close().await;
+}
+
+/// A callee whose session stopped may be on its way back on another one, so the caller
+/// keeps its offer for half a second before it tells the user.
+#[tokio::test(flavor = "multi_thread")]
+async fn offer_protocol_caller_gives_a_callee_whose_session_stopped_half_a_second() {
+    /// `PENDING_OUTGOING_REPLACEMENT_GRACE` in `session/negotiation/mod.rs`.
+    const REPLACEMENT_GRACE: Duration = Duration::from_millis(500);
+    /// `GoodbyeReason::SessionStopped`.
+    const SESSION_STOPPED: u32 = 0;
+    init_test_tracing();
+    let mut fixture = scripted_callee("Mirela Popescu", "Oluwaseun Adéyẹmí").await;
+    let caller = &fixture.caller;
+    caller.telepathy.start_call(&fixture.callee).await.unwrap();
+    next_offer(&mut fixture.recv).await;
+
+    let stopped = Instant::now();
+    let goodbye = ScriptedControl::Goodbye {
+        reason: SESSION_STOPPED,
+    };
+    send_scripted_control(&mut fixture.send, goodbye).await;
+    let ended = || call_ended(&fixture.caller_states).is_some();
+    assert!(holds_within(ended, Duration::from_secs(5)).await);
+    let waited = stopped.elapsed();
+    let end = call_ended(&fixture.caller_states);
+    caller.telepathy.shutdown().await;
+    fixture.endpoint.close().await;
+
+    let session_stopped = format!(
+        "{} did not accept the call because the session was stopped",
+        fixture.callee.nickname()
+    );
+    assert_eq!(end, Some((session_stopped, true)));
+    assert!(
+        waited >= REPLACEMENT_GRACE,
+        "the offer ended after {waited:?}"
+    );
 }
 
 /// The callee's prompt is parked for the replacement, so the withdrawal must be the first
@@ -962,6 +1002,19 @@ async fn offer_protocol_parked_prompt_expires_at_the_offers_first_deadline() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn offer_protocol_withdrawn_offer_buffered_on_a_candidate_never_prompts() {
+    withdrawn_offer_buffered_on_a_candidate(0).await;
+}
+
+/// The same when the caller then withdraws more offers than the callee remembers, so only
+/// the candidate still knows that the offer it buffered is withdrawn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_withdrawn_offer_buffered_on_a_candidate_never_prompts_once_it_is_forgotten() {
+    /// `INCOMING_OFFERS_PER_PEER` in `directory/continuity.rs`.
+    const OFFERS_REMEMBERED: u64 = 16;
+    withdrawn_offer_buffered_on_a_candidate(OFFERS_REMEMBERED).await;
+}
+
+async fn withdrawn_offer_buffered_on_a_candidate(later_withdrawals: u64) {
     init_test_tracing();
     let fixture = ScriptedCallerSession::new().await;
     let peer = fixture.caller.get_peer_id().to_string();
@@ -974,10 +1027,14 @@ async fn offer_protocol_withdrawn_offer_buffered_on_a_candidate_never_prompts() 
         "the offer is buffered on the parked candidate",
     )
     .await;
-    send_scripted_control(&mut candidate_send, ScriptedControl::Withdraw { offer_id }).await;
+    for later in 0..=later_withdrawals {
+        let offer_id = offer_id + later;
+        send_scripted_control(&mut candidate_send, ScriptedControl::Withdraw { offer_id }).await;
+    }
+    let last = (offer_id + later_withdrawals).to_string();
     wait_for_log_line(
-        &["session_candidate_offer_withdrawn", &peer],
-        "the parked candidate reads the withdrawal queued behind the offer",
+        &["session_candidate_offer_withdrawn", &peer, &last],
+        "the parked candidate reads the withdrawals queued behind the offer",
     )
     .await;
 
