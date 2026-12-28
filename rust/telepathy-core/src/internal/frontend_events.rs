@@ -663,6 +663,11 @@ pub(crate) mod tests {
         assert!(overflowed(&backlog));
 
         let backlog = ChatBacklog::default();
+        let largest = chat_of(0, 0, SESSION_MAX_FRAME_LENGTH);
+        let _files: Vec<_> = (0..4).map(|_| backlog.charge(&largest)).collect();
+        assert!(!overflowed(&backlog), "four of the largest messages fit");
+
+        let backlog = ChatBacklog::default();
         let all_but_five = chat_of(0, 0, MAX_UNANSWERED_CHAT_BYTES - 5);
         drop(backlog.charge(&all_but_five));
         let _file = backlog.charge(&all_but_five);

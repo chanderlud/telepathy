@@ -710,18 +710,22 @@ fn validate_identity_switch_contacts(contacts: &[Contact]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::SESSION_MAX_FRAME_LENGTH;
+    use crate::internal::session::control_codec;
     use bytes::BytesMut;
-    use tokio_util::codec::{Decoder, LengthDelimitedCodec};
+    use tokio_util::codec::Decoder;
+
+    /// The largest frame that released apps send.
+    const LARGEST_FRAME: usize = 8_388_608;
 
     #[test]
-    fn session_codec_rejects_oversized_length_prefix_before_payload_allocation() {
-        let mut codec = LengthDelimitedCodec::builder()
-            .max_frame_length(SESSION_MAX_FRAME_LENGTH)
-            .length_field_type::<u64>()
-            .new_codec();
-        let mut input = BytesMut::from(&(SESSION_MAX_FRAME_LENGTH as u64 + 1).to_be_bytes()[..]);
+    fn session_codec_takes_the_largest_frame_and_refuses_a_longer_one_at_its_length() {
+        let frame = |length: usize| BytesMut::from(&(length as u64).to_be_bytes()[..]);
+        let mut largest = frame(LARGEST_FRAME);
+        largest.resize(size_of::<u64>() + LARGEST_FRAME, 7);
+        let decoded = control_codec().decode(&mut largest).unwrap().unwrap();
+        assert_eq!(decoded.len(), LARGEST_FRAME);
 
-        assert!(codec.decode(&mut input).is_err());
+        let mut longer = frame(LARGEST_FRAME + 1);
+        assert!(control_codec().decode(&mut longer).is_err());
     }
 }

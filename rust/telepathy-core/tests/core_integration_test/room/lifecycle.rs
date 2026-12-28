@@ -6,7 +6,7 @@ use crate::common::{
     assert_slot_remains_outside_direct_call_states, build_client, build_client_with,
     build_client_with_accept_probe, call_state_snapshot, init_test_tracing, log_lines_containing,
     room_join_count, room_leave_count, shared_address_lookup, shared_relay_map,
-    sorted_room_members, wait_for_call_ended_contains, wait_for_connected,
+    simulated_stream_error, sorted_room_members, wait_for_call_ended_contains, wait_for_connected,
     wait_for_initial_sessions, wait_for_log_line, wait_for_log_line_count,
     wait_for_no_extra_room_leave, wait_for_room_join_count, wait_for_room_leave_count,
     wait_for_sessions, wait_for_slot_idle, wait_for_slot_room_call, wait_for_stable_session_pair,
@@ -782,6 +782,64 @@ async fn cancelled_room_interrupts_gated_peer_output_setup() {
         "A's room_state must be cleared after cancelling gated peer output setup"
     );
 
+    client_a.telepathy.shutdown().await;
+    client_b.telepathy.shutdown().await;
+}
+
+/// The room cannot act while the driver opens a speaker for a member. A microphone that
+/// fails meanwhile ends the room afterwards. See `room-2-1` in
+/// docs/findings/2026-12-18-network-race-audit/room-2.md.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_microphone_that_fails_while_a_speaker_opens_still_ends_the_room() {
+    init_test_tracing();
+    let codec_config = CodecConfig::new(true, true, 5.0);
+    let (key_a, key_b) = (SecretKey::generate(), SecretKey::generate());
+    let contact = |name: &str, key: &SecretKey| {
+        Contact::new(name.to_string(), key.public().to_string()).unwrap()
+    };
+    let (contact_a, contact_b) = (contact("Amara Okafor", &key_a), contact("Björn", &key_b));
+    let members = sorted_room_members(&contact_a, &contact_b);
+    let microphone = StreamErrorProbe::new();
+    let speaker = OutputOpenGate::default();
+    let call_states = Arc::new(Mutex::new(Vec::new()));
+    let client_a = build_client(
+        shared_relay_map(),
+        key_a,
+        vec![contact_b.clone()],
+        &codec_config,
+        CallbackCapturingAudioHost::new(microphone.clone(), StreamErrorProbe::new())
+            .with_output_open_gate(speaker.clone()),
+        call_states.clone(),
+    )
+    .await;
+    let client_b = build_client(
+        shared_relay_map(),
+        key_b,
+        vec![contact_a.clone()],
+        &codec_config,
+        MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        ),
+        Arc::default(),
+    )
+    .await;
+    client_a.telepathy.start_session(&contact_b).await;
+    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    client_a.telepathy.join_room(members.clone()).await.unwrap();
+    client_b.telepathy.join_room(members).await.unwrap();
+    let opening = speaker.clone();
+    tokio::task::spawn_blocking(move || opening.wait_until_entered())
+        .await
+        .unwrap();
+
+    microphone.trigger(simulated_stream_error("microphone unplugged"));
+    speaker.release();
+
+    wait_for_call_ended_contains(&call_states, "Microphone", false, "the room").await;
+    wait_for_slot_idle(&client_a, &contact_a.get_peer_id().to_string()).await;
     client_a.telepathy.shutdown().await;
     client_b.telepathy.shutdown().await;
 }
