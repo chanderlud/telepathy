@@ -27,11 +27,15 @@ class _GatedTelepathy extends FakeTelepathy {
   /// One gate per send, in the order the backend received them.
   final List<Completer<void>> gates = <Completer<void>>[];
 
+  /// Why the backend refuses the sends it is released for.
+  DartError? refusal;
+
   @override
   Future<void> sendChat({required ChatMessage message}) async {
     final Completer<void> gate = Completer<void>();
     gates.add(gate);
     await gate.future;
+    if (refusal case final DartError error) throw error;
     await super.sendChat(message: message);
   }
 }
@@ -141,6 +145,39 @@ void main() {
         reason: "Ada's message does not join Grace's conversation");
     expect(find.text(_toAda), findsNothing);
     expect(_draft(tester), _forGrace, reason: "Grace's draft survives");
+  });
+
+  testWidgets('a send the backend refuses says why and keeps the draft',
+      (WidgetTester tester) async {
+    final _Rig rig = await _boot(tester);
+    await _openChat(tester, rig);
+    rig.backend.refusal = const DartError(message: 'Ada is unreachable');
+    await _send(tester, _toAda);
+
+    await _deliver(tester, rig);
+
+    expect(find.text('Message Send Failed'), findsOneWidget);
+    expect(find.text('Ada is unreachable'), findsOneWidget);
+    expect(rig.chat.messages, isEmpty);
+    expect(_draft(tester), _toAda, reason: 'the message can be sent again');
+  });
+
+  testWidgets('a refusal that arrives after the call changed is not shown',
+      (WidgetTester tester) async {
+    final _Rig rig = await _boot(tester);
+    await _openChat(tester, rig);
+    rig.backend.refusal = const DartError(message: 'Ada is unreachable');
+    await _send(tester, _toAda);
+
+    rig.harness.stateController.endOfCall();
+    await tester.pump(const Duration(seconds: 1));
+    rig.harness.startCallWith(_grace);
+    await tester.pump(const Duration(milliseconds: 300));
+    await _deliver(tester, rig);
+
+    expect(find.text('Message Send Failed'), findsNothing,
+        reason: 'the failure belongs to a call that is over');
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('text typed while a message is in flight stays in the composer',

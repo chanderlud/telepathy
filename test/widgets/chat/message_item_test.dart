@@ -82,6 +82,29 @@ void main() {
     expect(sent.width, lessThan(150));
   });
 
+  testWidgets('a message of files alone has no empty bubble',
+      (WidgetTester tester) async {
+    await pumpPageInShell(
+      tester,
+      MessageItem(
+        entry: ChatEntry(
+          text: '',
+          time: '14:06',
+          sent: true,
+          attachments: <ChatAttachment>[ChatAttachment('Protokoll März.pdf')],
+        ),
+        isSender: true,
+        onShowAttachmentMenu: (_, __) {},
+        onShowImagePreview: (_) {},
+      ),
+      size: const Size(400, 600),
+    );
+
+    expect(find.text('Attachment: Protokoll März.pdf'), findsOneWidget);
+    expect(find.byType(TpSelectableText), findsNothing);
+    expect(find.text('14:06'), findsNothing);
+  });
+
   testWidgets(
       'message text is selectable, with a highlight that stays visible on '
       'the accent-filled sent bubble', (WidgetTester tester) async {

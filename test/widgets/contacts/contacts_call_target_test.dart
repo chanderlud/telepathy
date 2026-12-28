@@ -806,6 +806,7 @@ void main() {
       await tester.tap(_callButton);
       await tester.pump();
 
+      expect(stateController.status, 'Connecting');
       expect(stateController.pendingContact, same(alice));
       expect(find.bySemanticsLabel('End call icon'), findsOneWidget);
       expect(find.bySemanticsLabel('Call icon'), findsNothing);
@@ -1121,6 +1122,7 @@ void main() {
       await tester.tap(_callButton);
       await tester.pump();
 
+      expect(stateController.status, 'Connecting');
       expect(stateController.pendingRoom, same(alpha));
       expect(alpha.online, isEmpty);
       expect(find.bySemanticsLabel('End call icon'), findsOneWidget);
@@ -1450,6 +1452,61 @@ void main() {
       expect(player.playCalls, 0, reason: 'call 6 came in, so nothing rings');
       await tester.pump(const Duration(seconds: 1));
     }, variant: TargetPlatformVariant.desktop());
+
+    testWidgets('the end of a call is not heard over the call that follows',
+        (WidgetTester tester) async {
+      final ProfilesController seededProfilesController =
+          await _seedActiveProfile();
+      final Contact contact =
+          FakeContact(id: 'contact-ines', contactNickname: 'Inês Álvarez');
+      for (final Widget screen in <Widget>[
+        ContactWidget(contact: contact),
+        RoomWidget(room: alpha),
+        const RoomDetailsWidget(),
+      ]) {
+        // Loading the sound and starting it both take time.
+        for (final bool whileLoading in <bool>[true, false]) {
+          final Completer<ByteData> sound = Completer<ByteData>();
+          tester.binding.defaultBinaryMessenger.setMockMessageHandler(
+              'flutter/assets', (ByteData? _) => sound.future);
+          final _FakeSoundHandle handle = _FakeSoundHandle();
+          final _ControlledSoundPlayer player = _ControlledSoundPlayer(handle);
+          if (screen is ContactWidget) {
+            stateController.setAcceptedCall(contact, 1);
+          } else {
+            stateController.setPendingRoom(alpha);
+          }
+          stateController.promotePendingCall();
+          await tester.pumpWidget(_harness(
+            stateController: stateController,
+            profilesController: seededProfilesController,
+            telepathy: telepathy,
+            player: player,
+            child: screen,
+          ));
+          await tester.tap(find.bySemanticsLabel('End call icon'),
+              warnIfMissed: false);
+          await _flushAsync(tester);
+
+          if (!whileLoading) {
+            sound.complete(ByteData(0));
+            await _flushAsync(tester);
+            expect(player.playCalls, 1);
+          }
+          stateController.setAcceptedCall(contact, 2);
+          if (whileLoading) sound.complete(ByteData(0));
+          await _flushAsync(tester);
+          player.complete();
+          await _flushAsync(tester);
+
+          expect(player.playCalls, whileLoading ? 0 : 1,
+              reason: '$screen, loading: $whileLoading');
+          expect(handle.cancelCalls, whileLoading ? 0 : 1);
+          stateController.endOfCall();
+          await tester.pump(const Duration(seconds: 1));
+        }
+      }
+    });
 
     testWidgets('a locked output device does not stop room end cleanup',
         (WidgetTester tester) async {

@@ -111,4 +111,15 @@ void main() {
       '${'c' * 199} ${'d' * 50}': 'c' * 199,
     });
   });
+
+  test('an extension of the whole length counts as part of the name', () {
+    expectNames({
+      // The dot and 199 letters are 200 bytes, which leaves no room for a name.
+      'a.${'b' * 199}': 'a.${'b' * 198}',
+      // One byte less does.
+      'ab.${'c' * 198}': 'a.${'c' * 198}',
+      // Exactly 200 bytes is not long.
+      '${'é' * 98}.txt': '${'é' * 98}.txt',
+    });
+  });
 }

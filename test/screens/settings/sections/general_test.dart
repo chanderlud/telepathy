@@ -1,8 +1,12 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:ui' show Tristate;
 
 import 'package:flutter/semantics.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -60,6 +64,69 @@ void main() {
     expect(find.text(notice), findsNothing);
   });
 
+  group('Check for updates, with the latest release', () {
+    /// Presses the button while the release lookup answers with [tag] once
+    /// [answer] completes.
+    Future<void> check(
+        WidgetTester tester, String tag, Completer<void> answer) {
+      return http.runWithClient(() async {
+        await _pumpGeneralSettings(tester);
+        await tester.tap(buttonOf(find.text('Check for updates')));
+        await tester.pump();
+      },
+          () => MockClient((http.Request request) async {
+                await answer.future;
+                return http.Response(
+                    jsonEncode(<String, String>{'tag_name': tag}), 200);
+              }));
+    }
+
+    testWidgets('newer than the app, announces it',
+        (WidgetTester tester) async {
+      final Completer<void> answer = Completer<void>();
+      await check(tester, 'v2.9.0', answer);
+      expect(find.text('Checking for updates...'), findsOneWidget);
+      expect(
+          tester.getSemantics(buttonOf(find.text('Checking for updates...'))),
+          isEnabledControl(false),
+          reason: 'one lookup at a time');
+
+      answer.complete();
+      await tester.pumpAndSettle();
+
+      expect(find.text('Update Available'), findsOneWidget);
+      expect(find.textContaining('2.9.0 is available'), findsOneWidget);
+      expect(find.text('Telepathy is up to date.'), findsNothing);
+      expect(find.text('Checking for updates...'), findsNothing);
+    });
+
+    testWidgets('the same as the app, says it is up to date',
+        (WidgetTester tester) async {
+      final Completer<void> answer = Completer<void>()..complete();
+      await check(tester, 'v2.8.1', answer);
+      await tester.pump();
+
+      expect(find.text('Telepathy is up to date.'), findsOneWidget);
+      expect(find.text('Update Available'), findsNothing);
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(find.text('Telepathy is up to date.'), findsNothing);
+    });
+
+    testWidgets('answered after the page closed, shows nothing',
+        (WidgetTester tester) async {
+      final Completer<void> answer = Completer<void>();
+      await check(tester, 'v2.9.0', answer);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      answer.complete();
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('Update Available'), findsNothing);
+    });
+  });
+
   testWidgets('primary color field rejects invalid hex and applies valid hex',
       (WidgetTester tester) async {
     final interfaceController = await _pumpGeneralSettings(tester);
@@ -80,6 +147,65 @@ void main() {
     await tester.pump();
     expect(interfaceController.primaryColor, TpColors.defaultAccent.toARGB32());
     expect(find.text('#ff5538e5'), findsOneWidget);
+  });
+
+  testWidgets('a six-digit color is opaque, and a partly typed one is refused',
+      (WidgetTester tester) async {
+    final interfaceController = await _pumpGeneralSettings(tester);
+    final Finder field = textFieldLabelled('Primary Color');
+
+    await tester.enterText(field, '#1E88e5');
+    await tester.pump();
+    expect(find.text('Invalid hex color'), findsNothing);
+    expect(interfaceController.primaryColor, 0xff1e88e5);
+
+    // Each of these would otherwise be a color with no opacity, or none of
+    // the 32 bits a color has.
+    for (final String entry in <String>[
+      '#1e88e',
+      '#f',
+      '',
+      '#',
+      '#ff1e88e5a',
+      '-1e88e5',
+      '#1e 88e5',
+    ]) {
+      await tester.enterText(field, entry);
+      await tester.pump();
+      expect(find.text('Invalid hex color'), findsOneWidget, reason: entry);
+      expect(interfaceController.primaryColor, 0xff1e88e5, reason: entry);
+    }
+
+    await tester.enterText(field, '#f80');
+    await tester.pump();
+    expect(find.text('Invalid hex color'), findsNothing);
+    expect(interfaceController.primaryColor, 0xffff8800,
+        reason: 'three digits are the short form of six');
+
+    await tester.enterText(field, '801e88e5');
+    await tester.pump();
+    expect(find.text('Invalid hex color'), findsNothing);
+    expect(interfaceController.primaryColor, 0x801e88e5,
+        reason: 'eight digits carry their own opacity');
+  });
+
+  testWidgets('the stored color is shown with all of its eight digits',
+      (WidgetTester tester) async {
+    for (final (int color, String text) in <(int, String)>[
+      (0xff1e88e5, '#ff1e88e5'),
+      (0x0a1e88e5, '#0a1e88e5'),
+      (0x00000012, '#00000012'),
+    ]) {
+      await SharedPreferencesAsync().setInt('primaryColor', color);
+      await _pumpGeneralSettings(tester);
+      expect(
+          tester
+              .widget<EditableText>(textFieldLabelled('Primary Color'))
+              .controller
+              .text,
+          text);
+      await tester.pumpWidget(const SizedBox());
+    }
   });
 
   testWidgets('reverting an invalid primary color clears its error',

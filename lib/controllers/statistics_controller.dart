@@ -33,20 +33,16 @@ class StatisticsController extends ChangeNotifier {
       formatBandwidth(_statistics?.downloadBandwidth.toInt());
 
   void setStatistics(Statistics statistics) {
-    int loss = statistics.loss.toInt();
-    int? removed;
-
-    if (_lossWindow.length > lossWindowSize) {
-      removed = _lossWindow.removeFirst();
-    }
-
-    if (_cachedLossWindowMax < loss) {
-      _cachedLossWindowMax = loss;
-    } else if (removed == _cachedLossWindowMax && removed != null) {
-      _cachedLossWindowMax = _lossWindow.reduce(max);
-    }
-
+    final int loss = statistics.loss.toInt();
+    final int removed = _lossWindow.removeFirst();
     _lossWindow.add(loss);
+
+    if (loss > _cachedLossWindowMax) {
+      _cachedLossWindowMax = loss;
+    } else if (removed == _cachedLossWindowMax) {
+      _cachedLossWindowMax = max(1, _lossWindow.reduce(max));
+    }
+
     _lossWindowVersion++;
     _statistics = statistics;
     notifyListeners();

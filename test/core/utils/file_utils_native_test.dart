@@ -48,6 +48,15 @@ void main() {
 
   final Uint8List received = utf8.encode('received');
 
+  test('a downloads folder that is not there yet is made', () async {
+    downloads.telepathy.parent.deleteSync(recursive: true);
+
+    final File? saved = await saveToDownloads(received, 'notes.txt');
+
+    expect(saved?.readAsBytesSync(), received);
+    expect(downloads.savedNames, <String>['notes.txt']);
+  });
+
   test('a file that is already there is never replaced', () async {
     final File existing = File(p.join(downloads.telepathy.path, 'notes.txt'));
     await existing.create(recursive: true);

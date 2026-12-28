@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/ui/ui.dart';
@@ -101,6 +102,21 @@ void main() {
     expect(route.isCurrent, isTrue);
     expect(route.animation!.value, 1);
     expect(route.navigator!.userGestureInProgress, isFalse);
+  }, variant: _ios);
+
+  testWidgets('a short edge drag that is let go in motion snaps back too',
+      (tester) async {
+    final TpPageRoute<void> route = await _openSettings(tester);
+    final TestGesture drag = await tester.startGesture(const Offset(8, 200));
+    // Half the width of the page per second, which is no fling.
+    for (int step = 1; step <= 24; step++) {
+      await drag.moveBy(const Offset(4, 0),
+          timeStamp: Duration(milliseconds: step * 20));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    await drag.up(timeStamp: const Duration(milliseconds: 481));
+    await tester.pumpAndSettle();
+    expect(route.isCurrent, isTrue);
   }, variant: _ios);
 
   testWidgets('a short back fling from the RTL edge pops Settings',
@@ -216,5 +232,61 @@ void main() {
     expect(route.isCurrent, isTrue);
     expect(route.animation!.value, 1);
     expect(route.navigator!.userGestureInProgress, isFalse);
+  }, variant: _ios);
+
+  testWidgets('a page removed during its swipe ends the gesture',
+      (tester) async {
+    final TpPageRoute<void> route = await _openSettings(tester);
+    final NavigatorState nav = route.navigator!;
+    final TestGesture drag = await _slowDrag(tester);
+    expect(nav.userGestureInProgress, isTrue);
+
+    nav.removeRoute(route);
+    await tester.pumpAndSettle();
+
+    expect(nav.userGestureInProgress, isFalse,
+        reason: 'the page below ignores touches during a gesture');
+    expect(find.text('Conversations'), findsOneWidget);
+    await drag.up();
+  }, variant: _ios);
+
+  testWidgets('a fling back to the edge keeps a page dragged past halfway',
+      (tester) async {
+    final TpPageRoute<void> route = await _openSettings(tester);
+    final TestGesture drag = await _slowDrag(tester, distance: 300);
+    expect(route.animation!.value, lessThan(0.5));
+    for (int step = 1; step <= 4; step++) {
+      await drag.moveBy(const Offset(-20, 0),
+          timeStamp: Duration(milliseconds: 600 + step * 10));
+    }
+    expect(route.animation!.value, lessThan(0.5));
+    await drag.up(timeStamp: const Duration(milliseconds: 642));
+    await tester.pumpAndSettle();
+
+    expect(route.isCurrent, isTrue);
+    expect(route.animation!.value, 1);
+  }, variant: _ios);
+
+  testWidgets('a tap or an earlier swipe at the edge does not block the next',
+      (tester) async {
+    final TpPageRoute<void> route = await _openSettings(tester);
+    await tester.tapAt(const Offset(8, 200));
+    await tester.pumpAndSettle();
+    await _release(tester, await _slowDrag(tester, distance: 100));
+    expect(route.isCurrent, isTrue);
+
+    await _release(tester, await _slowDrag(tester, distance: 260));
+
+    expect(route.isActive, isFalse);
+  }, variant: _ios);
+
+  testWidgets('only the primary button swipes', (tester) async {
+    final TpPageRoute<void> route = await _openSettings(tester);
+    final TestGesture drag = await tester.startGesture(const Offset(8, 200),
+        kind: PointerDeviceKind.mouse, buttons: kSecondaryButton);
+    await drag.moveBy(const Offset(300, 0));
+    await tester.pump();
+    expect(route.animation!.value, 1);
+    await drag.up();
   }, variant: _ios);
 }

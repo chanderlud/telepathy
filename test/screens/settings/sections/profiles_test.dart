@@ -85,6 +85,74 @@ void main() {
     expect(profilesController.createdNames, isEmpty);
   });
 
+  testWidgets('a name that differs in case or outer spaces is a duplicate',
+      (WidgetTester tester) async {
+    final profilesController = FakeProfilesController()
+      ..addProfile(' Existing ');
+
+    await tester.pumpProfileSettings(profilesController: profilesController);
+    await tester.openCreateProfileDialog();
+    await tester.enterText(find.byType(EditableText), '  EXISTING ');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('A profile named "EXISTING" already exists.'),
+      findsOneWidget,
+    );
+
+    await tester.enterText(find.byType(EditableText), '   ');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('Profile name is required.'), findsOneWidget);
+    expect(profilesController.createdNames, isEmpty);
+  });
+
+  testWidgets('a profile that cannot be saved is reported',
+      (WidgetTester tester) async {
+    final profilesController = FakeProfilesController()
+      ..addProfile('Alpha')
+      ..createError = StateError('the keyring is locked');
+
+    await tester.pumpProfileSettings(profilesController: profilesController);
+    await tester.openCreateProfileDialog();
+    await tester.enterText(find.byType(EditableText), 'Zoë’s Laptop');
+    await tester.tap(buttonOf(find.text('Create')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(find.text('Could not create profile. Please try again.'),
+        findsOneWidget);
+    expect(find.text('Zoë’s Laptop'), findsNothing);
+    expect(profilesController.profiles, hasLength(1));
+
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(
+        find.text('Could not create profile. Please try again.'), findsNothing);
+  });
+
+  testWidgets('a long profile name leaves the buttons of its row in reach',
+      (WidgetTester tester) async {
+    const String name = 'Æthelred the Unready of Wessex · 二台目のノートパソコン · '
+        'spare key for the office laptop on the third floor';
+    final profilesController = FakeProfilesController()
+      ..addProfile('Beta')
+      ..addProfile(name);
+
+    await tester.pumpProfileSettings(profilesController: profilesController);
+
+    final Rect page = tester.getRect(find.byType(ProfileSettings));
+    expect(
+        tester.getRect(find.text(name)).left, greaterThanOrEqualTo(page.left));
+    expect(tester.getRect(_deleteButtonFor(name)).right,
+        lessThanOrEqualTo(page.right));
+
+    await tester.tap(buttonOf(find.text('Set Active')));
+    await tester.pumpAndSettle();
+    expect(profilesController.switchActiveCalls, <String>['profile-1']);
+  });
+
   testWidgets('Set Active stays blocked while audio changes are blocked',
       (WidgetTester tester) async {
     final profilesController = FakeProfilesController()..addProfile('Alpha');
@@ -264,6 +332,84 @@ void main() {
     expect(profilesController.createdNames, isEmpty);
   });
 
+  testWidgets('the create dialog still works after its page closed',
+      (WidgetTester tester) async {
+    final profilesController = FakeProfilesController();
+    final Route<void> page =
+        await tester.pushProfileSettingsPage(profilesController);
+    await tester.openCreateProfileDialog();
+    await tester.enterText(find.byType(EditableText), 'Zoë’s Laptop');
+
+    page.navigator!.removeRoute(page);
+    await tester.pumpAndSettle();
+    await tester.tap(buttonOf(find.text('Create')));
+    await tester.pumpAndSettle();
+
+    expect(profilesController.createdNames, <String>['Zoë’s Laptop']);
+    expect(find.text('Create Profile'), findsNothing);
+  });
+
+  testWidgets('a second Enter while the create dialog closes does nothing',
+      (WidgetTester tester) async {
+    final profilesController = FakeProfilesController();
+    await tester.pushProfileSettingsPage(profilesController);
+    await tester.openCreateProfileDialog();
+    await tester.enterText(find.byType(EditableText), 'Zoë’s Laptop');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump(const Duration(milliseconds: 20));
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+
+    expect(profilesController.createdNames, <String>['Zoë’s Laptop']);
+    expect(find.byType(ProfileSettings), findsOneWidget,
+        reason: 'the page below the dialog stays open');
+  });
+
+  testWidgets('the create dialog opens empty after one that was dismissed',
+      (WidgetTester tester) async {
+    final profilesController = FakeProfilesController();
+    await tester.pumpProfileSettings(profilesController: profilesController);
+    await tester.openCreateProfileDialog();
+    await tester.enterText(find.byType(EditableText), 'Zoë’s Laptop');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    await tester.openCreateProfileDialog();
+
+    expect(
+        tester.widget<EditableText>(find.byType(EditableText)).controller.text,
+        isEmpty);
+  });
+
+  testWidgets('neighbouring rows differ, and the last one is always raised',
+      (WidgetTester tester) async {
+    final TpColors colors = TpThemeData.dark().colors;
+    for (final int count in <int>[3, 4]) {
+      final profilesController = FakeProfilesController();
+      for (int i = 1; i <= count; i++) {
+        profilesController.addProfile('Profile $i');
+      }
+      await tester.pumpProfileSettings(profilesController: profilesController);
+      final List<Color?> rows = <Color?>[
+        for (final Profile profile in profilesController.profiles.values)
+          (tester
+                  .widgetList<Container>(find.ancestor(
+                      of: find.text(profile.nickname),
+                      matching: find.byType(Container)))
+                  .first
+                  .decoration! as BoxDecoration)
+              .color,
+      ];
+      for (int i = 1; i < rows.length; i++) {
+        expect(rows[i], isNot(rows[i - 1]), reason: 'row $i of $count');
+      }
+      expect(rows.toSet(), <Color>{colors.transparent, colors.bgRaised});
+      expect(rows.last, colors.bgRaised, reason: '$count rows');
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
   testWidgets('Copy Peer ID copies the row profile peer ID',
       (WidgetTester tester) async {
     final profilesController = FakeProfilesController()
@@ -300,6 +446,26 @@ void main() {
 
   // The user can dismiss the confirmation or open something else before storage
   // answers.
+  testWidgets('a save that fails after the page closed says nothing',
+      (WidgetTester tester) async {
+    final Completer<void> disk = Completer<void>();
+    final profilesController = FakeProfilesController()
+      ..addProfile('Alpha')
+      ..createError = StateError('the keyring is locked')
+      ..creating = disk.future;
+    await tester.pumpProfileSettings(profilesController: profilesController);
+    await tester.openCreateProfileDialog();
+    await tester.enterText(find.byType(EditableText), 'Zoë’s Laptop');
+    await tester.tap(buttonOf(find.text('Create')));
+    await tester.pump();
+
+    await tester.pumpWidget(const SizedBox());
+    disk.complete();
+    await tester.pump();
+
+    expect(tester.takeException(), isNull);
+  });
+
   group('deleting a profile while storage is slow', () {
     late _SlowSecureStorage keyring;
     late _SlowPreferences options;
@@ -427,6 +593,22 @@ void main() {
       // Let the 4 s notice run out.
       await tester.pump(const Duration(seconds: 4));
       await tester.pumpAndSettle();
+    });
+
+    testWidgets('a cleanup that fails after the page closed says nothing',
+        (WidgetTester tester) async {
+      await openSettings(tester);
+      keyring.deletes.hold();
+      await tester.pressDeleteFor('Work Laptop');
+
+      await tester.pumpWidget(const SizedBox());
+      keyring.deletes.failWith(StateError('keyring is locked'));
+      keyring.deletes.release();
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(profilesController.profiles.values.map((p) => p.nickname),
+          isNot(contains('Work Laptop')));
     });
 
     testWidgets(
@@ -770,6 +952,10 @@ class FakeProfilesController extends ProfilesController {
   bool _pending = false;
   int _nextProfileId = 0;
   Object? removeError;
+  Object? createError;
+
+  /// What the storage waits for before it creates a profile.
+  Future<void>? creating;
   bool removeCommitsBeforeFailure = false;
 
   @override
@@ -800,6 +986,8 @@ class FakeProfilesController extends ProfilesController {
   @override
   Future<String> createProfile(String nickname) async {
     createdNames.add(nickname);
+    await creating;
+    if (createError case final Object error) throw error;
     addProfile(nickname);
     return 'profile-${_nextProfileId - 1}';
   }

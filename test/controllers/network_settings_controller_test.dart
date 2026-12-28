@@ -1,3 +1,8 @@
+import 'dart:async';
+import 'dart:typed_data';
+import 'dart:ui' show Color;
+
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
@@ -6,6 +11,11 @@ import 'package:telepathy/controllers/network_settings_controller.dart';
 import 'package:telepathy/core/constants/network_constants.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/utils/console.dart';
+import 'package:telepathy/models/overlay_config.dart';
+
+import '../support/parked_preferences.dart';
+import '../support/refusing_preferences.dart';
 
 const String _relay = 'https://relay-us.iroh.example/';
 const String _pkarr = 'https://pkarr.iroh.example/';
@@ -32,6 +42,11 @@ class _Backend extends Fake implements Telepathy {
     return AppliedNetworkSettings(
         settings: settings, connectionError: connectionError);
   }
+}
+
+class _ScreenshareConfig extends Fake implements ScreenshareConfig {
+  @override
+  Uint8List toBytes() => Uint8List.fromList(<int>[7, 60]);
 }
 
 void main() {
@@ -108,6 +123,50 @@ void main() {
     expectSettings(await controller.loadNetworkSettings(), _custom);
   });
 
+  test('settings that cannot be stored never reach the backend', () async {
+    final RefusingPreferences store = RefusingPreferences();
+    SharedPreferencesAsyncPlatform.instance = store;
+    controller = NetworkSettingsController(options: SharedPreferencesAsync());
+    addTearDown(controller.dispose);
+    const List<String> removable = <String>[
+      'relays',
+      'dnsEndpoint',
+      'dnsOriginDomain',
+      'pkarrRelay',
+    ];
+
+    Future<void> expectUnused(
+        NetworkSettings previous, NetworkSettings next, String key) async {
+      store.refused.clear();
+      controller.networkSettings = previous;
+      await controller.applyNetworkSettings(previous, telepathy: backend);
+      backend.applied.clear();
+      store.refused.add(key);
+
+      await expectLater(
+          controller.applyNetworkSettings(next, telepathy: backend),
+          throwsA(isA<PlatformException>()),
+          reason: key);
+
+      expect(backend.applied, isEmpty, reason: key);
+      expectSettings(controller.networkSettings, previous);
+    }
+
+    for (final String key in <String>[
+      'listenPort',
+      'bindAddresses',
+      'customRelaysEnabled',
+      'customDnsEnabled',
+      'customPkarrEnabled',
+      ...removable,
+    ]) {
+      await expectUnused(defaults, _custom, key);
+    }
+    for (final String key in removable) {
+      await expectUnused(_custom, defaults, key);
+    }
+  });
+
   test('settings that cannot connect yet are kept', () async {
     controller.networkSettings = defaults;
     backend.connectionError = 'relay unreachable';
@@ -152,4 +211,241 @@ void main() {
     expect(controller.codecConfig, expected);
     expect(await controller.loadCodecConfig(), expected);
   });
+
+  test('codec values outside their range are brought to its nearest end',
+      () async {
+    controller.codecConfig = await controller.loadCodecConfig();
+    int notifications = 0;
+    controller.addListener(() => notifications++);
+
+    await controller.updateCodec(residualBits: 1.2, vbrEffort: -3);
+    expect(controller.codecConfig.residualBits, 2);
+    expect(controller.codecConfig.vbrEffort, 0);
+    await controller.updateCodec(residualBits: 2.04);
+    expect(controller.codecConfig.residualBits, 2);
+    await controller.updateCodec(residualBits: 8.6);
+    expect(controller.codecConfig.residualBits, 8);
+    await controller.updateCodec(residualBits: 7.96);
+    expect(controller.codecConfig.residualBits, 8);
+    expect(notifications, 4, reason: 'every change is announced');
+
+    await controller.updateCodec(enabled: false);
+    expect(controller.codecConfig.enabled, isFalse);
+    expect((await controller.loadCodecConfig()).enabled, isFalse);
+    expect((await controller.loadCodecConfig()).residualBits, 8);
+
+    // A stored effort from a version with more levels.
+    await options.setInt('codecVbrEffort', 99);
+    expect((await controller.loadCodecConfig()).vbrEffort, 6);
+  });
+
+  test('stored bits that no peer accepts become the ones the core would use',
+      () async {
+    for (final (double stored, double used) in <(double, double)>[
+      (double.nan, 2),
+      (double.negativeInfinity, 2),
+      (0, 2),
+      (1.9, 2),
+      (6.5, 6.5),
+      (8.1, 8),
+      (double.infinity, 8),
+    ]) {
+      await options.setDouble('codecResidualBits', stored);
+      expect((await controller.loadCodecConfig()).residualBits, used,
+          reason: '$stored');
+    }
+  });
+
+  test('stored overlay numbers that cannot be drawn become the default ones',
+      () async {
+    for (final double broken in <double>[double.nan, double.infinity]) {
+      await options.setDouble('overlayX', broken);
+      await options.setDouble('overlayY', broken);
+      await options.setDouble('overlayWidth', broken);
+      await options.setDouble('overlayHeight', broken);
+      final OverlayConfig loaded = await controller.loadOverlayConfig();
+      expect(
+          (loaded.x, loaded.y, loaded.width, loaded.height), (0, 0, 600, 38));
+    }
+
+    // Another screen can lie left of or above the main one, but a window needs
+    // at least a pixel each way.
+    await options.setDouble('overlayX', -1920);
+    await options.setDouble('overlayY', -40);
+    for (final (double stored, (double, double) used)
+        in <(double, (double, double))>[
+      (-20, (600, 38)),
+      (0, (600, 38)),
+      (0.4, (600, 38)),
+      (1, (1, 1)),
+    ]) {
+      await options.setDouble('overlayWidth', stored);
+      await options.setDouble('overlayHeight', stored);
+      final OverlayConfig loaded = await controller.loadOverlayConfig();
+      expect((loaded.width, loaded.height), used, reason: '$stored');
+      expect((loaded.x, loaded.y), (-1920, -40));
+    }
+
+    for (final (int stored, int used) in <(int, int)>[
+      (-4, 0),
+      (36, 36),
+      (900, 70),
+    ]) {
+      await options.setInt('overlayFontHeight', stored);
+      expect((await controller.loadOverlayConfig()).fontHeight, used);
+    }
+  });
+
+  test('the overlay starts as the default one, and a saved one comes back',
+      () async {
+    final OverlayConfig fresh = await controller.loadOverlayConfig();
+    expect(fresh.enabled, isFalse);
+    expect((fresh.x, fresh.y, fresh.width, fresh.height), (0, 0, 600, 38));
+    expect(fresh.fontFamily, 'Inconsolata');
+    expect(fresh.fontHeight, 36);
+    expect(fresh.fontColor, const Color(0xFFFFFFFF));
+    expect(fresh.backgroundColor, const Color(0x80000000));
+
+    controller.overlayConfig = OverlayConfig(
+      enabled: true,
+      x: 120.5,
+      y: 48,
+      width: 640,
+      height: 44,
+      fontFamily: 'JetBrains Mono',
+      fontColor: const Color(0xFFE5E7EB),
+      fontHeight: 28,
+      backgroundColor: const Color(0xCC1E1B4B),
+    );
+    await controller.saveOverlayConfig();
+
+    final OverlayConfig saved = await controller.loadOverlayConfig();
+    expect(saved.enabled, isTrue);
+    expect((saved.x, saved.y, saved.width, saved.height), (120.5, 48, 640, 44));
+    expect(saved.fontFamily, 'JetBrains Mono');
+    expect(saved.fontHeight, 28);
+    expect(saved.fontColor, const Color(0xFFE5E7EB));
+    expect(saved.backgroundColor, const Color(0xCC1E1B4B));
+  });
+
+  test('a DNS section that was never switched on is left out', () async {
+    await options.setString('dnsEndpoint', '1.1.1.1:53');
+    await options.setString('dnsOriginDomain', 'dns.iroh.example.');
+
+    expect((await controller.loadNetworkSettings()).dns, isNull);
+  });
+
+  test('codec and overlay changes are saved one at a time', () async {
+    final ParkedPreferences store = ParkedPreferences();
+    SharedPreferencesAsyncPlatform.instance = store;
+    controller = NetworkSettingsController(options: SharedPreferencesAsync());
+    addTearDown(controller.dispose);
+    controller.codecConfig = await controller.loadCodecConfig();
+    controller.overlayConfig = await controller.loadOverlayConfig();
+    store.parking = true;
+
+    final Future<void> first = controller.updateCodec(residualBits: 3);
+    final Future<void> second = controller.updateCodec(residualBits: 7);
+    controller.overlayConfig.fontHeight = 28;
+    final Future<void> overlay = controller.saveOverlayConfig();
+    final Future<void> last = controller.updateCodec(enabled: false);
+    await pumpEventQueue();
+    expect(controller.codecConfig.residualBits, 7);
+    expect(store.waiting, <String>['codecEnabled'],
+        reason: 'the second change has not reached the store yet');
+
+    // Let every write through as it comes up.
+    final List<String> order = <String>[];
+    while (store.waiting.isNotEmpty) {
+      order.add(store.waiting.single);
+      store.finish(store.waiting.single);
+      await pumpEventQueue();
+    }
+    await Future.wait(<Future<void>>[first, second, overlay, last]);
+
+    expect(
+        order.where((String key) => key == 'codecResidualBits'), hasLength(3));
+    expect(order.last, 'codecVbrEffort');
+    store.parking = false;
+    expect((await controller.loadCodecConfig()).residualBits, 7);
+    expect((await controller.loadOverlayConfig()).fontHeight, 28);
+  });
+
+  test('codec, overlay and screenshare settings outlive a failed save',
+      () async {
+    SharedPreferencesAsyncPlatform.instance = RefusingPreferences()
+      ..refused
+          .addAll(<String>['codecVbr', 'overlayX', 'screenshareConfigBuffer']);
+    controller = NetworkSettingsController(options: SharedPreferencesAsync());
+    addTearDown(controller.dispose);
+    final ScreenshareConfig screenshare = _ScreenshareConfig();
+    controller
+      ..codecConfig = await controller.loadCodecConfig()
+      ..overlayConfig = await controller.loadOverlayConfig()
+      ..screenshareConfig = screenshare;
+    console.logs.clear();
+
+    await controller.updateCodec(vbr: false);
+    controller.overlayConfig.x = 40;
+    await controller.saveOverlayConfig();
+    await controller.saveScreenshareConfig();
+
+    expect(controller.codecConfig.vbr, isFalse);
+    expect(controller.overlayConfig.x, 40);
+    expect(controller.screenshareConfig, same(screenshare));
+    expect(
+        console.logs.map((Log log) => (log.type, log.message)),
+        everyElement(isA<(String, String)>()
+            .having((entry) => entry.$1, 'type', 'error')
+            .having((entry) => entry.$2, 'message', contains('no-space'))));
+    expect(console.logs, hasLength(3));
+  });
+
+  test('a second save of the network settings waits for the first', () async {
+    controller.networkSettings = defaults;
+    final _SlowBackend slow = _SlowBackend();
+    const NetworkSettings later = NetworkSettings(
+      listenPort: 40999,
+      bindAddresses: <String>['127.0.0.1'],
+    );
+
+    final Future<AppliedNetworkSettings> first =
+        controller.applyNetworkSettings(_custom, telepathy: slow);
+    final Future<AppliedNetworkSettings> second =
+        controller.applyNetworkSettings(later, telepathy: slow);
+    while (slow.waiting.isEmpty) {
+      await pumpEventQueue();
+    }
+    await pumpEventQueue();
+    expect(slow.waiting, hasLength(1),
+        reason: 'the second save has not reached the backend');
+    expectSettings(await controller.loadNetworkSettings(), _custom);
+
+    // The first save is refused after the second was asked for.
+    slow.waiting.removeAt(0).completeError(const NetworkSettingsError(
+        field: NetworkSettingsField.relays, message: 'no such relay'));
+    await expectLater(first, throwsA(isA<NetworkSettingsError>()));
+    while (slow.waiting.isEmpty) {
+      await pumpEventQueue();
+    }
+    slow.waiting.removeAt(0).complete();
+    await second;
+
+    expectSettings(controller.networkSettings, later);
+    expectSettings(await controller.loadNetworkSettings(), later);
+  });
+}
+
+/// A backend that takes settings over only when the test lets it.
+class _SlowBackend extends Fake implements Telepathy {
+  final List<Completer<void>> waiting = <Completer<void>>[];
+
+  @override
+  Future<AppliedNetworkSettings> applyNetworkSettings(
+      {required NetworkSettings settings}) async {
+    final Completer<void> taken = Completer<void>();
+    waiting.add(taken);
+    await taken.future;
+    return AppliedNetworkSettings(settings: settings);
+  }
 }

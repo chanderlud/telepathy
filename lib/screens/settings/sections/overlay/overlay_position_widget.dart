@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:math' show max;
 
 import 'package:flutter/widgets.dart' hide Overlay;
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/overlay.dart';
+import 'package:telepathy/models/overlay_config.dart';
 import 'package:telepathy/ui/ui.dart';
 
 class OverlayPositionWidget extends StatefulWidget {
@@ -38,13 +40,13 @@ class OverlayPositionWidgetState extends State<OverlayPositionWidget> {
 
     _maxY = _maxX / (widget.realMaxX / widget.realMaxY);
 
-    _x = networkSettingsController.overlayConfig.x / widget.realMaxX * _maxX;
-    _y = networkSettingsController.overlayConfig.y / widget.realMaxY * _maxY;
-    _width =
-        networkSettingsController.overlayConfig.width / widget.realMaxX * _maxX;
-    _height = networkSettingsController.overlayConfig.height /
-        widget.realMaxY *
-        _maxY;
+    final OverlayConfig config = networkSettingsController.overlayConfig;
+    // A place saved for a larger screen is shown at the edge of this one, where
+    // the box can still be grabbed.
+    _width = (config.width / widget.realMaxX * _maxX).clamp(10, _maxX);
+    _height = (config.height / widget.realMaxY * _maxY).clamp(10, _maxY);
+    _x = (config.x / widget.realMaxX * _maxX).clamp(0, _maxX - _width);
+    _y = (config.y / widget.realMaxY * _maxY).clamp(0, _maxY - _height);
   }
 
   void _updateOverlay() {
@@ -134,7 +136,8 @@ class OverlayPositionWidgetState extends State<OverlayPositionWidget> {
                 child: GestureDetector(
                   onPanUpdate: _onDragUpdate,
                   onPanStart: (_) {},
-                  onPanEnd: (_) {},
+                  onPanEnd: (_) =>
+                      unawaited(networkSettingsController.saveOverlayConfig()),
                   child: Container(
                       decoration: BoxDecoration(
                         color: networkSettingsController
@@ -152,12 +155,14 @@ class OverlayPositionWidgetState extends State<OverlayPositionWidget> {
                 ),
               ),
               Positioned(
-                left: _x + _width - 10,
-                top: _y + _height - 10,
+                // A small box keeps its top left half free to be dragged by.
+                left: _x + max(_width - 10, _width / 2),
+                top: _y + max(_height - 10, _height / 2),
                 child: GestureDetector(
                   onPanUpdate: _onResizeUpdate,
                   onPanStart: (_) {},
-                  onPanEnd: (_) {},
+                  onPanEnd: (_) =>
+                      unawaited(networkSettingsController.saveOverlayConfig()),
                   child: const MouseRegion(
                     cursor: SystemMouseCursors.resizeDownRight,
                     child: SizedBox(

@@ -145,7 +145,12 @@ Future<bool> acceptCallPrompt(
         }));
 
         return TpDialog(
-          title: Text('Accept call from ${contact.nickname()}?'),
+          // A contact's name has no limit, and the buttons must stay in reach.
+          title: Text(
+            'Accept call from ${contact.nickname()}?',
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+          ),
           actions: <Widget>[
             TpButton(
               label: 'Deny',

@@ -71,6 +71,7 @@ void main() {
     await tester.tap(find.bySemanticsLabel('Preview $_photo'));
     await tester.pumpAndSettle();
     expect(preview, findsOneWidget);
+    expect(tester.getSemantics(preview).flagsCollection.isImage, isTrue);
     expect(find.byType(TpDialog), findsNothing,
         reason: 'the preview shows the bare image over the scrim');
 
@@ -84,6 +85,33 @@ void main() {
     await tester.tap(preview);
     await tester.pumpAndSettle();
     expect(preview, findsNothing);
+  });
+
+  testWidgets('a message with as many files as it can carry can be sent',
+      (WidgetTester tester) async {
+    final ChatStateController chat = await _pumpChat(tester);
+    for (int i = 1; i <= ChatStateController.maxDraftFiles; i++) {
+      await chat.addAttachment(
+        'Hafenrundfahrt Hamburg, Speicherstadt $i.jpg',
+        () => Stream<List<int>>.value(_png),
+        generation: chat.callGeneration,
+      );
+    }
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    final Finder messages = find.textContaining('the view from the pier');
+    expect(messages.hitTestable(), findsOneWidget,
+        reason: 'the conversation keeps some of the panel');
+    expect(find.bySemanticsLabel('Send message').hitTestable(), findsOneWidget);
+
+    final Finder last = find.bySemanticsLabel(
+        RegExp('Remove attachment Hafenrundfahrt Hamburg, Speicherstadt 50-'));
+    await tester.ensureVisible(last);
+    await tester.pumpAndSettle();
+    await tester.tap(last);
+    await tester.pumpAndSettle();
+    expect(chat.attachments, hasLength(49));
   });
 
   testWidgets(
@@ -119,6 +147,14 @@ void main() {
       'an attachment held only in memory offers no copy or folder action',
       (WidgetTester tester) async {
     await _pumpChat(tester);
+    expect(
+        tester
+            .getSemantics(find.text('Attachment: $_notes'))
+            .getSemanticsData()
+            .flagsCollection
+            .isButton,
+        isFalse,
+        reason: 'a press does nothing');
 
     await tester.tap(find.text('Attachment: $_notes'),
         buttons: kSecondaryMouseButton);
@@ -126,6 +162,7 @@ void main() {
 
     expect(tester.widget<TpMenuItem>(_menuRow('Copy')).onPressed, isNull);
     expect(find.text('View in Folder'), findsNothing);
+    expect(find.byType(TpMenuDivider), findsNothing);
   });
 
   testWidgets(

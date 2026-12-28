@@ -9,11 +9,14 @@ import 'package:shared_preferences_platform_interface/shared_preferences_async_p
 import 'package:telepathy/app.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/core_event_handler.dart';
+import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/utils/sound_effects.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/ui/ui.dart';
 
 import '../support/app_shell_harness.dart';
+import '../support/fake_contact.dart';
 import '../support/microphone_permission.dart';
 import '../support/scripted_backend.dart';
 import '../support/test_page.dart';
@@ -36,10 +39,38 @@ class _AnsweringTelepathy extends ScriptedTelepathy {
   }
 }
 
+/// Gives every sound a handle of its own, and can hold the next one back
+/// while it starts.
+class _SlowPlayer extends RecordingSoundPlayer {
+  _SlowPlayer() : super(RecordingSoundHandle());
+
+  final List<RecordingSoundHandle> started = <RecordingSoundHandle>[];
+  final Map<int, Completer<void>> held = <int, Completer<void>>{};
+  Completer<void>? holdNext;
+
+  @override
+  Future<FlutterSoundHandle> play({required List<int> bytes}) async {
+    playCalls += 1;
+    final RecordingSoundHandle handle = RecordingSoundHandle();
+    started.add(handle);
+    final Completer<void>? hold = holdNext;
+    holdNext = null;
+    if (hold != null) {
+      held[started.length - 1] = hold;
+      await hold.future;
+    }
+    return handle;
+  }
+}
+
+/// Lets the sound with [index] start at last.
+void _release(_SlowPlayer sounds, int index) => sounds.held[index]!.complete();
+
 void main() {
   late StateController state;
   late _AnsweringTelepathy telepathy;
   late RecordingSoundPlayer player;
+  late RecordingSoundHandle sound;
   late CoreEventHandler events;
 
   setUp(() {
@@ -48,16 +79,20 @@ void main() {
         InMemorySharedPreferencesAsync.empty();
     stubRootBundle(emptyAsset);
     FakeMicrophonePermission().install();
+    otherSoundHandle = null;
   });
   tearDown(() => SharedPreferencesAsyncPlatform.instance = null);
 
-  Future<void> open(WidgetTester tester) async {
+  /// Without a [window], the app has no navigator to open a prompt on.
+  Future<void> open(WidgetTester tester,
+      {bool window = true, RecordingSoundPlayer? sounds}) async {
     telepathy = _AnsweringTelepathy();
     final ProfilesController profiles = await seededProfilesController();
     profiles.addContact('Inês Álvarez', _caller, telepathy: telepathy);
     state = StateController();
     addTearDown(state.dispose);
-    player = RecordingSoundPlayer(RecordingSoundHandle());
+    sound = RecordingSoundHandle();
+    player = sounds ?? RecordingSoundPlayer(sound);
     events = CoreEventHandler(
       profilesController: profiles,
       stateController: state,
@@ -65,8 +100,12 @@ void main() {
       chatStateController: ChatStateController(player, state),
       soundPlayer: player,
     )..telepathy = telepathy;
-    await pumpInShell(tester, const TestPage(child: Text('Telepathy home')),
-        navigatorKey: navigatorKey);
+    await pumpInShell(
+        tester,
+        window
+            ? const TestPage(child: Text('Telepathy home'))
+            : const SizedBox.shrink(),
+        navigatorKey: window ? navigatorKey : null);
   }
 
   /// Delivers [event] without waiting for a prompt that it opens.
@@ -103,6 +142,56 @@ void main() {
     await deliver(tester, call(7, const CallState.connected()));
     expect(state.callLifecycle, CallLifecycle.active);
     expect(state.activeContact?.peerId(), _caller);
+  });
+
+  testWidgets('a call rings until it is answered, and then says it connected',
+      (WidgetTester tester) async {
+    await open(tester);
+    await ring(tester, 7);
+    expect(player.playCalls, 1, reason: 'the ringtone');
+    expect(sound.cancelCalls, 0);
+
+    await press(tester, 'Accept');
+    expect(sound.cancelCalls, greaterThan(0), reason: 'the ringing stops');
+
+    await deliver(tester, call(7, const CallState.connected()));
+    expect(player.playCalls, 2, reason: 'the connected sound');
+  });
+
+  for (final (String what, CallState reported) in <(String, CallState)>[
+    ('is answered', const CallState.connected()),
+    ('ends', const CallState.callEnded('', true)),
+  ]) {
+    testWidgets('an outgoing call stops ringing once it $what',
+        (WidgetTester tester) async {
+      await open(tester);
+      state.setStatus('Connecting');
+      state.setPendingContact(
+          FakeContact(id: _caller, contactNickname: 'Inês Álvarez'),
+          FakeStartOperation());
+      state.settleStart(7);
+      final RecordingSoundHandle ringing = RecordingSoundHandle();
+      outgoingSoundHandle = ringing;
+      addTearDown(() => outgoingSoundHandle = null);
+
+      await deliver(tester, call(7, reported));
+
+      expect(ringing.cancelCalls, 1);
+      await tester.pump(const Duration(seconds: 1));
+    });
+  }
+
+  testWidgets('a call that rings while the app has no window is declined',
+      (WidgetTester tester) async {
+    await open(tester, window: false);
+
+    await ring(tester, 7);
+
+    expect(telepathy.answers, <(int, bool)>[(7, false)]);
+    expect(player.playCalls, 1);
+    expect(sound.cancelCalls, greaterThan(0),
+        reason: 'a ringtone nobody can answer is stopped');
+    expect(state.callLifecycle, CallLifecycle.idle);
   });
 
   testWidgets('an offer that ends closes its prompt and shows no call',
@@ -188,6 +277,20 @@ void main() {
         reason: 'the hang-up ends the call itself once the backend is done');
   });
 
+  testWidgets('a call that ended without a reason opens no dialog',
+      (WidgetTester tester) async {
+    await open(tester);
+    await ring(tester, 7);
+    await press(tester, 'Accept');
+    await deliver(tester, call(7, const CallState.connected()));
+
+    await deliver(tester, call(7, const CallState.callEnded('', true)));
+
+    expect(state.callLifecycle, CallLifecycle.idle);
+    expect(find.byType(TpDialog), findsNothing);
+    await tester.pump(const Duration(seconds: 1));
+  });
+
   testWidgets('a sound that loads too late does not play for the next call',
       (WidgetTester tester) async {
     await open(tester);
@@ -209,6 +312,113 @@ void main() {
 
     expect(player.playCalls, played + 1, reason: 'only call 8 connected');
     await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets(
+      'the reason a call ended shows at once, and its sound stays out of the '
+      'next call', (WidgetTester tester) async {
+    await open(tester);
+    final sound = Completer<ByteData?>();
+    stubRootBundle((String key) =>
+        key.contains('call_ended') ? sound.future : emptyAsset(key));
+    await ring(tester, 7);
+    await press(tester, 'Accept');
+    await deliver(tester, call(7, const CallState.connected()));
+
+    await deliver(
+        tester, call(7, const CallState.callEnded('Microphone error', true)));
+    expect(find.text('Call failed (remote)'), findsOneWidget,
+        reason: 'the reason does not wait for the sound to load');
+    expect(find.text('Microphone error'), findsOneWidget);
+    await press(tester, 'Close');
+
+    await tester.pump(const Duration(seconds: 1));
+    await ring(tester, 8);
+    await press(tester, 'Accept');
+    await deliver(tester, call(8, const CallState.connected()));
+    final int played = player.playCalls;
+
+    sound.complete(ByteData(0));
+    await tester.pumpAndSettle();
+
+    expect(player.playCalls, played,
+        reason: 'call 8 is on screen, and nothing ended in it');
+    expect(find.text('Microphone error'), findsNothing);
+    expect(state.callLifecycle, CallLifecycle.active);
+  });
+
+  testWidgets(
+      'a call-ended sound that only starts once the next call is on screen '
+      'is stopped', (WidgetTester tester) async {
+    final _SlowPlayer sounds = _SlowPlayer();
+    await open(tester, sounds: sounds);
+    await ring(tester, 7);
+    await press(tester, 'Accept');
+    await deliver(tester, call(7, const CallState.connected()));
+
+    // The output device takes its time to start the call-ended sound.
+    sounds.holdNext = Completer<void>();
+    await deliver(tester, call(7, const CallState.callEnded('', true)));
+    final int callEnded = sounds.started.length - 1;
+    await tester.pump(const Duration(seconds: 1));
+    await ring(tester, 8);
+    await press(tester, 'Accept');
+    await deliver(tester, call(8, const CallState.connected()));
+    final RecordingSoundHandle connected = sounds.started.last;
+    expect(otherSoundHandle, same(connected));
+
+    final List<RecordingSoundHandle> before =
+        List<RecordingSoundHandle>.of(sounds.started);
+    _release(sounds, callEnded);
+    await tester.pumpAndSettle();
+
+    expect(sounds.started, before, reason: 'nothing more was played');
+    expect(sounds.started[callEnded].cancelCalls, 1,
+        reason: 'nothing else would stop the sound of the earlier call');
+    expect(otherSoundHandle, same(connected),
+        reason: 'the handle of the call on screen stays the one to stop');
+  });
+
+  testWidgets(
+      'a connected sound that only starts once its call ended is stopped',
+      (WidgetTester tester) async {
+    final _SlowPlayer sounds = _SlowPlayer();
+    await open(tester, sounds: sounds);
+    await ring(tester, 7);
+    await press(tester, 'Accept');
+
+    sounds.holdNext = Completer<void>();
+    await deliver(tester, call(7, const CallState.connected()));
+    final int connected = sounds.started.length - 1;
+    await deliver(tester, call(7, const CallState.callEnded('', true)));
+    final RecordingSoundHandle callEnded = sounds.started.last;
+    expect(otherSoundHandle, same(callEnded));
+
+    _release(sounds, connected);
+    await tester.pumpAndSettle();
+
+    expect(sounds.started[connected].cancelCalls, 1);
+    expect(otherSoundHandle, same(callEnded));
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('an offer that is reported as ended twice is declined once',
+      (WidgetTester tester) async {
+    await open(tester);
+    final ringtone = Completer<ByteData?>();
+    stubRootBundle((String key) =>
+        key.contains('incoming') ? ringtone.future : emptyAsset(key));
+    await ring(tester, 7);
+
+    // The prompt still waits for its ringtone, so the offer is still listed.
+    await events.handle(const CoreEvent.incomingCallClosed(promptId: 7));
+    await events.handle(const CoreEvent.incomingCallClosed(promptId: 7));
+
+    ringtone.complete(ByteData(0));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TpButton, 'Accept'), findsNothing);
+    expect(telepathy.answers, <(int, bool)>[(7, false)]);
+    expect(state.callLifecycle, CallLifecycle.idle);
   });
 
   testWidgets('a room shows who is there', (WidgetTester tester) async {

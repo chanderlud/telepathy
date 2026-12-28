@@ -215,6 +215,17 @@ void main() {
     expect(seenAccent, nestedAccent);
   });
 
+  testWidgets('its title is a heading for a screen reader',
+      (WidgetTester tester) async {
+    await tester
+        .pumpWidget(tpTestApp(home: const _Opener(builder: _confirmDialog)));
+    await tester.tap(find.text('Remove contact'));
+    await tester.pumpAndSettle();
+
+    expect(tester.getSemantics(find.text('Remove Ada Lovelace?')),
+        isSemantics(label: 'Remove Ada Lovelace?', isHeader: true));
+  });
+
   testWidgets('names the route for assistive technology',
       (WidgetTester tester) async {
     final SemanticsHandle semantics = tester.ensureSemantics();

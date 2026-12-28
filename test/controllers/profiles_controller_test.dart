@@ -16,6 +16,7 @@ import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/models/index.dart';
 
 import '../support/native_rust_lib.dart';
+import '../support/refusing_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -407,6 +408,192 @@ void main() {
     expect(await storage.read(key: 'gamma-keypair'), isNull);
   });
 
+  test('a deletion that fails again at startup is kept for the next one',
+      () async {
+    final storage = _ThrowingStorage()..failDeleteKeys.add('gamma-contacts');
+    final fixture = await _fixture(storage: storage);
+    await storage.write(key: 'gamma-contacts', value: '{}');
+    await expectLater(
+      fixture.controller.removeProfile('gamma', telepathy: fixture.telepathy),
+      throwsStateError,
+    );
+
+    Future<List<String>?> restart() async {
+      final restarted = ProfilesController(
+        storage: storage,
+        options: fixture.options,
+        roomHasher: _roomHash,
+      );
+      await restarted.init(const <String>[]);
+      expect(restarted.profiles.keys, <String>['alpha', 'beta']);
+      return fixture.options.getStringList('profileDeletionTombstones');
+    }
+
+    expect(await restart(), <String>['gamma']);
+    expect(await storage.read(key: 'gamma-contacts'), isNotNull);
+    storage.failDeleteKeys.clear();
+    expect(await restart(), isEmpty);
+    expect(await storage.read(key: 'gamma-contacts'), isNull);
+  });
+
+  test('a session-only profile can be left, deleted and is not stored',
+      () async {
+    final _UnavailableStorage storage = _UnavailableStorage();
+    final SharedPreferencesAsync options = SharedPreferencesAsync();
+    final ProfilesController controller = ProfilesController(
+      storage: storage,
+      options: options,
+      roomHasher: _roomHash,
+    );
+    await controller.init(const <String>[]);
+    final _Telepathy telepathy = _Telepathy();
+    final int writesAtStartup = storage.writes;
+    final String first = controller.activeProfile;
+    final String second = await controller.createProfile('Mira Okafor-Ståhl');
+
+    await controller.removeProfile(first, telepathy: telepathy);
+
+    expect(controller.activeProfile, second);
+    expect(controller.profiles.keys, <String>[second]);
+    expect(await controller.loadContacts(second), isEmpty);
+    expect(storage.writes, writesAtStartup);
+    expect(await options.getStringList('profilesV2') ?? <String>[],
+        isNot(contains(second)));
+    expect(await options.getString('activeProfile'), isNull);
+  });
+
+  test('profile data cannot be used before a profile is loaded', () {
+    final ProfilesController controller = ProfilesController(
+      storage: const FlutterSecureStorage(),
+      options: SharedPreferencesAsync(),
+      roomHasher: _roomHash,
+    );
+
+    expect(controller.isInitialized, isFalse);
+    expect(controller.hasActiveProfile, isFalse);
+    expect(() => controller.contacts, throwsStateError);
+  });
+
+  test('a save that ends after the controller is gone announces nothing',
+      () async {
+    final fixture = await _fixture();
+    final Future<void> saved = fixture.controller
+        .switchActiveProfile('beta', telepathy: fixture.telepathy);
+    fixture.controller.dispose();
+
+    await saved;
+
+    expect(await fixture.options.getString('activeProfile'), 'beta');
+  });
+
+  test('deleting another profile leaves the active one in use', () async {
+    final fixture = await _fixture();
+    int notifications = 0;
+    fixture.controller.addListener(() => notifications++);
+
+    await fixture.controller
+        .removeProfile('gamma', telepathy: fixture.telepathy);
+
+    expect(fixture.controller.activeProfile, 'alpha');
+    expect(fixture.telepathy.commits, 0);
+    expect(fixture.controller.profiles.keys, <String>['alpha', 'beta']);
+    expect(notifications, 1);
+    expect(await fixture.options.getStringList('profileDeletionTombstones'),
+        isEmpty,
+        reason: 'nothing is left to clean up');
+  });
+
+  test('the active profile stays when it is not the first of the list',
+      () async {
+    final fixture = await _fixture();
+    await fixture.controller
+        .switchActiveProfile('beta', telepathy: fixture.telepathy);
+
+    await fixture.controller
+        .removeProfile('gamma', telepathy: fixture.telepathy);
+
+    expect(fixture.controller.activeProfile, 'beta');
+    expect(await fixture.options.getString('activeProfile'), 'beta');
+    expect(fixture.telepathy.commits, 1);
+  });
+
+  test('a keychain that fails halfway leaves only the temporary profile',
+      () async {
+    final fixture = await _fixture(storage: _HalfReadableStorage());
+
+    expect(fixture.controller.isSessionOnly, isTrue);
+    expect(fixture.controller.currentProfile.nickname, 'Default');
+    expect(fixture.controller.profiles, hasLength(1),
+        reason: 'what is changed in a stored profile would be lost');
+    expect(await fixture.options.getStringList('profilesV2'),
+        const <String>['alpha', 'beta', 'gamma']);
+  });
+
+  test('a profile stays when the backend refuses the one that replaces it',
+      () async {
+    final fixture = await _fixture();
+    fixture.telepathy.prepareError = StateError('in a call');
+
+    await expectLater(
+        fixture.controller.removeProfile('alpha', telepathy: fixture.telepathy),
+        throwsStateError);
+
+    expect(fixture.controller.activeProfile, 'alpha');
+    expect(fixture.controller.profiles, contains('alpha'));
+    expect(await fixture.storage.read(key: 'alpha-keypair'), isNotNull);
+    expect(
+        await fixture.options.getStringList('profilesV2'), contains('alpha'));
+  });
+
+  test('a profile stays when its deletion cannot be recorded', () async {
+    final RefusingPreferences store = RefusingPreferences();
+    SharedPreferencesAsyncPlatform.instance = store;
+    final fixture = await _fixture();
+    store.refused.add('profileDeletionTombstones');
+
+    await expectLater(
+        fixture.controller.removeProfile('gamma', telepathy: fixture.telepathy),
+        throwsA(isA<PlatformException>()));
+
+    expect(fixture.controller.profiles, contains('gamma'));
+    expect(await fixture.storage.read(key: 'gamma-keypair'), isNotNull,
+        reason: 'an interrupted deletion could not be finished later');
+  });
+
+  test('an unknown profile is neither opened nor deleted', () async {
+    final fixture = await _fixture();
+    int notifications = 0;
+    fixture.controller.addListener(() => notifications++);
+
+    await fixture.controller
+        .switchActiveProfile('nobody', telepathy: fixture.telepathy);
+    await fixture.controller
+        .switchActiveProfile('alpha', telepathy: fixture.telepathy);
+    await fixture.controller
+        .removeProfile('nobody', telepathy: fixture.telepathy);
+
+    expect(fixture.controller.activeProfile, 'alpha');
+    expect(fixture.controller.profiles, hasLength(3));
+    expect(notifications, 0);
+    expect(fixture.telepathy.commits, 0);
+    expect(await fixture.options.getStringList('profileDeletionTombstones'),
+        isEmpty);
+  });
+
+  test('a switch is announced when it starts and when it is over', () async {
+    final fixture = await _fixture();
+    final List<(String, bool)> announced = <(String, bool)>[];
+    fixture.controller.addListener(() => announced.add((
+          fixture.controller.activeProfile,
+          fixture.controller.isIdentitySwitchPending,
+        )));
+
+    await fixture.controller
+        .switchActiveProfile('beta', telepathy: fixture.telepathy);
+
+    expect(announced, <(String, bool)>[('alpha', true), ('beta', false)]);
+  });
+
   test('startup uses index as tombstone authority', () async {
     final fixture = await _fixture();
     await fixture.options.setStringList(
@@ -715,6 +902,23 @@ class _UnavailableStorage extends FlutterSecureStorage {
     WindowsOptions? wOptions,
   }) async =>
       throw _refusal();
+}
+
+/// A keychain that closes after the first profile was read.
+class _HalfReadableStorage extends FlutterSecureStorage {
+  @override
+  Future<String?> read({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) {
+    if (!key.startsWith('alpha-')) throw _UnavailableStorage._refusal();
+    return super.read(key: key);
+  }
 }
 
 class _ThrowingStorage extends FlutterSecureStorage {

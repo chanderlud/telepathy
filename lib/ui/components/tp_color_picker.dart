@@ -73,6 +73,11 @@ class _TpColorPickerState extends State<TpColorPicker> {
   @override
   void didUpdateWidget(TpColorPicker oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // A parent that does not follow the picker still passes the first color.
+    if (widget.pickerColor == oldWidget.pickerColor &&
+        widget.enableAlpha == oldWidget.enableAlpha) {
+      return;
+    }
     final Color incoming = _normalize(widget.pickerColor);
     if (incoming != _color) {
       _adopt(incoming);

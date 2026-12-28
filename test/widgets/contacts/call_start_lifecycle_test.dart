@@ -1,0 +1,218 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:telepathy/controllers/state_controller.dart';
+import 'package:telepathy/core/rust/player.dart';
+import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/utils/sound_effects.dart';
+import 'package:telepathy/widgets/contacts/call_start_lifecycle.dart';
+
+import '../../support/app_shell_harness.dart';
+import '../../support/fake_contact.dart';
+import '../../support/microphone_permission.dart';
+import '../../support/scripted_backend.dart';
+import '../../support/test_page.dart';
+
+final FakeContact _ines =
+    FakeContact(id: 'peer-ines', contactNickname: 'Inês Álvarez');
+
+/// A player whose next sound can be held back while it starts.
+class _SlowPlayer extends RecordingSoundPlayer {
+  _SlowPlayer(super.handle);
+
+  Completer<void>? starting;
+
+  @override
+  Future<FlutterSoundHandle> play({required List<int> bytes}) async {
+    await starting?.future;
+    return super.play(bytes: bytes);
+  }
+}
+
+/// A backend that takes a while to hang up.
+class _SlowTelepathy extends ScriptedTelepathy {
+  final Completer<void> ended = Completer<void>();
+
+  @override
+  Future<void> endCall({int? callId}) => ended.future;
+}
+
+void main() {
+  late StateController state;
+  late RecordingSoundHandle sound;
+  late _SlowPlayer player;
+  late FakeStartOperation operation;
+  late int accepted;
+  late Future<void> start;
+
+  setUp(() {
+    stubRootBundle(emptyAsset);
+    FakeMicrophonePermission().install();
+    outgoingSoundHandle = null;
+    otherSoundHandle = null;
+    state = StateController();
+    sound = RecordingSoundHandle();
+    player = _SlowPlayer(sound);
+    operation = FakeStartOperation();
+    accepted = 0;
+  });
+  tearDown(() {
+    outgoingSoundHandle = null;
+    otherSoundHandle = null;
+    state.dispose();
+  });
+
+  /// Places a call to Inês whose start request is [startRequest], from a page
+  /// of the app. [start] completes when placing it is over.
+  Future<void> place(
+      WidgetTester tester, Future<int?> Function() startRequest) async {
+    await pumpInShell(tester, const TestPage(child: Text('Telepathy home')));
+    state.setStatus('Connecting');
+    state.setPendingContact(_ines, operation);
+    start = runOutgoingCallStartLifecycle(
+      context: tester.element(find.text('Telepathy home')),
+      stateController: state,
+      player: player,
+      startRequest: startRequest,
+      onStartAccepted: () => accepted++,
+    );
+  }
+
+  testWidgets('a call the backend took rings out, and the call can stop it',
+      (WidgetTester tester) async {
+    await place(tester, () async => 7);
+    await tester.pumpAndSettle();
+    await start;
+
+    expect(state.callLifecycle, CallLifecycle.connecting);
+    expect(state.callId, 7);
+    expect(accepted, 1);
+    expect(player.playCalls, 1);
+    expect(outgoingSoundHandle, same(sound));
+    expect(sound.cancelCalls, 0);
+  });
+
+  testWidgets('hanging up stops the ringing before the backend is done',
+      (WidgetTester tester) async {
+    await place(tester, () async => 7);
+    await tester.pumpAndSettle();
+    await start;
+    expect(sound.cancelCalls, 0);
+
+    final _SlowTelepathy telepathy = _SlowTelepathy();
+    final Future<void> hangUp = endCallOnScreen(
+        stateController: state, telepathy: telepathy, player: player);
+    expect(sound.cancelCalls, 1);
+
+    telepathy.ended.complete();
+    await tester.pumpAndSettle();
+    await hangUp;
+    expect(state.callLifecycle, CallLifecycle.idle);
+    expect(player.playCalls, 2, reason: 'the call-ended sound');
+    expect(sound.cancelCalls, 1, reason: 'it plays to its end');
+    expect(otherSoundHandle, same(sound), reason: 'a next call can stop it');
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('a call that connected before its sound loaded stays quiet',
+      (WidgetTester tester) async {
+    final Completer<ByteData?> asset = Completer<ByteData?>();
+    stubRootBundle((String key) =>
+        key.contains('outgoing') ? asset.future : emptyAsset(key));
+    await place(tester, () async => 7);
+    await tester.pump();
+    expect(accepted, 1, reason: 'the backend took the request');
+
+    expect(state.handleConnectedEvent(), isTrue);
+    asset.complete(ByteData(0));
+    await tester.pumpAndSettle();
+    await start;
+
+    expect(player.playCalls, 0);
+    expect(outgoingSoundHandle, isNull);
+  });
+
+  testWidgets('a call that ended while its sound was starting stops the sound',
+      (WidgetTester tester) async {
+    player.starting = Completer<void>();
+    await place(tester, () async => 7);
+    await tester.pump();
+
+    state.endOfCall();
+    player.starting!.complete();
+    await tester.pumpAndSettle();
+    await start;
+
+    expect(player.playCalls, 1);
+    expect(sound.cancelCalls, 1, reason: 'nothing else would stop it');
+    expect(outgoingSoundHandle, isNull);
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('a call the backend refuses ends, and says why',
+      (WidgetTester tester) async {
+    await place(tester,
+        () async => throw const DartError(message: 'Inês is not reachable'));
+    await tester.pumpAndSettle();
+    await start;
+
+    expect(find.text('Call failed'), findsOneWidget);
+    expect(find.text('Inês is not reachable'), findsOneWidget);
+    expect(state.callLifecycle, CallLifecycle.idle);
+    expect(state.pendingContact, isNull);
+    expect(accepted, 0);
+    expect(player.playCalls, 0);
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('a refusal that comes after the user hung up is not reported',
+      (WidgetTester tester) async {
+    final Completer<int?> request = Completer<int?>();
+    await place(tester, () => request.future);
+    await tester.pump();
+
+    state.cancelCurrentStartOperation();
+    expect(operation.cancelled, isTrue);
+    expect(state.beginCallEnding(), isTrue);
+    request.completeError(const DartError(message: 'the call was cancelled'));
+    await tester.pumpAndSettle();
+    await start;
+
+    expect(find.text('Call failed'), findsNothing,
+        reason: 'the user already saw the call end');
+    expect(state.callLifecycle, CallLifecycle.idle);
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets(
+      'a refusal for a page that is gone ends the call without a dialog',
+      (WidgetTester tester) async {
+    final Completer<int?> request = Completer<int?>();
+    await place(tester, () => request.future);
+    await tester.pump();
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    request.completeError(const DartError(message: 'Inês is not reachable'));
+    await tester.pumpAndSettle();
+    await start;
+
+    expect(tester.takeException(), isNull);
+    expect(state.callLifecycle, CallLifecycle.idle);
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('a start that was cancelled before the backend took it is silent',
+      (WidgetTester tester) async {
+    await place(tester, () async => null);
+    await tester.pumpAndSettle();
+    await start;
+
+    expect(state.callLifecycle, CallLifecycle.idle);
+    expect(accepted, 0);
+    expect(player.playCalls, 0);
+    expect(find.text('Call failed'), findsNothing);
+    await tester.pump(const Duration(seconds: 1));
+  });
+}

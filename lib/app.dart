@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' hide Overlay;
 import 'package:provider/provider.dart';
 import 'package:telepathy/core/utils/index.dart';
@@ -7,7 +8,7 @@ import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/screens/home/home_page.dart';
 
 import 'package:telepathy/core/rust/flutter.dart';
-import 'package:telepathy/ui/shell/telepathy_shell.dart';
+import 'package:telepathy/ui/ui.dart';
 import 'package:window_manager/window_manager.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
@@ -19,19 +20,24 @@ class TelepathyApp extends StatefulWidget {
   State<StatefulWidget> createState() => _TelepathyAppState();
 }
 
-class _TelepathyAppState extends State<TelepathyApp> with WindowListener {
+class _TelepathyAppState extends State<TelepathyApp>
+    with WindowListener, WidgetsBindingObserver {
+  /// How long the closing window waits for settings to be saved.
+  static const Duration _maxSaveTime = Duration(seconds: 3);
+
   bool _isClosing = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (isDesktopPlatform) {
       windowManager.addListener(this);
       unawaited(_initWindow());
     }
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _warnIfProfilesAreSessionOnly();
-      _warnIfCustomRingtoneWasLost();
+      _warnAboutSoundsLeftOut();
       await _checkForUpdates();
     });
   }
@@ -47,18 +53,36 @@ class _TelepathyAppState extends State<TelepathyApp> with WindowListener {
     }
   }
 
-  void _warnIfCustomRingtoneWasLost() {
-    if (!mounted || !context.read<PreferencesController>().customRingtoneLost) {
-      return;
-    }
-
+  /// Tells the user about a stored ringtone or noise suppression model that the
+  /// start could not use.
+  void _warnAboutSoundsLeftOut() {
+    if (!mounted) return;
     final navigator = navigatorKey.currentState;
-    if (navigator?.mounted == true) {
+    if (navigator == null || !navigator.mounted) return;
+
+    final preferences = context.read<PreferencesController>();
+    if (preferences.customRingtoneLost) {
       showErrorDialog(
-        navigator!.context,
+        navigator.context,
         'Custom Ringtone Removed',
         'Telepathy could no longer read your custom ringtone. '
             'You can choose it again in the audio settings.',
+      );
+    } else if (preferences.customRingtoneUnread) {
+      showErrorDialog(
+        navigator.context,
+        'Custom Ringtone Unavailable',
+        'Telepathy could not read your custom ringtone, so your contacts hear '
+            'the default one. The next start tries again. You can also choose '
+            'it again in the audio settings.',
+      );
+    }
+    if (context.read<AudioSettingsController>().denoiseModelRefused) {
+      showErrorDialog(
+        navigator.context,
+        'Noise Suppression Model Unavailable',
+        'Telepathy could not use the noise suppression model you chose, so '
+            'the built-in one is in use. The next start tries again.',
       );
     }
   }
@@ -81,8 +105,25 @@ class _TelepathyAppState extends State<TelepathyApp> with WindowListener {
     await windowManager.setPreventClose(true);
   }
 
+  /// A phone can end the app without another word once it is not in front. The
+  /// desktop stores write one file, which two writes at once can damage, and a
+  /// closing window waits for them.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed ||
+        tpIsDesktop(defaultTargetPlatform)) {
+      return;
+    }
+    context.read<ProfilesController>().saveNow();
+    context.read<AudioSettingsController>().saveNow();
+    context.read<NetworkSettingsController>().saveNow();
+    context.read<PreferencesController>().saveNow();
+    context.read<InterfaceController>().saveNow();
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     if (isDesktopPlatform) {
       windowManager.removeListener(this);
     }
@@ -94,7 +135,19 @@ class _TelepathyAppState extends State<TelepathyApp> with WindowListener {
     // second click (or more): force close, ignore whatever shutdown is doing
     if (!_isClosing) {
       _isClosing = true;
+      final List<Future<void> Function()> settings = <Future<void> Function()>[
+        context.read<ProfilesController>().settled,
+        context.read<AudioSettingsController>().settled,
+        context.read<NetworkSettingsController>().settled,
+        context.read<PreferencesController>().settled,
+        context.read<InterfaceController>().settled,
+      ];
       await context.read<Telepathy>().shutdown();
+      // Changes that wait for the disk end with the process. A disk that hangs
+      // must not keep the window open.
+      await Future.wait(<Future<void>>[
+        for (final Future<void> Function() settled in settings) settled(),
+      ]).timeout(_maxSaveTime, onTimeout: () => const <void>[]);
     }
 
     await windowManager.setPreventClose(false);

@@ -1,7 +1,9 @@
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/ui/components/tp_color_picker.dart';
+import 'package:telepathy/ui/theme/tp_colors.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
 
 import '../../support.dart';
@@ -129,6 +131,30 @@ void main() {
         reason: 'external updates must not echo back as changes');
   });
 
+  testWidgets(
+      'keeps the chosen color when its parent rebuilds with the old one',
+      (WidgetTester tester) async {
+    final List<Color> chosen = <Color>[];
+    Widget dialog(double width) => tpTestApp(
+          home: Center(
+            child: TpColorPicker(
+              pickerColor: const Color(0xFF5538E5),
+              width: width,
+              onColorChanged: chosen.add,
+            ),
+          ),
+        );
+    await tester.pumpWidget(dialog(300));
+    await tester.enterText(find.byType(EditableText), '#FFE53935');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+
+    await tester.pumpWidget(dialog(280));
+
+    expect(_hexText(tester), '#FFE53935');
+    expect(chosen, <Color>[const Color(0xFFE53935)]);
+  });
+
   testWidgets('invalid hex marks the field and does not emit, blur reverts',
       (WidgetTester tester) async {
     final _HarnessState state = await _pump(tester, const Color(0xFF5538E5));
@@ -184,6 +210,89 @@ void main() {
     expect(clamped.value, 1);
   });
 
+  testWidgets('a press a quarter in from the left gives a quarter of the color',
+      (WidgetTester tester) async {
+    final _HarnessState state = await _pump(tester, const Color(0xFF808080));
+    final Rect area = tester.getRect(_semantics('Saturation and brightness'));
+
+    await tester.tapAt(area.topLeft + Offset(area.width / 4, 1));
+    await tester.pump();
+
+    expect(
+        HSVColor.fromColor(state.emitted.last).saturation, closeTo(0.25, 0.01));
+  });
+
+  testWidgets('a typed color moves every control to it',
+      (WidgetTester tester) async {
+    await _pump(tester, const Color(0xFF808080));
+
+    await tester.enterText(find.byType(EditableText), '#8000FF00');
+    await tester.pump();
+
+    expect(tester.getSemantics(_semantics('Saturation and brightness')).value,
+        'saturation 100%, brightness 100%');
+    expect(tester.getSemantics(_semantics('Hue')).value, '120 degrees');
+    expect(tester.getSemantics(_semantics('Opacity')).value, '50%');
+  });
+
+  testWidgets('an incomplete color is flagged only until it is complete',
+      (WidgetTester tester) async {
+    Border border() => (tester
+            .widget<DecoratedBox>(find
+                .ancestor(
+                    of: find.byType(EditableText),
+                    matching: find.byType(DecoratedBox))
+                .first)
+            .decoration as BoxDecoration)
+        .border! as Border;
+    final TpColors colors = TpThemeData.dark().colors;
+    await _pump(tester, const Color(0xFF5538E5));
+    expect(border().top.color, colors.borderSubtle);
+
+    await tester.enterText(find.byType(EditableText), '#12');
+    await tester.pump();
+    expect(border().top.color, colors.dangerText);
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    expect(border().top.color, colors.borderSubtle,
+        reason: 'the field shows the last color again');
+    expect(_hexText(tester), '#FF5538E5');
+  });
+
+  testWidgets('what is being typed is not rewritten',
+      (WidgetTester tester) async {
+    final _HarnessState state = await _pump(tester, const Color(0xFF5538E5));
+
+    await tester.enterText(find.byType(EditableText), '#fa0');
+    await tester.pump();
+
+    expect(state.color, const Color(0xFFFFAA00));
+    expect(_hexText(tester), '#fa0');
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pump();
+    expect(_hexText(tester), '#FFFFAA00');
+  });
+
+  testWidgets('the hue stops at both ends of its strip',
+      (WidgetTester tester) async {
+    final SemanticsHandle semantics = tester.ensureSemantics();
+    await _pump(tester, const Color(0xFFFF0000));
+    final FinderBase<SemanticsNode> hue = find.semantics.byLabel('Hue');
+
+    tester.semantics.decrease(hue);
+    await tester.pump();
+    expect(tester.getSemantics(_semantics('Hue')).value, '0 degrees');
+
+    await tester.tapAt(
+        tester.getRect(_semantics('Hue')).centerRight - const Offset(1, 0));
+    await tester.pump();
+    expect(tester.getSemantics(_semantics('Hue')).value, '360 degrees');
+    tester.semantics.increase(hue);
+    await tester.pump();
+    expect(tester.getSemantics(_semantics('Hue')).value, '360 degrees');
+    semantics.dispose();
+  });
+
   testWidgets('hue strip picks the hue under the pointer and keeps alpha',
       (WidgetTester tester) async {
     final _HarnessState state = await _pump(tester, const Color(0x80FF0000));
@@ -212,6 +321,7 @@ void main() {
     final _HarnessState opaque =
         await _pump(tester, const Color(0x405538E5), enableAlpha: false);
     expect(_semantics('Opacity'), findsNothing);
+    expect(find.text('100%'), findsNothing);
     expect(_hexText(tester), '#5538E5');
     await tester.tapAt(tester.getRect(_semantics('Hue')).center);
     await tester.pump();
@@ -253,6 +363,120 @@ void main() {
     expect(state.emitted.length, countBefore + 1);
     expect(HSVColor.fromColor(state.emitted.last).hue,
         closeTo(hueBefore + 3.6, 0.5));
+  });
+
+  testWidgets('a screen reader hears the value and what a step would make it',
+      (WidgetTester tester) async {
+    Future<void> expectValues(
+        HSVColor color, String label, List<String> values) async {
+      await tester.pumpWidget(const SizedBox());
+      await _pump(tester, color.toColor());
+      final SemanticsData data =
+          tester.getSemantics(_semantics(label)).getSemanticsData();
+      expect(<String>[
+        data.value,
+        data.increasedValue,
+        data.decreasedValue
+      ], values, reason: '$color');
+    }
+
+    const String area = 'Saturation and brightness';
+    String at(int saturation, int brightness) =>
+        'saturation $saturation%, brightness $brightness%';
+    await expectValues(const HSVColor.fromAHSV(1, 0, 0.4, 0.6), area,
+        <String>[at(40, 60), at(41, 61), at(39, 59)]);
+    await expectValues(const HSVColor.fromAHSV(1, 0, 1, 1), area,
+        <String>[at(100, 100), at(100, 100), at(99, 99)]);
+    await expectValues(const HSVColor.fromAHSV(1, 0, 0, 0), area,
+        <String>[at(0, 0), at(1, 1), at(0, 0)]);
+    await expectValues(const HSVColor.fromAHSV(1, 120, 1, 1), 'Hue',
+        <String>['120 degrees', '124 degrees', '116 degrees']);
+    await expectValues(const HSVColor.fromAHSV(1, 0, 1, 1), 'Hue',
+        <String>['0 degrees', '4 degrees', '0 degrees']);
+    await expectValues(const HSVColor.fromAHSV(0.4, 0, 1, 1), 'Opacity',
+        <String>['40%', '41%', '39%']);
+    await expectValues(const HSVColor.fromAHSV(1, 0, 1, 1), 'Opacity',
+        <String>['100%', '100%', '99%']);
+    expect(find.text('100%'), findsOneWidget);
+  });
+
+  testWidgets('each arrow key moves one value, and ten times with Shift',
+      (WidgetTester tester) async {
+    final _HarnessState state = await _pump(tester, const Color(0xFF407F40));
+    await tester
+        .tapAt(tester.getCenter(_semantics('Saturation and brightness')));
+    await tester.pump();
+    Focus.of(tester.element(find
+            .descendant(
+                of: _semantics('Saturation and brightness'),
+                matching: find.byType(CustomPaint))
+            .first))
+        .requestFocus();
+    await tester.pump();
+
+    Future<(double, double)> press(LogicalKeyboardKey key,
+        {bool shift = false}) async {
+      final HSVColor before = HSVColor.fromColor(state.color);
+      if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(key);
+      if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pump();
+      final HSVColor after = HSVColor.fromColor(state.color);
+      return (
+        (after.saturation - before.saturation) * 100,
+        (after.value - before.value) * 100,
+      );
+    }
+
+    for (final (LogicalKeyboardKey key, double saturation, double value)
+        in <(LogicalKeyboardKey, double, double)>[
+      (LogicalKeyboardKey.arrowLeft, -1, 0),
+      (LogicalKeyboardKey.arrowRight, 1, 0),
+      (LogicalKeyboardKey.arrowUp, 0, 1),
+      (LogicalKeyboardKey.arrowDown, 0, -1),
+    ]) {
+      final (double ds, double dv) = await press(key);
+      expect(ds, closeTo(saturation, 0.6), reason: key.keyLabel);
+      expect(dv, closeTo(value, 0.6), reason: key.keyLabel);
+      final (double ds10, double dv10) = await press(key, shift: true);
+      expect(ds10, closeTo(saturation * 10, 0.6), reason: key.keyLabel);
+      expect(dv10, closeTo(value * 10, 0.6), reason: key.keyLabel);
+    }
+  });
+
+  testWidgets('a screen reader and the arrow keys step each control',
+      (WidgetTester tester) async {
+    final SemanticsHandle semantics = tester.ensureSemantics();
+    final _HarnessState state = await _pump(tester, const Color(0x80407F40));
+    HSVColor shown() => HSVColor.fromColor(state.color);
+    final HSVColor start = shown();
+
+    void step(String label, {required bool up}) {
+      final node = find.semantics.byLabel(label);
+      up ? tester.semantics.increase(node) : tester.semantics.decrease(node);
+    }
+
+    step('Opacity', up: true);
+    await tester.pump();
+    expect(shown().alpha, closeTo(start.alpha + 0.01, 0.003));
+    step('Opacity', up: false);
+    step('Opacity', up: false);
+    await tester.pump();
+    expect(shown().alpha, closeTo(start.alpha - 0.01, 0.003));
+
+    step('Hue', up: true);
+    await tester.pump();
+    expect(shown().hue, closeTo(start.hue + 3.6, 1));
+    step('Saturation and brightness', up: true);
+    await tester.pump();
+    expect(shown().saturation, closeTo(start.saturation + 0.01, 0.006));
+    expect(shown().value, closeTo(start.value + 0.01, 0.006));
+    step('Saturation and brightness', up: false);
+    step('Saturation and brightness', up: false);
+    await tester.pump();
+    expect(shown().saturation, closeTo(start.saturation - 0.01, 0.006));
+    expect(shown().value, closeTo(start.value - 0.01, 0.006));
+    semantics.dispose();
   });
 
   testWidgets('exposes slider semantics with readable values',

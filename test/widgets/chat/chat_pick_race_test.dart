@@ -89,6 +89,14 @@ final class _HeldFile extends _DiskFile {
   Stream<Uint8List> readAsByteStream() => content.stream;
 }
 
+/// A file whose reported size is more than a message can carry.
+final class _LargeFile extends _DiskFile {
+  _LargeFile(super.name, super._path);
+
+  @override
+  Future<int?> length() async => ChatStateController.maxDraftBytes + 1;
+}
+
 /// A file the picker could not place on disk, which has no path.
 final class _PathlessFile extends PlatformFile {
   @override
@@ -181,7 +189,8 @@ void main() {
       final _HeldPicker picker = holdPicker();
       final Harness harness = await Harness.create();
       harness.addContact(_ada);
-      final ChatStateController chat = await openPicker(tester, harness, _ada);
+      final ChatStateController chat =
+          await openPicker(tester, harness, _ada, navigatorKey: navigatorKey);
 
       picker.choose(_DiskFile('budget.pdf', file.path));
       await settleRead(tester, () => chat.attachments.isNotEmpty);
@@ -189,6 +198,7 @@ void main() {
 
       expect(chat.attachments.single.$1, startsWith('budget'));
       expect(find.textContaining('budget'), findsOneWidget);
+      expect(find.text('Too much for one message'), findsNothing);
     });
 
     testWidgets(
@@ -342,6 +352,44 @@ void main() {
       await secondPick;
 
       expect(chat.attachments.single.$1, startsWith('first'));
+    });
+  });
+
+  group('a picked file that cannot be attached says why:', () {
+    late ChatStateController chat;
+
+    Future<void> pick(WidgetTester tester, PlatformFile picked) async {
+      final _HeldPicker picker = holdPicker();
+      final StateController calls = StateController();
+      chat = ChatStateController(FakeSoundPlayer(), calls);
+      final FocusNode focus = FocusNode();
+      final ChatInputController input =
+          ChatInputController(chatStateController: chat, focusNode: focus);
+      addTearDown(calls.dispose);
+      addTearDown(chat.dispose);
+      addTearDown(focus.dispose);
+      await tester.pumpWidget(
+          tpTestApp(navigatorKey: navigatorKey, home: const SizedBox()));
+      switchCall(calls, _ada);
+      await tester.pump(const Duration(seconds: 1));
+
+      final Future<void> picking = input.chooseFile();
+      picker.choose(picked);
+      await picking;
+      await tester.pumpAndSettle();
+      expect(chat.attachments, isEmpty);
+    }
+
+    testWidgets('it has no path on a desktop', (WidgetTester tester) async {
+      await pick(tester, _PathlessFile());
+
+      expect(find.text('Failed to load file'), findsOneWidget);
+    });
+
+    testWidgets('it does not fit in a message', (WidgetTester tester) async {
+      await pick(tester, _LargeFile('archive.zip', file.path));
+
+      expect(find.text('Too much for one message'), findsOneWidget);
     });
   });
 

@@ -13,6 +13,7 @@ import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/lib.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/utils/console.dart';
 import 'package:telepathy/ui/ui.dart';
 import 'package:telepathy/widgets/call/call_controls.dart';
 
@@ -56,6 +57,30 @@ class _RecordingTelepathy implements Telepathy {
 class _OpaquePlayer implements SoundPlayer {
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// Preferences on a disk that is slow while [hold] is in effect, and full
+/// while [failure] is set.
+final class _SlowPreferences extends InMemorySharedPreferencesAsync {
+  _SlowPreferences() : super.empty();
+
+  Completer<void>? _held;
+  Object? failure;
+
+  void hold() => _held = Completer<void>();
+
+  void release() {
+    _held?.complete();
+    _held = null;
+  }
+
+  @override
+  Future<bool> setDouble(
+      String key, double value, SharedPreferencesOptions options) async {
+    await _held?.future;
+    if (failure case final Object error) throw error;
+    return super.setDouble(key, value, options);
+  }
 }
 
 VideoSessionIdentity _identity() => VideoSessionIdentity(
@@ -257,6 +282,141 @@ void main() {
     expect(telepathy.outputVolumes.last, -15);
   });
 
+  testWidgets(
+      'the header shows the status until a call is active, then its time',
+      (tester) async {
+    final state = StateController();
+    await _pumpControls(tester, state: state, player: FakeSoundPlayer());
+    expect(find.text('Inactive'), findsOneWidget);
+
+    state.setStatus('Connecting');
+    state.setPendingContact(_desktop);
+    await tester.pump();
+    expect(find.text('Connecting'), findsOneWidget);
+    expect(find.text('00:00:00'), findsNothing);
+
+    state.promotePendingCall();
+    await tester.pump();
+    expect(find.text('00:00:00'), findsOneWidget);
+    expect(find.text('Active'), findsNothing);
+
+    state.endOfCall();
+    await tester.pump();
+    expect(find.text('Inactive'), findsOneWidget);
+    expect(find.text('00:00:00'), findsNothing);
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  group('a slider', () {
+    late _SlowPreferences preferences;
+    late _RecordingTelepathy telepathy;
+    late AudioSettingsController audio;
+
+    Future<void> open(WidgetTester tester) async {
+      preferences = _SlowPreferences();
+      SharedPreferencesAsyncPlatform.instance = preferences;
+      telepathy = _RecordingTelepathy();
+      audio = await _pumpControls(tester,
+          state: StateController(),
+          telepathy: telepathy,
+          player: FakeSoundPlayer());
+    }
+
+    Future<void> tapAt(
+        WidgetTester tester, String label, double fraction) async {
+      final Rect rect = tester.getRect(_slider(label));
+      await tester
+          .tapAt(Offset(rect.left + rect.width * fraction, rect.center.dy));
+      await tester.pump();
+    }
+
+    double shown(WidgetTester tester, String label) =>
+        tester.widget<TpSlider>(_slider(label)).value;
+
+    // The label, the stored key, the value at 75% and at 25%, what the backend
+    // was given and what the controller holds.
+    final cases = <(
+      String,
+      String,
+      double,
+      double,
+      List<double> Function(),
+      double Function()
+    )>[
+      (
+        'Output Volume',
+        'outputVolume',
+        7.5,
+        -7.5,
+        () => telepathy.outputVolumes,
+        () => audio.outputVolume
+      ),
+      (
+        'Input Volume',
+        'inputVolume',
+        7.5,
+        -7.5,
+        () => telepathy.inputVolumes,
+        () => audio.inputVolume
+      ),
+      (
+        'Input Sensitivity',
+        'inputSensitivity',
+        33.5,
+        0.5,
+        () => telepathy.rmsThresholds,
+        () => audio.inputSensitivity
+      ),
+    ];
+
+    for (final (label, key, high, low, sent, held) in cases) {
+      testWidgets(
+          'for ${label.toLowerCase()} reaches the call before it is saved',
+          (tester) async {
+        await open(tester);
+        preferences.hold();
+
+        await tapAt(tester, label, 0.75);
+        expect(sent(), <Matcher>[closeTo(high, 0.001)],
+            reason: 'the call does not wait for the disk');
+        expect(shown(tester, label), closeTo(high, 0.001));
+
+        await tapAt(tester, label, 0.25);
+        expect(sent().last, closeTo(low, 0.001));
+        expect(shown(tester, label), closeTo(low, 0.001));
+
+        // The first write finishes after the second change was made.
+        preferences.release();
+        await tester.pumpAndSettle();
+        expect(sent(), <Matcher>[closeTo(high, 0.001), closeTo(low, 0.001)],
+            reason: 'a finished write sends nothing more');
+        expect(held(), closeTo(low, 0.001));
+        expect(
+            await SharedPreferencesAsync().getDouble(key), closeTo(low, 0.001));
+      });
+
+      testWidgets('for ${label.toLowerCase()} applies when it cannot be saved',
+          (tester) async {
+        await open(tester);
+        preferences.failure = PlatformException(code: 'no-space');
+        console.logs.clear();
+
+        await tapAt(tester, label, 0.75);
+        await tester.pumpAndSettle();
+
+        expect(sent(), <Matcher>[closeTo(high, 0.001)]);
+        expect(shown(tester, label), closeTo(high, 0.001));
+        expect(held(), closeTo(high, 0.001));
+        expect(
+            console.logs.where((Log log) =>
+                log.type == 'error' && log.message.contains('no-space')),
+            hasLength(1),
+            reason: 'the failure is kept for the trace file');
+        expect(await SharedPreferencesAsync().getDouble(key), isNull);
+      });
+    }
+  });
+
   testWidgets('desktop control requests display and stops the local share',
       (tester) async {
     final state = StateController();
@@ -277,6 +437,12 @@ void main() {
           },
         ));
 
+    String shareIcon() => tester
+        .widget<TpIcon>(
+            find.descendant(of: _shareButton, matching: find.byType(TpIcon)))
+        .asset;
+    expect(shareIcon(), TpIcons.screenshare);
+
     await tester.tap(_shareButton);
     await tester.pump();
     expect(requestCalls, 1);
@@ -284,6 +450,7 @@ void main() {
     await tester.pump();
     expect(state.isSendingScreenshare, isTrue,
         reason: 'a pending offer can already be cancelled');
+    expect(shareIcon(), TpIcons.phoneOff);
 
     await tester.tap(_shareButton);
     await tester.pump();
@@ -468,9 +635,24 @@ void main() {
       const VideoStartOutcome.failed(VideoTerminalReason.rejected),
       'Your contact could not accept the screen share.'
     ),
+    (
+      const VideoStartOutcome.failed(VideoTerminalReason.stopped),
+      'The screen share was stopped.'
+    ),
+    (
+      const VideoStartOutcome.failed(VideoTerminalReason.teardown),
+      'The call ended during the screen share.'
+    ),
+    (
+      const VideoStartOutcome.failed(VideoTerminalReason.transportEnded),
+      'The video connection closed during the screen share.'
+    ),
+    (
+      const VideoStartOutcome.failed(VideoTerminalReason.failed),
+      'Screen sharing failed.'
+    ),
   ]) {
-    testWidgets('explains ${outcome.runtimeType} for the current call',
-        (tester) async {
+    testWidgets('explains $outcome for the current call', (tester) async {
       final state = StateController();
       _callDesktop(state);
       await _pumpControls(tester,

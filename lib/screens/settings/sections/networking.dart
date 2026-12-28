@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/utils/frontend_errors.dart';
 import 'package:telepathy/ui/ui.dart';
 
 class NetworkSettingsSection extends StatefulWidget {
@@ -45,8 +46,26 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
   @override
   void initState() {
     super.initState();
-    _saved = context.read<NetworkSettingsController>().networkSettings;
+    final NetworkSettingsController controller =
+        context.read<NetworkSettingsController>();
+    _saved = controller.networkSettings;
     _showSaved();
+    final Future<void>? change = controller.networkChange;
+    if (change != null) unawaited(_showResultOf(change, controller));
+  }
+
+  /// Locks the form until a save from an earlier visit to this page has ended.
+  /// Until then the settings it shows can be out of date.
+  Future<void> _showResultOf(
+      Future<void> change, NetworkSettingsController controller) async {
+    _isSaving = true;
+    await change;
+    if (!mounted) return;
+    setState(() {
+      _isSaving = false;
+      _saved = controller.networkSettings;
+      _showSaved();
+    });
   }
 
   void _showSaved() {
@@ -377,7 +396,8 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
   /// What the form holds. A listen port that is not a number is null.
   ({int? listenPort, List<String> bindAddresses, NetworkSettings settings})
       _entered() {
-    final int? listenPort = int.tryParse(_listenPortInput.text.trim());
+    final int? listenPort =
+        int.tryParse(_listenPortInput.text.trim(), radix: 10);
     final List<String> bindAddresses = _parts(_bindAddressesInput.text, ',');
     return (
       listenPort: listenPort,
@@ -435,7 +455,7 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
     if (host.isEmpty) {
       return 'DNS endpoint host is required';
     }
-    final int? port = int.tryParse(portText);
+    final int? port = int.tryParse(portText, radix: 10);
     if (port == null) {
       return 'DNS endpoint port must be a number';
     }
@@ -537,7 +557,8 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
       return;
     } catch (error) {
       _keepUnsaved(_NetworkInputErrors(
-          backend: 'Failed to save or apply network settings: $error'));
+          backend: 'Failed to save or apply network settings: '
+              '${errorText(error)}'));
       return;
     }
 

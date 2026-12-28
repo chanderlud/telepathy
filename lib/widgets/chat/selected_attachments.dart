@@ -18,11 +18,15 @@ class SelectedAttachments extends StatefulWidget {
 
 class _SelectedAttachmentsState extends State<SelectedAttachments> {
   final Map<String, bool> _hovered = {};
+  final Map<String, bool> _focused = {};
 
   @override
   Widget build(BuildContext context) {
     final chips = widget.attachments.map((attachment) {
       final name = attachment.$1;
+      final bool showsRemove = TpDensity.usesTouchTargets ||
+          (_hovered[name] ?? false) ||
+          (_focused[name] ?? false);
 
       return MouseRegion(
         onEnter: (_) => setState(() => _hovered[name] = true),
@@ -42,24 +46,46 @@ class _SelectedAttachmentsState extends State<SelectedAttachments> {
                 child: Text(name),
               ),
             ),
-            if (_hovered[name] ?? false)
-              Positioned(
-                right: 0,
-                child: TpPressable(
-                  semanticLabel: 'Remove attachment $name',
-                  borderRadius: BorderRadius.circular(context.tp.radii.lg),
-                  onPressed: () => widget.onRemove(name),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: context.tp.colors.bgRaised,
-                      borderRadius: BorderRadius.circular(10.0),
-                    ),
-                    child: TpIcon(
-                      TpIcons.trash,
-                      color: context.tp.colors.danger,
-                      size: 20,
+            Positioned(
+              right: 0,
+              child: Focus(
+                canRequestFocus: false,
+                skipTraversal: true,
+                onFocusChange: (focused) =>
+                    setState(() => _focused[name] = focused),
+                // Built even while it is hidden, so that the keyboard and a
+                // screen reader find it. Nothing hovers on a touch screen.
+                child: Opacity(
+                  opacity: showsRemove ? 1 : 0,
+                  alwaysIncludeSemantics: true,
+                  child: TpPressable(
+                    semanticLabel: 'Remove attachment $name',
+                    borderRadius: BorderRadius.circular(context.tp.radii.lg),
+                    onPressed: () => widget.onRemove(name),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: context.tp.colors.bgRaised,
+                        borderRadius: BorderRadius.circular(10.0),
+                      ),
+                      child: TpIcon(
+                        TpIcons.trash,
+                        color: context.tp.colors.danger,
+                        size: 20,
+                      ),
                     ),
                   ),
+                ),
+              ),
+            ),
+            if (!showsRemove)
+              // A touch screen on a desktop sends no hover, so a tap shows the
+              // button first. An IgnorePointer would keep a screen reader out
+              // too.
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  excludeFromSemantics: true,
+                  onTap: () => setState(() => _hovered[name] = true),
                 ),
               ),
           ],

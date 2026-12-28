@@ -83,7 +83,10 @@ class CoreEventHandler {
 
   /// Closes the prompt of an offer that ended.
   void _incomingCallClosed(int promptId) {
-    _promptClosed[promptId]?.complete();
+    final Completer<void>? closed = _promptClosed[promptId];
+    // The offer stays listed until its prompt has closed, so the backend can
+    // report its end again meanwhile.
+    if (closed != null && !closed.isCompleted) closed.complete();
   }
 
   Future<void> _callState(int callId, CallState state) async {
@@ -94,6 +97,9 @@ class CoreEventHandler {
 
     outgoingSoundHandle?.cancel();
     List<int> bytes;
+    // Whether the screen has moved on from what the sound is for. Loading the
+    // sound and starting it both take time.
+    bool Function() stale;
 
     switch (state) {
       case CallState_Connected():
@@ -102,9 +108,11 @@ class CoreEventHandler {
         if (!stateController.handleConnectedEvent()) {
           return;
         }
+        stale = () =>
+            stateController.callId != callId ||
+            stateController.callLifecycle != CallLifecycle.active;
         bytes = await readSeaBytes('connected');
-        if (stateController.callId != callId ||
-            stateController.callLifecycle != CallLifecycle.active) {
+        if (stale()) {
           return;
         }
       case CallState_Waiting():
@@ -128,10 +136,7 @@ class CoreEventHandler {
           return;
         }
         stateController.endOfCall();
-        bytes = await readSeaBytes('call_ended');
-
-        if (!localHangup &&
-            state.field0.isNotEmpty &&
+        if (state.field0.isNotEmpty &&
             navigatorKey.currentState != null &&
             navigatorKey.currentState!.mounted) {
           showErrorDialog(
@@ -139,13 +144,25 @@ class CoreEventHandler {
               state.field1 ? 'Call failed (remote)' : 'Call failed',
               state.field0);
         }
+
+        // The next call can be on screen by then, and nothing ended in it.
+        stale = () => stateController.hasLiveCall;
+        bytes = await readSeaBytes('call_ended');
+        if (stale()) {
+          return;
+        }
     }
 
-    otherSoundHandle = await playSoundEffect(
+    final FlutterSoundHandle? handle = await playSoundEffect(
       player: soundPlayer,
       bytes: bytes,
       sound: state is CallState_Connected ? 'connected' : 'call-ended',
     );
+    if (stale()) {
+      handle?.cancel();
+      return;
+    }
+    otherSoundHandle = handle;
   }
 
   /// The backend reports every event here, in order. A handler that throws

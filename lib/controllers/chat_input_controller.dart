@@ -1,12 +1,14 @@
 import 'dart:async';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:super_clipboard/super_clipboard.dart';
 import 'package:telepathy/app.dart';
 import 'package:telepathy/controllers/chat_controller.dart';
 import 'package:telepathy/core/utils/index.dart';
+import 'package:telepathy/ui/ui.dart';
 
 /// Reads the clipboard for a paste, or null where no clipboard is available.
 typedef ClipboardReaderSource = Future<ClipboardReader>? Function();
@@ -132,7 +134,11 @@ class ChatInputController {
   bool _onKeyEvent(KeyEvent event) {
     if (event is! KeyDownEvent) return false;
 
-    if (HardwareKeyboard.instance.isControlPressed &&
+    // In a browser Cmd+V arrives as a paste event.
+    final HardwareKeyboard keyboard = HardwareKeyboard.instance;
+    final bool command =
+        !kIsWeb && tpIsApple(defaultTargetPlatform) && keyboard.isMetaPressed;
+    if ((keyboard.isControlPressed || command) &&
         event.logicalKey == LogicalKeyboardKey.keyV) {
       final Future<ClipboardReader>? reading = readClipboard();
       if (reading == null) {

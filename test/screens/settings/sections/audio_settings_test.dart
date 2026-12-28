@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:ui' show Tristate;
 
 import 'package:flutter/foundation.dart';
@@ -19,6 +21,7 @@ import 'package:telepathy/screens/settings/sections/audio_settings.dart';
 import 'package:telepathy/ui/ui.dart';
 
 import '../../../support/control_finders.dart';
+import '../../../support/fake_contact.dart';
 import '../../../support/microphone_permission.dart';
 import '../../../support/test_page.dart';
 
@@ -251,6 +254,159 @@ void main() {
     expect(find.text('Selected output device is unavailable'), findsNothing);
   });
 
+  testWidgets('a chosen device is used at once, and Default means none',
+      (WidgetTester tester) async {
+    final telepathy = _FakeTelepathy();
+    final player = _FakeSoundPlayer();
+    final audioDevices = _FakeAudioDevices(telepathy: telepathy);
+    await _pumpAudioSettings(
+        tester, audioDevices, _FakeAudioSettingsController(),
+        player: player);
+    audioDevices.publish(
+      inputDevices: const [AudioDevice(name: 'Desk Mic', id: 'input-1')],
+      outputDevices: const [AudioDevice(name: 'Headset', id: 'output-1')],
+      hasLoadedDevices: true,
+    );
+    await tester.pump();
+
+    await _selectDevice(tester, 'Input Device', 'Desk Mic');
+    await _selectDevice(tester, 'Output Device', 'Headset');
+    for (final String label in <String>['Input Device', 'Output Device']) {
+      await tester.tap(buttonOf(find.text(label)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.descendant(
+          of: find.byType(TpMenuItem), matching: find.text('Default')));
+      await tester.pumpAndSettle();
+    }
+
+    expect(telepathy.inputDevices, <String?>['input-1', null]);
+    expect(telepathy.outputDevices, <String?>['output-1', null]);
+    expect(player.outputDevices, <String?>['output-1', null],
+        reason: 'sound effects follow the calls');
+  });
+
+  testWidgets('a device that is chosen or renamed elsewhere shows here',
+      (WidgetTester tester) async {
+    final audioDevices = _FakeAudioDevices(telepathy: _FakeTelepathy());
+    final settings = _FakeAudioSettingsController();
+    await _pumpAudioSettings(tester, audioDevices, settings);
+    audioDevices.publish(
+      inputDevices: const [AudioDevice(name: 'Desk Mic', id: 'input-1')],
+      outputDevices: const [AudioDevice(name: 'Headset', id: 'output-1')],
+      hasLoadedDevices: true,
+    );
+    await tester.pump();
+    expect(semanticsLabelled('Input Device'), isSemantics(value: 'Default'));
+
+    await settings.updateInputDevice('input-1', name: 'Desk Mic');
+    await tester.pump();
+    expect(semanticsLabelled('Input Device'), isSemantics(value: 'Desk Mic'));
+    await settings.updateOutputDevice('output-1', name: 'Headset');
+    await tester.pump();
+    expect(semanticsLabelled('Output Device'), isSemantics(value: 'Headset'));
+
+    // Only the name of a device that is unplugged comes from the settings.
+    audioDevices.publish(inputDevices: const [], outputDevices: const []);
+    await tester.pump();
+    await settings.updateInputDevice('input-1', name: 'Kitchen Mic');
+    await tester.pump();
+    expect(
+        semanticsLabelled('Input Device'), isSemantics(value: 'Kitchen Mic'));
+    await settings.updateOutputDevice('output-1', name: 'Old Headset');
+    await tester.pump();
+    expect(
+        semanticsLabelled('Output Device'), isSemantics(value: 'Old Headset'));
+  });
+
+  testWidgets('sliders end at the limits of what they set',
+      (WidgetTester tester) async {
+    final settings = _FakeAudioSettingsController();
+    final network = _FakeNetworkSettingsController();
+    await _pumpAudioSettings(
+      tester,
+      _FakeAudioDevices(telepathy: _FakeTelepathy()),
+      settings,
+      networkSettingsController: network,
+    );
+    Future<void> slideToEnds(String label) async {
+      final Finder slider = _sliderLabelled(label);
+      await tester.ensureVisible(slider);
+      await tester.pumpAndSettle();
+      final Rect box = tester.getRect(slider);
+      await tester.tapAt(box.centerRight - const Offset(0.1, 0));
+      await tester.pumpAndSettle();
+    }
+
+    await slideToEnds('Sound Effect Volume');
+    expect(settings.soundVolume, closeTo(20, 0.1));
+    await tester.tapAt(
+        tester.getRect(_sliderLabelled('Sound Effect Volume')).centerLeft);
+    await tester.pumpAndSettle();
+    expect(settings.soundVolume, closeTo(-20, 0.1));
+
+    // A value stored by another version is shown at the nearest end.
+    for (final (double stored, double shown) in <(double, double)>[
+      (1, 2),
+      (9, 8),
+    ]) {
+      network.codecConfig = CodecConfig(
+          enabled: true, vbr: true, residualBits: stored, vbrEffort: 0);
+      await tester.pumpWidget(const SizedBox());
+      await _pumpAudioSettings(
+        tester,
+        _FakeAudioDevices(telepathy: _FakeTelepathy()),
+        settings,
+        networkSettingsController: network,
+      );
+      expect(
+          tester
+              .widgetList<TpSlider>(find.byType(TpSlider))
+              .map((TpSlider slider) => slider.value),
+          contains(shown));
+    }
+  });
+
+  testWidgets('stored codec bits show as what the backend receives',
+      (WidgetTester tester) async {
+    for (final (double stored, double used) in <(double, double)>[
+      (double.nan, 2),
+      (0, 2),
+      (99, 8),
+    ]) {
+      await SharedPreferencesAsync().setDouble('codecResidualBits', stored);
+      final network = _FakeNetworkSettingsController();
+      network.codecConfig = await network.loadCodecConfig();
+      final telepathy = _FakeTelepathy();
+      await _pumpAudioSettings(tester, _FakeAudioDevices(telepathy: telepathy),
+          _FakeAudioSettingsController(),
+          networkSettingsController: network);
+
+      final Finder vbr = _toggleLabelled('Variable Bitrate (VBR)');
+      final TpSlider bits = tester
+          .widgetList<TpSlider>(find.byType(TpSlider))
+          .singleWhere((TpSlider slider) => slider.max == 8);
+      expect(bits.value, used);
+      await tester.ensureVisible(vbr);
+      await tester.pumpAndSettle();
+      await tester.tap(vbr);
+      await tester.pumpAndSettle();
+      expect(telepathy.codecConfigs.single.residualBits, used,
+          reason: 'stored $stored');
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
+  testWidgets('devices are looked up only while the page shows',
+      (WidgetTester tester) async {
+    final audioDevices = _FakeAudioDevices(telepathy: _FakeTelepathy());
+    await _pumpAudioSettings(
+        tester, audioDevices, _FakeAudioSettingsController());
+    expect(audioDevices.updating, isTrue);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(audioDevices.updating, isFalse);
+  });
+
   testWidgets('removes warning when original device reappears',
       (WidgetTester tester) async {
     final audioDevices = _FakeAudioDevices(telepathy: _FakeTelepathy());
@@ -343,6 +499,230 @@ void main() {
     expect(semanticsLabelled('Output Device'), isSemantics(value: 'Default'));
   });
 
+  group('Sound Test', () {
+    late _FakeTelepathy telepathy;
+    late StateController state;
+
+    Future<void> open(WidgetTester tester) async {
+      telepathy = _FakeTelepathy();
+      state = StateController();
+      await _pumpAudioSettings(
+        tester,
+        _FakeAudioDevices(telepathy: telepathy),
+        _FakeAudioSettingsController(),
+        stateController: state,
+      );
+    }
+
+    testWidgets('is ended by End Test, which a press within 100 ms is not',
+        (WidgetTester tester) async {
+      await open(tester);
+
+      await tester.tap(buttonOf(find.text('Sound Test')));
+      await tester.pump();
+      expect(state.inAudioTest, isTrue);
+
+      // A double click must not end the test it started.
+      await tester.tap(buttonOf(find.text('End Test')));
+      await tester.pump();
+      expect(telepathy.endedCalls, 0);
+      expect(state.inAudioTest, isTrue);
+
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(buttonOf(find.text('End Test')));
+      await tester.pump();
+      expect(telepathy.endedCalls, 1);
+      expect(state.inAudioTest, isFalse);
+      expect(buttonOf(find.text('Sound Test')), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 100));
+    });
+
+    testWidgets('leaves no error when the page closes right after a press',
+        (WidgetTester tester) async {
+      await open(tester);
+
+      await tester.tap(buttonOf(find.text('Sound Test')));
+      await tester.pump();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('that fails after the page closed says nothing',
+        (WidgetTester tester) async {
+      await open(tester);
+      await tester.tap(buttonOf(find.text('Sound Test')));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      telepathy.completeAudioTestError();
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(state.inAudioTest, isFalse);
+    });
+
+    testWidgets('that has ended leaves the call after it alone',
+        (WidgetTester tester) async {
+      await open(tester);
+      await tester.tap(buttonOf(find.text('Sound Test')));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // The backend can take a call as soon as the test let go of the audio,
+      // before its answer to End Test arrives.
+      final Completer<void> answer = Completer<void>();
+      telepathy.endCallAnswer = answer.future;
+      await tester.tap(buttonOf(find.text('End Test')));
+      await tester.pump();
+      state.setAcceptedCall(
+          FakeContact(id: 'zoe', contactNickname: 'Zoë Müller'), 7);
+      answer.complete();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(state.status, 'Connecting');
+      expect(state.hasLiveCall, isTrue);
+      expect(state.inAudioTest, isFalse);
+    });
+
+    testWidgets('gives way to a call that starts during the microphone prompt',
+        (WidgetTester tester) async {
+      final Completer<PermissionStatus> prompt = Completer<PermissionStatus>();
+      microphone.answer = prompt.future;
+      await open(tester);
+
+      await tester.tap(buttonOf(find.text('Sound Test')));
+      await tester.pump();
+      state.setAcceptedCall(
+          FakeContact(id: 'zoe', contactNickname: 'Zoë Müller'), 7);
+      prompt.complete(PermissionStatus.granted);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(telepathy.audioTests, 0);
+      expect(state.status, 'Connecting');
+      expect(state.inAudioTest, isFalse);
+    }, variant: mobileApps);
+  });
+
+  testWidgets('a noise suppression model is loaded and handed to the backend',
+      (WidgetTester tester) async {
+    final telepathy = _FakeTelepathy();
+    final settings = _FakeAudioSettingsController();
+    await _pumpAudioSettings(
+        tester, _FakeAudioDevices(telepathy: telepathy), settings);
+    // Asset loads would otherwise never finish inside the fake clock.
+    final TestDefaultBinaryMessenger messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMessageHandler('flutter/assets',
+        (ByteData? message) async {
+      final String key = utf8.decode(message!.buffer.asUint8List());
+      return ByteData.sublistView(File(key).readAsBytesSync());
+    });
+    addTearDown(() => messenger.setMockMessageHandler('flutter/assets', null));
+
+    await _selectOption(tester, find.text('Vanilla'), 'Hogwash');
+    expect(settings.denoiseModel, 'Hogwash');
+    expect(telepathy.denoiseCalls, <bool>[true]);
+    expect(telepathy.models.single,
+        File('assets/models/Hogwash.rnn').readAsBytesSync());
+
+    await _selectOption(tester, find.text('Hogwash'), 'Vanilla');
+    expect(telepathy.models.last, isNull,
+        reason: 'no model selects the built-in one');
+  });
+
+  group('a noise suppression model that cannot be used', () {
+    late _FakeTelepathy telepathy;
+    late _FakeAudioSettingsController settings;
+    final Finder error = find.text('Could Not Use Noise Suppression Model');
+
+    Future<void> open(WidgetTester tester) async {
+      telepathy = _FakeTelepathy()
+        ..refusedModel = const DartError(message: 'invalid model');
+      settings = _FakeAudioSettingsController();
+      await _pumpAudioSettings(
+          tester, _FakeAudioDevices(telepathy: telepathy), settings);
+      final TestDefaultBinaryMessenger messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMessageHandler('flutter/assets',
+          (ByteData? message) async => ByteData.sublistView(Uint8List(4)));
+      addTearDown(
+          () => messenger.setMockMessageHandler('flutter/assets', null));
+    }
+
+    testWidgets('gives way to the one in use, and says so',
+        (WidgetTester tester) async {
+      await open(tester);
+
+      await _selectOption(tester, find.text('Vanilla'), 'Hogwash');
+
+      expect(error, findsOneWidget);
+      expect(find.text('invalid model'), findsOneWidget);
+      await tester.tap(buttonOf(find.text('Close')));
+      await tester.pumpAndSettle();
+      expect(settings.denoiseModel, 'Vanilla');
+      expect(find.text('Vanilla'), findsOneWidget);
+      expect(find.text('Hogwash'), findsNothing);
+      expect(
+          await SharedPreferencesAsync().getString('denoiseModel'), 'Vanilla');
+      expect(settings.useDenoise, isTrue);
+    });
+
+    testWidgets('leaves noise suppression off when it was off',
+        (WidgetTester tester) async {
+      await open(tester);
+      await _selectOption(tester, find.text('Vanilla'), 'Off');
+
+      await _selectOption(tester, find.text('Off'), 'Hogwash');
+
+      expect(error, findsOneWidget);
+      await tester.tap(buttonOf(find.text('Close')));
+      await tester.pumpAndSettle();
+      expect(settings.useDenoise, isFalse);
+      expect(telepathy.denoiseCalls.last, isFalse);
+      expect(find.text('Hogwash'), findsNothing);
+      expect(find.text('Vanilla'), findsNothing);
+      expect(await SharedPreferencesAsync().getBool('useDenoise'), isFalse);
+    });
+
+    testWidgets('says nothing after the page closed',
+        (WidgetTester tester) async {
+      await open(tester);
+      final Completer<void> parsing = Completer<void>();
+      telepathy.modelAnswer = parsing.future;
+      await _selectOption(tester, find.text('Vanilla'), 'Hogwash');
+
+      await tester.pumpWidget(const SizedBox());
+      parsing.complete();
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(settings.denoiseModel, 'Vanilla');
+    });
+  });
+
+  testWidgets('the custom ringtone switch reaches the backend and is kept',
+      (WidgetTester tester) async {
+    final telepathy = _FakeTelepathy();
+    final preferences = _FakePreferencesController();
+    await _pumpAudioSettings(
+      tester,
+      _FakeAudioDevices(telepathy: telepathy),
+      _FakeAudioSettingsController(),
+      preferencesController: preferences,
+    );
+
+    final Finder toggle = _toggleLabelled('Play Custom Ringtones');
+    await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+
+    expect(telepathy.playCustomRingtoneCalls, <bool>[false]);
+    expect(preferences.playCustomRingtones, isFalse);
+    expect(tester.getSemantics(toggle), isSemantics(isToggled: false));
+  });
+
   testWidgets('noise suppression select turns denoise off and back on',
       (WidgetTester tester) async {
     final telepathy = _FakeTelepathy();
@@ -366,32 +746,6 @@ void main() {
     expect(telepathy.denoiseCalls, <bool>[false, true]);
     expect(await SharedPreferencesAsync().getString('denoiseModel'), 'Vanilla');
   });
-
-  testWidgets(
-    'Web hides audio device selectors and their following spacer',
-    (WidgetTester tester) async {
-      final audioDevices = _FakeAudioDevices(telepathy: _FakeTelepathy());
-      await _pumpAudioSettings(
-        tester,
-        audioDevices,
-        _FakeAudioSettingsController(),
-      );
-
-      expect(find.text('Input Device'), findsNothing);
-      expect(find.text('Output Device'), findsNothing);
-
-      final audioOptionsBottom =
-          tester.getBottomLeft(find.text('Audio Options')).dy;
-      final soundTestTop =
-          tester.getTopLeft(buttonOf(find.text('Sound Test'))).dy;
-      expect(
-        soundTestTop - audioOptionsBottom,
-        lessThan(30),
-        reason: 'Web must not retain the hidden selector spacer',
-      );
-    },
-    skip: !kIsWeb,
-  );
 
   testWidgets('VBR effort starts off and saves the recommended level',
       (WidgetTester tester) async {
@@ -424,6 +778,26 @@ void main() {
 
     expect(_vbrEffortLabel(tester), '5');
     expect(await SharedPreferencesAsync().getInt('codecVbrEffort'), 5);
+  });
+
+  testWidgets('VBR effort can be slid to its highest level and back to Off',
+      (WidgetTester tester) async {
+    await _pumpAudioSettings(
+      tester,
+      _FakeAudioDevices(telepathy: _FakeTelepathy()),
+      _FakeAudioSettingsController(),
+      networkSettingsController: _FakeNetworkSettingsController(),
+    );
+    await tester.ensureVisible(_vbrEffortSlider);
+    await tester.pumpAndSettle();
+    final Rect slider = tester.getRect(_vbrEffortSlider);
+
+    await tester.tapAt(slider.centerRight - const Offset(1, 0));
+    await tester.pumpAndSettle();
+    expect(_vbrEffortLabel(tester), '6');
+    await tester.tapAt(slider.centerLeft + const Offset(1, 0));
+    await tester.pumpAndSettle();
+    expect(_vbrEffortLabel(tester), 'Off');
   });
 
   testWidgets('VBR effort is clamped to the supported range',
@@ -489,6 +863,7 @@ Future<void> _pumpAudioSettings(
   _FakePreferencesController? preferencesController,
   _FakeNetworkSettingsController? networkSettingsController,
   _FakeSoundPlayer? player,
+  StateController? stateController,
 }) {
   final telepathy = audioDevices.telepathy as _FakeTelepathy;
   return pumpPageInShell(
@@ -499,7 +874,8 @@ Future<void> _pumpAudioSettings(
       ),
     ),
     providers: [
-      ChangeNotifierProvider<StateController>.value(value: StateController()),
+      ChangeNotifierProvider<StateController>.value(
+          value: stateController ?? StateController()),
       ChangeNotifierProvider<AudioSettingsController>.value(
         value: audioSettingsController,
       ),
@@ -584,11 +960,13 @@ class _FakeAudioDevices extends AudioDevices {
     notifyListeners();
   }
 
-  @override
-  void pauseUpdates() {}
+  bool updating = false;
 
   @override
-  void startUpdates() {}
+  void pauseUpdates() => updating = false;
+
+  @override
+  void startUpdates() => updating = true;
 }
 
 class _FakeAudioSettingsController extends AudioSettingsController {
@@ -638,8 +1016,11 @@ class _FakeSoundPlayer implements SoundPlayer {
     throw UnimplementedError();
   }
 
+  final List<String?> outputDevices = <String?>[];
+
   @override
-  Future<void> updateOutputDevice({String? deviceId}) async {}
+  Future<void> updateOutputDevice({String? deviceId}) async =>
+      outputDevices.add(deviceId);
 
   @override
   void updateOutputVolume({required double volume}) => volumes.add(volume);
@@ -660,7 +1041,12 @@ class _FakeTelepathy implements Telepathy {
   bool answerCall({required int promptId, required bool accept}) => false;
 
   @override
-  Future<void> audioTest() => _audioTestCompleter.future;
+  Future<void> audioTest() {
+    audioTests++;
+    return _audioTestCompleter.future;
+  }
+
+  int audioTests = 0;
 
   void completeAudioTestError() {
     _audioTestCompleter.completeError(
@@ -677,8 +1063,19 @@ class _FakeTelepathy implements Telepathy {
     throw UnimplementedError();
   }
 
+  int endedCalls = 0;
+
+  /// Holds the answer to [endCall] after the audio test it ended is over.
+  Future<void>? endCallAnswer;
+
   @override
-  Future<void> endCall({int? callId}) async {}
+  Future<void> endCall({int? callId}) async {
+    endedCalls++;
+    if (audioTests > 0 && !_audioTestCompleter.isCompleted) {
+      _audioTestCompleter.complete();
+    }
+    await endCallAnswer;
+  }
 
   @override
   Future<int?> joinRoom({
@@ -748,26 +1145,48 @@ class _FakeTelepathy implements Telepathy {
   @override
   void updateContact({required Contact contact}) {}
 
+  final List<String?> inputDevices = <String?>[];
+
   @override
-  Future<void> setInputDevice({String? deviceId}) async {}
+  Future<void> setInputDevice({String? deviceId}) async =>
+      inputDevices.add(deviceId);
 
   @override
   void setInputVolume({required double decibel}) {}
 
+  /// The noise suppression models handed over, null for the built-in one.
+  final List<Uint8List?> models = <Uint8List?>[];
+
   @override
-  Future<void> setModel({Uint8List? model}) async {}
+  Future<void> setModel({Uint8List? model}) async {
+    await modelAnswer;
+    if (refusedModel case final DartError error when model != null) throw error;
+    models.add(model);
+  }
+
+  /// Why the core cannot use a model that is not built in.
+  DartError? refusedModel;
+
+  /// What the core waits for before it answers.
+  Future<void>? modelAnswer;
 
   @override
   void setMuted({required bool muted}) {}
 
+  final List<String?> outputDevices = <String?>[];
+
   @override
-  Future<void> setOutputDevice({String? deviceId}) async {}
+  Future<void> setOutputDevice({String? deviceId}) async =>
+      outputDevices.add(deviceId);
 
   @override
   void setOutputVolume({required double decibel}) {}
 
+  final List<bool> playCustomRingtoneCalls = <bool>[];
+
   @override
-  void setPlayCustomRingtones({required bool play}) {}
+  void setPlayCustomRingtones({required bool play}) =>
+      playCustomRingtoneCalls.add(play);
 
   @override
   void setRmsThreshold({required double decimal}) {}

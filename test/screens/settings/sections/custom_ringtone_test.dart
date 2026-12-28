@@ -9,18 +9,29 @@ import 'package:cross_file/cross_file.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:provider/single_child_widget.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
+import 'package:telepathy/controllers/preferences_controller.dart';
 import 'package:telepathy/core/rust/frb_generated.dart';
+import 'package:telepathy/core/utils/console.dart';
 import 'package:telepathy/screens/settings/sections/audio_settings.dart';
 
+import '../../../support/app_shell_harness.dart';
 import '../../../support/control_finders.dart';
 import '../../../support/mock_app.dart';
 import '../../../support/native_rust_lib.dart';
+import '../../../support/refusing_preferences.dart';
 import '../../../support/ringtone_files.dart';
 
 /// Answers every pick with [picked]. It stands in for the platform picker,
 /// which has no implementation in widget tests.
 class _Picker extends FilePickerPlatform {
   PlatformFile? picked;
+
+  /// Keeps the picker open until it is completed.
+  Completer<PlatformFile?>? held;
 
   @override
   Future<PlatformFile?> pickFile({
@@ -35,8 +46,8 @@ class _Picker extends FilePickerPlatform {
     WindowsOptions windowsOptions = const WindowsOptions(),
     LinuxOptions linuxOptions = const LinuxOptions(),
     WebOptions webOptions = const WebOptions(),
-  }) async =>
-      picked;
+  }) =>
+      held?.future ?? Future<PlatformFile?>.value(picked);
 }
 
 /// A picked file, the way the desktop pickers report one.
@@ -140,6 +151,25 @@ void main() {
     expect(error, findsOneWidget);
   });
 
+  testWidgets('a ringtone deep in the folders is shown with its whole path',
+      (WidgetTester tester) async {
+    final MockApp app = await openAudioSettings(tester);
+    final Directory deep = Directory(
+        '${directory.path}/Musik/Klassische Klavierstücke/Ludwig van Beethoven')
+      ..createSync(recursive: true);
+    final File file = File('${deep.path}/Bagatelle Nr. 25 Für Elise.wav')
+      ..writeAsBytesSync(silentWav());
+
+    await pick(tester, file,
+        settled: () => app.preferences.customRingtoneFile != null);
+
+    expect(tester.takeException(), isNull);
+    final Rect path = tester.getRect(find.text(file.path));
+    expect(path.left, greaterThan(tester.getRect(button).right));
+    expect(path.right,
+        lessThanOrEqualTo(tester.getRect(find.byType(AudioSettings)).right));
+  });
+
   testWidgets('closing the picker without a file removes the ringtone',
       (WidgetTester tester) async {
     final MockApp app = await openAudioSettings(tester);
@@ -155,5 +185,70 @@ void main() {
     expect(app.telepathy.customRingtones.last, isNull);
     expect(find.text(good.path), findsNothing);
     expect(error, findsNothing);
+  });
+
+  testWidgets(
+      'a ringtone that cannot be removed is still shown, with the error',
+      (WidgetTester tester) async {
+    final MockApp app = await MockApp.create('empty');
+    SharedPreferencesAsyncPlatform.instance = RefusingPreferences()
+      ..refused.add('customRingtoneFile');
+    final PreferencesController preferences =
+        PreferencesController(options: SharedPreferencesAsync());
+    await preferences.init();
+    preferences.customRingtoneFile = '/music/Für Elise.wav';
+    await pumpInShell(
+      tester,
+      const SingleChildScrollView(
+        child: AudioSettings(constraints: BoxConstraints(maxWidth: 800)),
+      ),
+      providers: <SingleChildWidget>[
+        ...app.providers,
+        ChangeNotifierProvider<PreferencesController>.value(value: preferences),
+      ],
+      size: wideCanvas,
+    );
+    await settle(tester);
+
+    await pick(tester, null, settled: () => tester.any(error));
+
+    expect(error, findsOneWidget);
+    expect(find.text('The ringtone was not saved.'), findsOneWidget);
+    expect(find.text('/music/Für Elise.wav'), findsOneWidget);
+  });
+
+  testWidgets('one change at a time, and one that fails late is not reported',
+      (WidgetTester tester) async {
+    for (final bool leave in <bool>[false, true]) {
+      final MockApp app = await openAudioSettings(tester);
+      final File broken = File('${directory.path}/broken.wav')
+        ..writeAsStringSync('RIFF, but not really a sound');
+      final Completer<PlatformFile?> choosing =
+          picker.held = Completer<PlatformFile?>();
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pump();
+      expect(tester.getSemantics(button), isEnabledControl(false));
+
+      if (leave) await tester.pumpWidget(const SizedBox());
+      choosing.complete(_DiskFile(broken));
+      picker.held = null;
+      final int logged = console.logs.length;
+      for (int i = 0; i < 200 && console.logs.length == logged; i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump();
+      }
+      await tester.pump(const Duration(seconds: 1));
+
+      expect(tester.takeException(), isNull);
+      expect(app.preferences.customRingtoneFile, isNull);
+      expect(error, leave ? findsNothing : findsOneWidget);
+      if (!leave) {
+        await tester.tap(find.text('Close'));
+        await settle(tester);
+        expect(tester.getSemantics(button), isEnabledControl(true));
+      }
+    }
   });
 }

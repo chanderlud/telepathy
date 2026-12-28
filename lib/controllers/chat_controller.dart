@@ -194,10 +194,21 @@ class ChatStateController extends ChangeNotifier {
     return attachments.length < maxDraftFiles && used + size <= maxDraftBytes;
   }
 
-  /// Puts the time in front of the extension of [name].
-  String _uniqueName(String name) =>
-      '${p.withoutExtension(name)}-${DateTime.now().millisecondsSinceEpoch}'
-      '${p.extension(name)}';
+  /// Puts the time in front of the extension of [name], and a number after it
+  /// when another file in the draft was given the same name in that
+  /// millisecond.
+  String _uniqueName(String name) {
+    final String stem =
+        '${p.withoutExtension(name)}-${DateTime.now().millisecondsSinceEpoch}';
+    final String extension = p.extension(name);
+    String unique = '$stem$extension';
+    for (int copy = 1;
+        attachments.any((DraftAttachment other) => other.$1 == unique);
+        copy++) {
+      unique = '$stem-$copy$extension';
+    }
+    return unique;
+  }
 
   /// Counts a file of [size] bytes against what the contact [peerId] can have
   /// saved. Returns false when it does not fit.
@@ -305,8 +316,6 @@ class ChatStateController extends ChangeNotifier {
         text: rest,
         selection: TextSelection.collapsed(offset: rest.length),
       );
-    } else if (current == sentText) {
-      messageInput.clear();
     }
     notifyListeners();
   }

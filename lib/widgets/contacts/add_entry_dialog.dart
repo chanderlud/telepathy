@@ -239,7 +239,7 @@ class _AddContactFormState extends State<_AddContactForm> {
 
   Future<void> _pastePeerId() async {
     final String? text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
-    if (text == null || text.trim().isEmpty) return;
+    if (!mounted || text == null || text.trim().isEmpty) return;
     _peerIdInput.text = text.trim();
     setState(() => _error = null);
   }
@@ -396,6 +396,7 @@ class _AddRoomFormState extends State<_AddRoomForm> {
   Future<void> _pasteRoomDetails(ProfilesController profilesController) async {
     final String? text =
         (await Clipboard.getData(Clipboard.kTextPlain))?.text?.trim();
+    if (!mounted) return;
 
     if (text == null || text.isEmpty) {
       setState(() => _error = 'Clipboard does not contain any text');
@@ -612,7 +613,14 @@ class _MemberChip extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(label, style: context.tp.type.caption),
+          Flexible(
+            child: Text(
+              label,
+              style: context.tp.type.caption,
+              overflow: TextOverflow.ellipsis,
+              maxLines: 1,
+            ),
+          ),
           const SizedBox(width: 4),
           SizedBox.square(
             dimension: 24,

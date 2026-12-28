@@ -9,7 +9,10 @@ import 'dart:js_interop_unsafe';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:telepathy/core/utils/console.dart';
 import 'package:telepathy/core/utils/file_utils_web.dart';
+import 'package:telepathy/core/utils/io_shim_stub.dart';
+import 'package:telepathy/core/utils/shell_runner_web.dart';
 import 'package:web/web.dart' as web;
 
 @JS('HTMLAnchorElement.prototype')
@@ -65,5 +68,64 @@ void main() {
     );
 
     expect(downloadName, 'report.txt');
+  });
+
+  test('a download names its file, and leaves no link and no blob behind',
+      () async {
+    final originalClick = _anchorPrototype['click'];
+    addTearDown(() => _anchorPrototype['click'] = originalClick);
+    String? href;
+    _anchorPrototype['click'] = (() {
+      href =
+          (web.document.body!.lastElementChild! as web.HTMLAnchorElement).href;
+    }).toJS;
+
+    final file = await saveToDownloads(Uint8List.fromList([1]), 'notes.txt');
+
+    expect(file?.path, 'notes.txt');
+    expect(href, startsWith('blob:'));
+    expect(web.document.querySelector('a[download="notes.txt"]'), isNull);
+    await expectLater(web.window.fetch(href!.toJS).toDart, throwsA(anything),
+        reason: 'the blob is released once the download has started');
+  });
+
+  test('a download the browser refuses is logged and gives no file', () async {
+    final originalClick = _anchorPrototype['click'];
+    addTearDown(() => _anchorPrototype['click'] = originalClick);
+    _anchorPrototype['click'] = null;
+    console.logs.clear();
+
+    expect(await saveToDownloads(Uint8List(1), 'notes.txt'), isNull);
+    expect(console.logs.single.message, startsWith('Web download failed'));
+  });
+
+  test('there is no custom ringtone to store or to find', () async {
+    expect(await readStoredRingtone(), isNull);
+    expect(() => storeRingtone(Uint8List(1), beforeReplacing: () async {}),
+        throwsUnsupportedError);
+  });
+
+  test('no native platform is reported, and no shell command runs', () async {
+    expect(isDesktopPlatform, isFalse);
+    expect(<bool>[
+      Platform.isWindows,
+      Platform.isMacOS,
+      Platform.isLinux,
+      Platform.isAndroid,
+      Platform.isIOS,
+    ], everyElement(isFalse));
+
+    console.logs.clear();
+    await TelepathyShellRunner().run('xdg-open .');
+    await TelepathyShellRunner().runArguments('xdg-open', <String>['.']);
+    expect(console.logs, hasLength(2));
+  });
+
+  test('the folder of a file is the part before its last separator', () {
+    expect(File('downloads/2026/notes.txt').parent.path, 'downloads/2026');
+    expect(File(r'C:\Users\Zoë\notes.txt').parent.path, 'C:/Users/Zoë');
+    expect(File('/notes.txt').parent.path, '');
+    expect(File('notes.txt').parent.path, '');
+    expect(() => File('notes.txt').readAsBytes(), throwsUnsupportedError);
   });
 }

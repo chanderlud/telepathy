@@ -154,4 +154,152 @@ void main() {
           reason: 'the paste belonged to the earlier call');
     });
   }
+
+  group('Ctrl+V', () {
+    late int reads;
+    late Future<ClipboardReader>? Function() answer;
+
+    Future<ClipboardReader> image() async =>
+        ClipboardReader(<ClipboardDataReader>[
+          FakeClipboardItem.png('pasted.png', FakeClipboardFile.of(_png))
+        ]);
+
+    Future<_ComposerState> open(WidgetTester tester) async {
+      reads = 0;
+      answer = image;
+      await tester.pumpWidget(_Composer(readClipboard: () {
+        reads += 1;
+        return answer();
+      }));
+      final _ComposerState rig = tester.state(find.byType(_Composer));
+      rig.calls.setPendingContact(_ada);
+      rig.calls.setActiveContact(_ada);
+      await tester.pump();
+      return rig;
+    }
+
+    Future<void> paste(WidgetTester tester,
+        [LogicalKeyboardKey modifier = LogicalKeyboardKey.controlLeft]) async {
+      await tester.sendKeyDownEvent(modifier);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+      await tester.sendKeyUpEvent(modifier);
+      await tester.pump();
+    }
+
+    testWidgets('pastes once while the composer has focus, and not after',
+        (WidgetTester tester) async {
+      final _ComposerState rig = await open(tester);
+
+      await paste(tester);
+      expect(reads, 0, reason: 'the composer has no focus yet');
+
+      await tester.tap(find.byType(EditableText));
+      await tester.pump();
+      await paste(tester);
+      expect(reads, 1);
+      expect(rig.chat.attachments, hasLength(1));
+
+      // Losing and regaining focus must not listen twice.
+      rig.focus.unfocus();
+      await tester.pump();
+      await paste(tester);
+      expect(reads, 1, reason: 'the composer lost focus');
+      rig.focus.requestFocus();
+      await tester.pump();
+      await paste(tester);
+      expect(reads, 2);
+      expect(rig.chat.attachments, hasLength(2));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await paste(tester);
+      expect(reads, 2, reason: 'the composer is gone');
+    });
+
+    testWidgets('is the only key that reads the clipboard',
+        (WidgetTester tester) async {
+      final _ComposerState rig = await open(tester);
+      await tester.tap(find.byType(EditableText));
+      await tester.pump();
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      // Releasing V after Ctrl went down is not a paste.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+
+      expect(reads, 0);
+      expect(rig.chat.attachments, isEmpty);
+    });
+
+    testWidgets('can be Cmd+V on Apple platforms', (WidgetTester tester) async {
+      final _ComposerState rig = await open(tester);
+      await tester.tap(find.byType(EditableText));
+      await tester.pump();
+
+      await paste(tester, LogicalKeyboardKey.metaLeft);
+      expect(reads, 1);
+      expect(rig.chat.attachments, hasLength(1));
+    },
+        variant: const TargetPlatformVariant(
+            <TargetPlatform>{TargetPlatform.macOS, TargetPlatform.iOS}));
+
+    testWidgets('is not the logo key with V elsewhere',
+        (WidgetTester tester) async {
+      await open(tester);
+      await tester.tap(find.byType(EditableText));
+      await tester.pump();
+
+      await paste(tester, LogicalKeyboardKey.metaLeft);
+      expect(reads, 0);
+    },
+        variant: const TargetPlatformVariant(
+            <TargetPlatform>{TargetPlatform.linux, TargetPlatform.windows}));
+
+    testWidgets('attaches nothing where there is no clipboard',
+        (WidgetTester tester) async {
+      final _ComposerState rig = await open(tester);
+      answer = () => null;
+      await tester.tap(find.byType(EditableText));
+      await tester.pump();
+
+      await paste(tester);
+      expect(reads, 1);
+      expect(rig.chat.attachments, isEmpty);
+    });
+
+    testWidgets('leaves every other key to the text field',
+        (WidgetTester tester) async {
+      await open(tester);
+      await tester.tap(find.byType(EditableText));
+      await tester.pump();
+
+      // A desktop puts a character into the field only when no handler took
+      // its key.
+      expect(await tester.sendKeyEvent(LogicalKeyboardKey.keyH), isFalse);
+      expect(await tester.sendKeyEvent(LogicalKeyboardKey.keyV), isFalse);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      expect(await tester.sendKeyDownEvent(LogicalKeyboardKey.keyV), isTrue);
+      expect(await tester.sendKeyUpEvent(LogicalKeyboardKey.keyV), isFalse);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    });
+
+    testWidgets('attaches nothing when the clipboard cannot be read',
+        (WidgetTester tester) async {
+      final _ComposerState rig = await open(tester);
+      answer = () => Future<ClipboardReader>.error(
+          StateError('another app holds the clipboard'));
+      await tester.tap(find.byType(EditableText));
+      await tester.pump();
+
+      await paste(tester);
+      await tester.pump();
+
+      expect(rig.chat.attachments, isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+  });
 }
