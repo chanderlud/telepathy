@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import os
 import signal
@@ -654,6 +655,16 @@ def test_terminated_launcher_stops_its_tests_and_cleans_up(
 
 
 
+def _read_pids(path: Path) -> list[int]:
+    return [int(pid) for pid in path.read_text(encoding="utf-8").split()] if path.exists() else []
+
+
+def _kill_all(pids: list[int]) -> None:
+    for pid in pids:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+
+
 def _process_is_running(pid: int) -> bool:
     try:
         state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
@@ -662,49 +673,98 @@ def _process_is_running(pid: int) -> bool:
     return state not in {"Z", "X"}
 
 
-def _interrupt_once_started(started: Path) -> threading.Thread:
-    """Sends this process SIGTERM, as the launcher does, once the command has started.
-    The runner has installed its handler by then."""
+def _interrupt_once_started(started: Path, seconds: float = 0) -> threading.Thread:
+    """Sends this process SIGTERM, as the launcher does, once the command has started,
+    and goes on sending it for `seconds`. The runner has installed its handler by then."""
 
     def interrupt() -> None:
         while not started.exists():
             time.sleep(0.02)
         os.kill(os.getpid(), signal.SIGTERM)
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            time.sleep(0.001)
+            os.kill(os.getpid(), signal.SIGTERM)
 
     thread = threading.Thread(target=interrupt, daemon=True)
     thread.start()
     return thread
 
 
+@pytest.mark.parametrize("signals_for", [0, 0.4], ids=["one signal", "repeated signals"])
 @pytest.mark.parametrize(
-    "on_term",
-    ["", "trap '' TERM;"],
-    ids=["a command that stops", "a command that ignores SIGTERM"],
+    ("on_term", "worker_on_term"),
+    [("exit 143", "exit"), ("", ""), ("exit 143", "")],
+    ids=["all stop", "all ignore SIGTERM", "only the worker ignores SIGTERM"],
 )
 def test_interrupted_runner_leaves_nothing_of_its_command_running(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, on_term: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    on_term: str,
+    worker_on_term: str,
+    signals_for: float,
 ) -> None:
     monkeypatch.setattr("harness.namespace_runner._INTERRUPT_GRACE_SECONDS", 0.5)
+    if signals_for:
+        send_to_group = os.killpg
+
+        def interrupted_killpg(group: int, sent: signal.Signals) -> None:
+            os.kill(os.getpid(), signal.SIGTERM)
+            send_to_group(group, sent)
+
+        monkeypatch.setattr("harness.namespace_runner.os.killpg", interrupted_killpg)
     pids = tmp_path / "pids"
     started = tmp_path / "started"
     # Stands in for pytest with a worker: the worker must be stopped too.
     script = (
-        f"{on_term} sleep 300 & echo $! > '{pids}'; echo $$ >> '{pids}'; "
-        f"touch '{started}'; while true; do sleep 0.1; done"
+        f"(trap '{worker_on_term}' TERM; echo $BASHPID >> '{pids}'; touch '{started}'; "
+        "while true; do sleep 0.1; done) & "
+        f"trap '{on_term}' TERM; echo $$ >> '{pids}'; while true; do sleep 0.1; done"
     )
+    received = []
+    # Takes the signals that arrive once the runner has put the handlers back.
+    before = signal.signal(signal.SIGTERM, lambda *_: received.append(signal.SIGTERM))
     handlers = (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT))
-    interrupter = _interrupt_once_started(started)
+    interrupter = _interrupt_once_started(started, signals_for)
+    try:
+        with pytest.raises(RunnerInterrupted):
+            _run_owned_command(["bash", "-c", script], dict(os.environ))
+        handlers_after = (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT))
+        interrupter.join(timeout=5)
+        deadline = time.monotonic() + 2
+        while any(map(_process_is_running, _read_pids(pids))) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        survivors = [pid for pid in _read_pids(pids) if _process_is_running(pid)]
+    finally:
+        interrupter.join(timeout=5)
+        signal.signal(signal.SIGTERM, before)
+        _kill_all(_read_pids(pids))
 
-    with pytest.raises(RunnerInterrupted):
-        _run_owned_command(["bash", "-c", script], dict(os.environ))
+    assert survivors == []
+    assert handlers_after == handlers
 
-    interrupter.join(timeout=5)
-    deadline = time.monotonic() + 5
-    survivors = [int(pid) for pid in pids.read_text().split()]
-    while any(map(_process_is_running, survivors)) and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert [pid for pid in survivors if _process_is_running(pid)] == []
-    assert (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)) == handlers
+
+def test_signal_while_the_command_starts_stops_the_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pids = tmp_path / "pids"
+    start = subprocess.Popen
+
+    def start_and_interrupt(*args, **kwargs) -> subprocess.Popen:
+        process = start(*args, **kwargs)
+        pids.write_text(str(process.pid), encoding="utf-8")
+        os.kill(os.getpid(), signal.SIGTERM)
+        return process
+
+    monkeypatch.setattr("harness.namespace_runner.subprocess.Popen", start_and_interrupt)
+    try:
+        with pytest.raises(RunnerInterrupted):
+            _run_owned_command(["sleep", "300"], dict(os.environ))
+        survivors = [pid for pid in _read_pids(pids) if _process_is_running(pid)]
+    finally:
+        _kill_all(_read_pids(pids))
+
+    assert survivors == []
 
 
 def test_runner_returns_the_exit_status_of_its_command(tmp_path: Path) -> None:
