@@ -4513,6 +4513,8 @@ async fn a_member_saved_during_the_room_keeps_its_session_and_shows_its_end() {
     user.telepathy.end_call().await;
     sleep(Duration::from_secs(1)).await;
     assert_eq!(user.telepathy.session_id(&peer).await, session);
+    let ended = log_lines_containing(&["session_room_only_room_ended", &peer.to_string()]);
+    assert!(ended.len() <= 1, "the session keeps ending with the room");
 
     other.telepathy.shutdown().await;
     tokio::time::timeout(
