@@ -124,8 +124,9 @@ forwarding for the run, restores the prior sysctl value, removes the test loopba
 alias, restores artifact ownership to the sudo caller, captures logs, and stops
 Compose.
 
-A SIGINT or SIGTERM for the wrapper stops pytest first. Pytest gets 30 seconds to stop its
-CLIs and remove their network, and is then killed. A killed pytest can leave `ns-*`
+A SIGINT or SIGTERM for the wrapper stops pytest first. Pytest and the processes it
+started get 30 seconds to stop the CLIs and remove their network. What still runs then is
+killed, also a process whose parent has ended. A killed pytest can leave `ns-*`
 namespaces and their forwarding rules behind. The next run removes those it needs.
 
 `test_network.py` creates network namespaces of its own, so it needs root and is skipped

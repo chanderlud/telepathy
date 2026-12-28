@@ -742,7 +742,7 @@ def test_terminated_launcher_stops_its_tests_and_cleans_up(
     assert exit_status == status
     assert survivors == [], "the tests outlived their launcher"
     assert ("tests stopped" in lines) == tests_stop
-    killed = "were killed" in (tmp_path / "stderr").read_text(encoding="utf-8")
+    killed = "had to be killed" in (tmp_path / "stderr").read_text(encoding="utf-8")
     assert killed == (not tests_stop)
     assert list(tmp_path.glob("telepathy-*-tests-*")) == [], "the state folder is left"
     if launcher == "run-privileged.sh":
@@ -1256,7 +1256,92 @@ def test_launcher_does_not_wait_for_tests_that_bash_lost_track_of(
     assert exit_status == 143
     assert "tests stopped" in lines
     assert lines.count("waited a second") < 30, "the launcher waited out its grace period"
-    assert "were killed" not in (tmp_path / "stderr").read_text(encoding="utf-8")
+    assert "had to be killed" not in (tmp_path / "stderr").read_text(encoding="utf-8")
+    _nothing_is_left(tmp_path)
+
+
+@pytest.mark.parametrize("launcher", ALL_LAUNCHERS)
+def test_launcher_kills_what_its_tests_leave_running(tmp_path: Path, launcher: str) -> None:
+    """The tests end at SIGTERM and a process they started goes on. Its parent is gone by
+    then, so the launcher finds it only if it looked below the tests before the signal."""
+    _skip_if_launcher_refuses_root(launcher)
+    left_running = tmp_path / "left-running-pid"
+    log = tmp_path / "log"
+    command, environment, _ = _launcher_that_logs(
+        tmp_path,
+        launcher,
+        f"""( echo "$BASHPID" > "{left_running}"; while true; do /bin/sleep 0.1; done ) &\n"""
+        f"""trap 'echo "tests stopped" >> "{log}"; exit 143' TERM\n"""
+        f'while [[ ! -s "{left_running}" ]]; do /bin/sleep 0.01; done\n'
+        f'echo "one more runs" >> "{log}"\n'
+        "while true; do /bin/sleep 0.1; done",
+    )
+    # The launcher counts its grace period in sleeps of one second.
+    _write_fake_command(
+        tmp_path / "commands" / "sleep",
+        f'if [[ "$1" == 1 ]]; then echo "waited a second" >> "{log}"; fi\nexec /bin/sleep 0.01',
+    )
+
+    with (tmp_path / "stderr").open("wb") as stderr:
+        process = subprocess.Popen(
+            command, env=environment, stdout=subprocess.DEVNULL, stderr=stderr
+        )
+    try:
+        _wait_for_line(process, log, "one more runs")
+        process.send_signal(signal.SIGTERM)
+        exit_status = process.wait(timeout=30)
+        survivors = [pid for pid in _read_pids(left_running) if _process_is_running(pid)]
+    finally:
+        process.kill()
+        process.wait()
+        _kill_all(_read_pids(left_running))
+
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert exit_status == 143
+    assert "tests stopped" in lines
+    assert survivors == [], "a process of the tests outlived the launcher"
+    assert lines.count("waited a second") >= 30, "it was not given the grace period"
+    stderr_text = (tmp_path / "stderr").read_text(encoding="utf-8")
+    assert "the tests had to be killed after 30 seconds." in stderr_text
+    assert COMPOSE_DOWN in lines
+    _nothing_is_left(tmp_path)
+
+
+def test_namespace_launcher_kills_a_slirp4netns_that_ignores_its_signal(tmp_path: Path) -> None:
+    _skip_if_launcher_refuses_root("run-in-user-namespace.sh")
+    command, environment, log = _launcher_that_logs(tmp_path, "run-in-user-namespace.sh")
+    commands = tmp_path / "commands"
+    _write_fake_command(
+        commands / "slirp4netns",
+        f"""trap '' TERM INT\necho $$ > "{tmp_path}/slirp-pid"; echo ready >&3\n"""
+        "while true; do /bin/sleep 0.1; done",
+    )
+    # The launcher counts its grace period in sleeps of one second.
+    _write_fake_command(
+        commands / "sleep",
+        f'if [[ "$1" == 1 ]]; then echo "waited a second" >> "{log}"; fi\nexec /bin/sleep 0.01',
+    )
+
+    with (tmp_path / "stderr").open("wb") as stderr:
+        process = subprocess.Popen(
+            command, env=environment, stdout=subprocess.DEVNULL, stderr=stderr
+        )
+    try:
+        exit_status = process.wait(timeout=30)
+        survivors = [pid for pid in _read_pids(tmp_path / "slirp-pid") if _process_is_running(pid)]
+    finally:
+        process.kill()
+        process.wait()
+        _kill_all(_read_pids(tmp_path / "slirp-pid"))
+
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert exit_status == 0
+    assert "tests started" in lines
+    assert survivors == [], "slirp4netns outlived the launcher"
+    assert lines.count("waited a second") == 30
+    stderr_text = (tmp_path / "stderr").read_text(encoding="utf-8")
+    assert "slirp4netns had to be killed after 30 seconds." in stderr_text
+    assert COMPOSE_DOWN in lines
     _nothing_is_left(tmp_path)
 
 
