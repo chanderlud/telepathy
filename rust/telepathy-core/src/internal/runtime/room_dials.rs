@@ -435,24 +435,34 @@ mod tests {
     /// admitted has to be re-armed at once when its leg ends again.
     #[test]
     fn an_admission_starts_the_rearm_backoff_over() {
-        let peer = peers(1)[0];
+        let [peer, departed] = peers(2)[..] else {
+            unreachable!()
+        };
         let member = HashSet::from([peer]);
         let nobody = HashSet::new();
-        let desired = Some((1, member.clone()));
+        let both = HashSet::from([peer, departed]);
+        let desired = Some((1, both.clone()));
         let mut scheduler = RoomDialScheduler::default();
         let mut now = Instant::now();
-        scheduler.reconcile(desired.clone(), &nobody, &member, now);
+        scheduler.reconcile(desired.clone(), &nobody, &both, now);
         for _ in 0..10 {
             assert!(scheduler.rearm(peer, 1, now));
+            assert!(scheduler.rearm(departed, 1, now));
             now += LONGEST_BACKOFF;
         }
         assert!(scheduler.rearm(peer, 1, now));
+        assert!(scheduler.rearm(departed, 1, now));
 
-        scheduler.reconcile(desired.clone(), &member, &member, now);
-        scheduler.reconcile(desired, &nobody, &member, now);
+        scheduler.reconcile(desired.clone(), &member, &both, now);
+        scheduler.reconcile(desired, &nobody, &both, now);
 
         assert!(scheduler.rearm(peer, 1, now));
         assert!(!scheduler.rearm(peer, 1, now));
+        now += LONGEST_BACKOFF - Duration::from_millis(1);
+        assert!(
+            !scheduler.rearm(departed, 1, now),
+            "a member that stayed away keeps its backoff"
+        );
     }
 
     /// Every other member is away, and each dial to one runs to its limit.
