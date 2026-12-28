@@ -366,6 +366,36 @@ void main() {
     }
   });
 
+  testWidgets('stored codec bits show as what the backend receives',
+      (WidgetTester tester) async {
+    for (final (double stored, double used) in <(double, double)>[
+      (double.nan, 2),
+      (0, 2),
+      (99, 8),
+    ]) {
+      await SharedPreferencesAsync().setDouble('codecResidualBits', stored);
+      final network = _FakeNetworkSettingsController();
+      network.codecConfig = await network.loadCodecConfig();
+      final telepathy = _FakeTelepathy();
+      await _pumpAudioSettings(tester, _FakeAudioDevices(telepathy: telepathy),
+          _FakeAudioSettingsController(),
+          networkSettingsController: network);
+
+      final Finder vbr = _toggleLabelled('Variable Bitrate (VBR)');
+      final TpSlider bits = tester
+          .widgetList<TpSlider>(find.byType(TpSlider))
+          .singleWhere((TpSlider slider) => slider.max == 8);
+      expect(bits.value, used);
+      await tester.ensureVisible(vbr);
+      await tester.pumpAndSettle();
+      await tester.tap(vbr);
+      await tester.pumpAndSettle();
+      expect(telepathy.codecConfigs.single.residualBits, used,
+          reason: 'stored $stored');
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
   testWidgets('devices are looked up only while the page shows',
       (WidgetTester tester) async {
     final audioDevices = _FakeAudioDevices(telepathy: _FakeTelepathy());

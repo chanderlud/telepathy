@@ -416,8 +416,8 @@ class _AudioSettingsState extends State<AudioSettings> {
                   unawaited(audioSettingsController.updateSoundVolume(value));
                   player.updateOutputVolume(volume: value);
                 },
-                min: -20,
-                max: 20,
+                min: minSoundVolume,
+                max: maxSoundVolume,
                 label: '${soundVolume.toStringAsFixed(2)} db');
           },
         ),
@@ -445,8 +445,8 @@ class _AudioSettingsState extends State<AudioSettings> {
             final codecConfig = networkSettingsController.codecConfig;
             final bool codecEnabled = codecConfig.enabled;
             final bool codecVbr = codecConfig.vbr;
-            final double residualBits =
-                codecConfig.residualBits.clamp(2.0, 8.0).toDouble();
+            final double residualBits = codecConfig.residualBits
+                .clamp(minResidualBits, maxResidualBits);
             final int vbrEffort =
                 codecConfig.vbrEffort.clamp(0, maxVbrEffort).toInt();
             void updateCodec({
@@ -526,8 +526,8 @@ class _AudioSettingsState extends State<AudioSettings> {
                     style: TextStyle(fontSize: 18),
                   ),
                   TpSlider(
-                    min: 2.0,
-                    max: 8.0,
+                    min: minResidualBits,
+                    max: maxResidualBits,
                     value: residualBits,
                     label: residualBits.toStringAsFixed(1),
                     semanticLabel: 'Residual Bits',

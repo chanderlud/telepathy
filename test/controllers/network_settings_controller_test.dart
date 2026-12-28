@@ -239,6 +239,45 @@ void main() {
     expect((await controller.loadCodecConfig()).vbrEffort, 6);
   });
 
+  test('stored bits that no peer accepts become the ones the core would use',
+      () async {
+    for (final (double stored, double used) in <(double, double)>[
+      (double.nan, 2),
+      (double.negativeInfinity, 2),
+      (0, 2),
+      (1.9, 2),
+      (6.5, 6.5),
+      (8.1, 8),
+      (double.infinity, 8),
+    ]) {
+      await options.setDouble('codecResidualBits', stored);
+      expect((await controller.loadCodecConfig()).residualBits, used,
+          reason: '$stored');
+    }
+  });
+
+  test('stored overlay numbers that cannot be drawn become the default ones',
+      () async {
+    for (final double broken in <double>[double.nan, double.infinity]) {
+      await options.setDouble('overlayX', broken);
+      await options.setDouble('overlayY', broken);
+      await options.setDouble('overlayWidth', broken);
+      await options.setDouble('overlayHeight', broken);
+      final OverlayConfig loaded = await controller.loadOverlayConfig();
+      expect(
+          (loaded.x, loaded.y, loaded.width, loaded.height), (0, 0, 600, 38));
+    }
+
+    for (final (int stored, int used) in <(int, int)>[
+      (-4, 0),
+      (36, 36),
+      (900, 70),
+    ]) {
+      await options.setInt('overlayFontHeight', stored);
+      expect((await controller.loadOverlayConfig()).fontHeight, used);
+    }
+  });
+
   test('the overlay starts as the default one, and a saved one comes back',
       () async {
     final OverlayConfig fresh = await controller.loadOverlayConfig();

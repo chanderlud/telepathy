@@ -134,6 +134,38 @@ void main() {
     expect(notifications, 1);
   });
 
+  test('stored numbers no slider can reach are brought within its limits',
+      () async {
+    final SharedPreferencesAsync options = SharedPreferencesAsync();
+    for (final (double stored, (double, double, double, double) expected)
+        in <(double, (double, double, double, double))>[
+      (100, (15, 15, 20, 50)),
+      (double.infinity, (15, 15, 20, 50)),
+      (-100, (-15, -15, -20, -16)),
+      (double.negativeInfinity, (-15, -15, -20, -16)),
+      (double.nan, (0, 0, -10, -16)),
+      (7.5, (7.5, 7.5, 7.5, 7.5)),
+    ]) {
+      for (final String key in <String>[
+        'outputVolume',
+        'inputVolume',
+        'soundVolume',
+        'inputSensitivity',
+      ]) {
+        await options.setDouble(key, stored);
+      }
+
+      final controller = await load();
+
+      expect((
+        controller.outputVolume,
+        controller.inputVolume,
+        controller.soundVolume,
+        controller.inputSensitivity,
+      ), expected, reason: '$stored');
+    }
+  });
+
   test('a changed setting is announced, in use, and there after a restart',
       () async {
     final controller = await load();

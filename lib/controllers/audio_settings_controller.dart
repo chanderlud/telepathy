@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:telepathy/core/constants/audio_constants.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/lib.dart';
 import 'package:telepathy/core/utils/asset_loader.dart';
@@ -44,10 +45,20 @@ class AudioSettingsController with ChangeNotifier {
   AudioSettingsController({required this.options});
 
   Future<void> init() async {
-    outputVolume = await options.getDouble('outputVolume') ?? 0;
-    inputVolume = await options.getDouble('inputVolume') ?? 0;
-    soundVolume = await options.getDouble('soundVolume') ?? -10;
-    inputSensitivity = await options.getDouble('inputSensitivity') ?? -16;
+    outputVolume = withinLimits(await options.getDouble('outputVolume') ?? 0,
+        minCallVolume, maxCallVolume,
+        ifNaN: 0);
+    inputVolume = withinLimits(await options.getDouble('inputVolume') ?? 0,
+        minCallVolume, maxCallVolume,
+        ifNaN: 0);
+    soundVolume = withinLimits(await options.getDouble('soundVolume') ?? -10,
+        minSoundVolume, maxSoundVolume,
+        ifNaN: -10);
+    inputSensitivity = withinLimits(
+        await options.getDouble('inputSensitivity') ?? -16,
+        minInputSensitivity,
+        maxInputSensitivity,
+        ifNaN: -16);
     useDenoise = await options.getBool('useDenoise') ?? true;
     denoiseModel = await options.getString('denoiseModel') ?? 'Vanilla';
     outputDeviceId = await options.getString('outputDeviceId');

@@ -215,7 +215,12 @@ class NetworkSettingsController with ChangeNotifier {
     return CodecConfig(
       enabled: await options.getBool('codecEnabled') ?? true,
       vbr: await options.getBool('codecVbr') ?? true,
-      residualBits: await options.getDouble('codecResidualBits') ?? 5.0,
+      // The core takes a value that is not a number for the lowest one.
+      residualBits: withinLimits(
+          await options.getDouble('codecResidualBits') ?? 5.0,
+          minResidualBits,
+          maxResidualBits,
+          ifNaN: minResidualBits),
       vbrEffort: vbrEffort.clamp(0, maxVbrEffort),
     );
   }
@@ -227,8 +232,8 @@ class NetworkSettingsController with ChangeNotifier {
     double? residualBits,
     int? vbrEffort,
   }) async {
-    final double bits =
-        (residualBits ?? codecConfig.residualBits).clamp(2.0, 8.0);
+    final double bits = (residualBits ?? codecConfig.residualBits)
+        .clamp(minResidualBits, maxResidualBits);
     final CodecConfig updated = codecConfig = CodecConfig(
       enabled: enabled ?? codecConfig.enabled,
       vbr: vbr ?? codecConfig.vbr,
@@ -244,22 +249,28 @@ class NetworkSettingsController with ChangeNotifier {
     });
   }
 
+  /// The startup rounds these numbers, which fails for one that is not finite.
+  Future<double> _finite(String key, double fallback) async {
+    final double stored = await options.getDouble(key) ?? fallback;
+    return stored.isFinite ? stored : fallback;
+  }
+
   Future<OverlayConfig> loadOverlayConfig() async {
     try {
       return OverlayConfig(
         enabled:
             await options.getBool('overlayEnabled') ?? defaultOverlayEnabled,
-        x: await options.getDouble('overlayX') ?? defaultOverlayX,
-        y: await options.getDouble('overlayY') ?? defaultOverlayY,
-        width: await options.getDouble('overlayWidth') ?? defaultOverlayWidth,
-        height:
-            await options.getDouble('overlayHeight') ?? defaultOverlayHeight,
+        x: await _finite('overlayX', defaultOverlayX),
+        y: await _finite('overlayY', defaultOverlayY),
+        width: await _finite('overlayWidth', defaultOverlayWidth),
+        height: await _finite('overlayHeight', defaultOverlayHeight),
         fontFamily: await options.getString('overlayFontFamily') ??
             defaultOverlayFontFamily,
         fontColor: Color(await options.getInt('overlayFontColor') ??
             defaultOverlayFontColor),
-        fontHeight: await options.getInt('overlayFontHeight') ??
-            defaultOverlayFontHeight,
+        fontHeight: (await options.getInt('overlayFontHeight') ??
+                defaultOverlayFontHeight)
+            .clamp(0, maxOverlayFontHeight),
         backgroundColor: Color(await options.getInt('overlayBackgroundColor') ??
             defaultOverlayFontBackgroundColor),
       );

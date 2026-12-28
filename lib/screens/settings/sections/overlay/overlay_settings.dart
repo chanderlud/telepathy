@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/widgets.dart' hide Overlay;
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
+import 'package:telepathy/core/constants/overlay_constants.dart';
 import 'package:telepathy/screens/settings/sections/overlay/color_picker_dialog.dart';
 import 'package:telepathy/screens/settings/sections/overlay/overlay_position_widget.dart';
 import 'package:telepathy/core/rust/overlay.dart';
@@ -145,7 +146,7 @@ class OverlaySettingsState extends State<OverlaySettings> {
               setState(() {});
             },
             min: 0,
-            max: 70),
+            max: maxOverlayFontHeight.toDouble()),
         const SizedBox(height: 15),
         Row(
           children: [
