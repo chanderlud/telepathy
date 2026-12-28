@@ -671,4 +671,34 @@ mod tests {
         drop(receiver);
         assert!(sink.send(Bytes::new()).is_err());
     }
+
+    #[tokio::test]
+    async fn peers_accept_the_header_whatever_bits_the_frontend_sets() {
+        let controls = Arc::new(AudioControls::new(&crate::types::CodecConfig::default()));
+        let speaker = BlockedSpeaker {
+            release: kanal::unbounded().1,
+            entered: Arc::default(),
+        };
+        let host = MockAudioHost::new(MockAudioInput::default(), 48_000, speaker, 48_000);
+        let devices = AudioDevices::new(host, Arc::clone(&controls), &CallSlot::default());
+
+        let mut announced = Vec::new();
+        for bits in [
+            f32::NAN,
+            f32::NEG_INFINITY,
+            0.0,
+            1.9,
+            2.0,
+            6.5,
+            8.0,
+            8.1,
+            f32::INFINITY,
+        ] {
+            controls.set_codec_config(crate::types::CodecConfig::new(true, true, bits));
+            let plan = devices.plan_call_capture(None).await.unwrap();
+            assert!(plan.header().is_valid(), "{bits} bits: {:?}", plan.header());
+            announced.push(plan.header().residual_bits);
+        }
+        assert_eq!(announced, [2.0, 2.0, 2.0, 2.0, 2.0, 6.5, 8.0, 8.0, 8.0]);
+    }
 }
