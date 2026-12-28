@@ -298,6 +298,32 @@ void main() {
       expect(room.id, roomHash(peers: members));
     });
 
+    test('with a member ID the backend cannot read cost only that room',
+        () async {
+      final String friend = generateKeys().$1;
+      await _saveProfile('home',
+          contacts: jsonEncode(<String, Object?>{
+            'friend': {'nickname': 'Friend', 'peerId': friend},
+          }),
+          rooms: jsonEncode(<String, Object?>{
+            'before': {'nickname': 'Before', 'peerIds': members},
+            'unreadable': {
+              'nickname': 'Unreadable',
+              'peerIds': <String>[members.first, 'not a peer id']
+            },
+            'after': {
+              'nickname': 'After',
+              'peerIds': members.reversed.toList()
+            },
+          }));
+
+      final ProfilesController controller = await _start();
+
+      expect(controller.rooms.keys, <String>['before', 'after']);
+      expect(controller.contacts.values.single.nickname(), 'Friend');
+      expect(_warned('invalid room format for unreadable'), isTrue);
+    });
+
     test('that are not a JSON object mean no rooms', () async {
       for (final String damaged in <String>['not json', '[]', '7', '  ']) {
         await _saveProfile('home', rooms: damaged);
