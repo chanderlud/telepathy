@@ -1,0 +1,303 @@
+---
+title: Mutation and stress campaign, audio
+date: 2026-12-27
+module: telepathy-audio
+tags: [mutation-testing, fuzzing, audio, sea, codec, cpal, jitter-buffer, player]
+problem_type: runtime-error
+---
+
+# Mutation and stress campaign: audio
+
+Scope: all of `rust/telepathy-audio` and `rust/telepathy-core/src/internal/media`, at
+`a485f97b`. The machine has no sound device. Device behavior was tested through a cpal host
+whose callbacks the test runs (`src/devices/scripted_device.rs`).
+
+## Findings
+
+| ID | Kind | Severity | Where | Summary | Status |
+|---|---|---|---|---|---|
+| MS-AUDIO-01 | Bug | Low | `sea/codec/chunk.rs`, `encoder_vbr.rs` | VBR settings with short periods panic or write chunks the decoder refuses | Fixed |
+| MS-AUDIO-02 | Bug | High | core `media/audio.rs` | A call ends when the system moves its stream to another device | Fixed |
+| MS-AUDIO-03 | Bug | Medium | `player.rs` | A sound whose device is lost never ends and leaks its thread and stream | Fixed |
+| MS-AUDIO-04 | Bug | High | `sea/codec/encoder_base.rs` | Clipped audio puts the decoder out of step and plays as noise | Fixed |
+| MS-AUDIO-05 | Bug | Medium | `player.rs` | WAV metadata is played as audio, and float files become noise | Fixed |
+| MS-AUDIO-06 | Bug | Medium | `internal/traits.rs`, `io/input.rs` | A microphone with large callbacks or a high rate sends nothing | Fixed |
+| MS-AUDIO-07 | Bug | Low | core `media/connections.rs` | Late and repeated packets count as lost again | Fixed |
+| MS-AUDIO-08 | Bug | Low | `devices/cpal_host.rs` | The first frame of an underrun is never written, so the fade clicks | Fixed |
+| MS-AUDIO-09 | Bug | Low | core `media/call_audio.rs`, `room/controller.rs` | The iOS audio session is deactivated before the streams close | Suspected, fixed by reading |
+| MS-AUDIO-10 | Bug | Low | `sea/encoder.rs` | An unread frame counter overflows after 24.9 hours | Fixed |
+| MS-AUDIO-11 | Bug | Low | `io/mod.rs` | Two `unsafe impl`s rest on a claim about cpal that is no longer true | Fixed |
+| MS-AUDIO-12 | Bug | Medium | core `media/audio.rs` | The iOS speaker override passes a value that is not a port override | Suspected, open |
+| MS-AUDIO-14 | Bug | Medium | core `media/audio.rs` | On Windows a call still ends when the default device changes | Open |
+| MS-AUDIO-15 | Bug | Low | `player.rs` | WAV files with an extensible format are refused | Fixed |
+| MS-AUDIO-16 | Bug | Low | core `media/controls.rs`, `player.rs` | A volume that is not finite plays as noise and leaves open streams silent for good | Fixed |
+| MS-AUDIO-13 | Weak test | - | several | See [Tests](#tests) | Improved |
+
+Solution notes:
+[decoder out of step](../../solutions/runtime-errors/sea-decoder-loses-step-on-clipped-audio-2026-12-27.md) (01, 04),
+[device stream events](../../solutions/runtime-errors/device-stream-events-and-their-owner-2026-12-27.md) (02, 03, 09),
+[audio rings](../../solutions/runtime-errors/audio-rings-hold-time-not-samples-2026-12-27.md) (06, 07, 08),
+[WAV chunks](../../solutions/runtime-errors/wav-samples-outside-the-data-chunk-2026-12-27.md) (05, 15) and
+[levels](../../solutions/runtime-errors/audio-levels-without-a-finite-gain-2026-12-27.md) (16).
+
+### MS-AUDIO-01: VBR settings with short periods
+
+**Mechanism.** The serializer packs each width as `width - residual_size + 1` in two bits. The
+encoder first subtracts the side data from the bit budget, and with short periods or many
+channels it then picks widths below `residual_size - 1`. The offset went negative. A budget
+below zero also made the split of widths underflow in `usize`.
+
+**Trigger.** Any of 453 combinations of channels, period, bits and effort that
+`EncoderSettings::validate` accepts. The app cannot reach it with its current encoder settings.
+Calls and ringtones use one channel and periods of 20, and a peer chooses only the bits, from
+2 to 8. GLM swept that geometry on the reverted code, 854 settings, and found no failure. The
+security audit's hardening list asked whether the encoder can emit such widths.
+
+**Reproduction.** `sea_codec::vbr_chunks_decode_for_every_accepted_period_and_channel_count`
+failed for 453 settings: 353 on `cannot pack value` and 100 on `attempt to subtract with
+overflow`.
+
+**Fix.** `517a5142`. The header's residual size drops to one above the narrowest width, and
+the budget stops at zero. Decoders need no change.
+
+### MS-AUDIO-02: a moved stream ended the call
+
+**Mechanism.** cpal reports `DeviceChanged` after it has rerouted a stream that goes on. Its
+macOS backend sends it when the default output changes, and its iOS backend when a headset
+is unplugged. `is_stream_diagnostic` knew only `Xrun` and `RealtimeDenied`, so the call ended
+with an audio device error on both sides.
+
+**Reproduction.** The four `device_change` tests in `media::audio_streams` report the event
+through the harness host during a call and an audio test. All four failed. The peer saw
+`CallEnded("Audio device error", true)`.
+
+**Fix.** `259e55c8`. Not tried on macOS or iOS.
+
+### MS-AUDIO-03: a lost device kept its sound forever
+
+**Mechanism.** The player's error callback only logged. Its writer waits for room that only
+the data callback makes, and the task waits for `output_finished`, which only the data
+callback's fade sends. A lost device never calls back. A cancel ended the writer but not the
+task, so the stream stayed open.
+
+**Reproduction.** `player::tests::a_lost_device_ends_the_sound_and_closes_its_stream`: the
+stream was still open 10 s after `DeviceNotAvailable`.
+
+**Fix.** `f6201489`. Kimi reported the same mechanism as A2.
+
+### MS-AUDIO-04: the decoder lost step on clipped audio
+
+**Mechanism.** See the solution note. A second path led to the same result with a VBR effort
+above zero: when the guards refused every scale factor, the search returned its initial empty
+predictor and the residuals left in its scratch buffer. In one case those had five bits and
+were packed into four.
+
+**Trigger.** A microphone that clips, at the settings every call uses. Tones clipped at 1.5
+times full scale drifted from the third chunk, 30 ms into the tone. Before the fix, for 238
+tones from 100 Hz to 12 kHz over one second each at 5 bits:
+
+| Encoder | Clipped at | Tones that drifted | SNR of the first few |
+|---|---|---|---|
+| CBR | 2x | 33 | 7.1, -0.6, -1.5 and -2.8 dB |
+| CBR | 3x | 17 | 10.7, -1.2, -2.6 and -2.4 dB |
+| VBR, effort 0 | 2x | 27 | -0.4, -2.3, 8.0 and -1.3 dB |
+| VBR, effort 0 | 3x | 17 | 16.7, 0.4, -1.9 and -2.3 dB |
+
+After the fix no tone drifted in any of the 18 combinations of mode, bits and gain.
+
+**Reproduction.** `sea_codec::decoder_stays_in_step_with_the_encoder_on_clipped_tones`. The
+`encode` fuzz target found it first.
+
+**Fix.** `fc8ab0cb`. The output is unchanged while the weights stay in range: the older golden
+hashes still hold, and the CBR hashes of `every_layout_stays_in_step_and_keeps_its_output`
+are the same on `a485f97b`.
+
+### MS-AUDIO-05: WAV chunks
+
+**Mechanism.** The reader assumed a 44-byte header and took the rest of the file for samples.
+
+**Reproduction.** `player::tests::wav_samples_are_read_from_the_data_chunk_only` and
+`wav_files_without_a_usable_chunk_are_rejected`.
+
+**Fix.** `452b3b63`. A length of zero means the rest of the file, as in ffmpeg. Kimi reported
+it as A1.
+
+### MS-AUDIO-06: rings sized in samples
+
+**Mechanism.** See the solution note.
+
+**Trigger.** A callback of more than 2,400 frames, or a resampler request above that, which a
+384 kHz microphone reaches because calls resample it to 48 kHz. cpal says that ALSA hardware
+usually takes periods of 512 to 2,048 frames, so common devices stayed just inside the limit.
+
+**Reproduction.** `devices::cpal_host::tests::capture_delivers_all_audio_for_every_device_rate_and_callback_size`
+got no frame at all for six of seven devices. `playback_absorbs_a_burst_of_frames_at_every_device_rate`
+lost 1,920 samples at 96 kHz.
+
+**Fix.** `933ca7ec`.
+
+### MS-AUDIO-07: loss counted twice
+
+**Mechanism.** `pop_due` counts a gap when its turn comes. `audio_output` counted the packet
+again when `insert_audio` refused it, and it counted repeated packets that had been played.
+
+**Reproduction.** `media::connections::tests::packets_that_are_not_played_count_as_lost_once`,
+over a real loopback connection.
+
+**Fix.** `c076812b`. The figure is only shown.
+
+### MS-AUDIO-08: a click before each fade
+
+**Mechanism.** `while let (Some(frame), Some(sample)) = (frames.next(), samples.next())`
+evaluates both sides, so it consumed the frame after the last sample and left it unwritten.
+
+**Reproduction.** `devices::cpal_host::tests::playback_fades_in_and_out_around_an_underrun`.
+
+**Fix.** `4d451857`.
+
+### MS-AUDIO-09: iOS session teardown
+
+`CallAudio::stop` and `cleanup_room_controller` dropped the `AudioSession` while streams were
+open. Apple [documents](https://developer.apple.com/documentation/avfaudio/avaudiosession/setactive(_:options:))
+that this stops the running audio, deactivates the session and returns a busy error, so every
+hang-up would log a failure. `63f59c21` closes the streams first. Its message says wrongly
+that the session stays active. No iOS device or simulator was available, and other systems have no
+session to observe. Kimi reported the call half as MV1.
+
+### MS-AUDIO-10 and MS-AUDIO-11
+
+`d7e3c8d3` removes the encoder's and the decoder's frame counters. The mutants that broke them
+survived because nothing reads them. The encoder's `u32` panics after 24.9 hours in a build
+with overflow checks. `da4ab6a6` removes `SendStream`. cpal asserts at compile time that its
+stream is `Send` and `Sync` on every backend, and the wasm build compiles without the wrapper.
+
+### MS-AUDIO-12: iOS speaker override (open)
+
+`configure_audio_session` calls `overrideOutputAudioPort:` with 1. The only values of
+`AVAudioSessionPortOverride` are 0 for none and the four-character code `spkr`, so the call
+should fail, and its result is ignored. Calls would then play through the earpiece of an
+iPhone. The same functions pass `&error`, a shared reference, for an out-pointer that
+Objective-C writes to. Both need an iOS device to check. The right value is also a product
+decision, because an override to the speaker takes audio away from connected headphones.
+
+### MS-AUDIO-14: default device changes on Windows (open)
+
+WASAPI does not move a stream to the new default device. cpal reports `StreamInvalidated`,
+which means that the stream must be rebuilt, and the call ends. iOS reports the same after
+some route changes. Keeping the call needs code that reopens a stream during a call, which is
+a feature of its own. GLM pointed this out.
+
+### MS-AUDIO-15: extensible WAV formats
+
+ffmpeg and others write format code 0xFFFE for more than two channels and put the real code
+in the subformat. The reader refused these files. `wav_samples_are_read_from_the_data_chunk_only`
+covers 16-bit and float samples. WAV files with 24-bit samples are still refused.
+
+### MS-AUDIO-16: levels that are not finite
+
+The tooling area passed this on as MS-TOOLING-29, for the setters that the Flutter bridge
+reaches. The CLI refuses such a level itself since `bbf9321d`.
+
+| Setting | Infinity | NaN |
+|---|---|---|
+| Input volume | Full-scale noise for the peer | Silence |
+| Output volume | Full-scale noise, then NaN after the next level | Silence, also after the next level |
+| Threshold | The microphone goes quiet after 400 ms | Silence is always sent |
+
+**Trigger.** A broken stored setting. The sliders give finite values, so no normal use was
+found that reaches it.
+
+**Reproduction.** `media::controls::tests::a_level_without_a_finite_gain_is_refused_and_leaves_no_trace`
+failed with NaN for all three gains.
+
+**Fix.** `488639fa`. The sound player refuses such a volume too.
+
+## Candidates that are not findings
+
+- **Trailing bytes after a SEA chunk are ignored** (Kimi A3). They change no decoded sample
+  and no allocation, and the datagram size bounds them. Older versions accept them, so a
+  refusal would only turn playable audio into loss.
+- **audio-3** of the [2026-12-18 audit](../2026-12-18-network-race-audit/audio.md) was still
+  marked suspected in its table. It is fixed.
+  `player::tests::a_canceled_sound_ramps_down_from_its_last_frame_to_silence` reads the fade
+  from the device for callbacks of 1, 7 and 480 frames.
+- **A sound longer than 2^24 output frames has no fade-out**, because the player counts
+  frames in `f32`. That is 5.8 minutes at 48 kHz. The cancel fade still ends it without a
+  click.
+- **A volume set right after `play` returns** can still apply to that sound, whose worker
+  reads the volume when it starts.
+- **Samples lost after resampling count at the device's rate.** The figure is only shown.
+
+## Tests
+
+MS-AUDIO-13 covers tests that passed while the code under them was broken.
+
+- **SEA parser.** Its tests broke several rules in one frame, so a removed check went unnoticed.
+  They now change one field of a valid frame, or cut it at every length.
+- **SEA encoder.** Error bounds on single chunks cannot see drift. The layout and effort tests
+  compare the state in each header with the decoder and pin the output.
+- **cpal callbacks and the player.** Nothing ran them. The scripted device now drives fades,
+  underruns, all ten sample formats, device loss, volume and device selection.
+- **Jitter buffer, uplink, statistics and audio settings.** Most behavior had no unit test.
+- **Codec bits of the input builder.** The test used the default value, which hid a lost setting.
+
+## Surviving mutants
+
+These reasons come from reading the code, except where a run is named.
+
+| File | Mutants | Reason |
+|---|---|---|
+| `sea/codec/bits.rs` | `\|` to `^`, `reset_writer` removed | Equivalent. The bits do not overlap, and `finish_into` resets too |
+| `sea/codec/chunk.rs` `serialize_into` | Size arithmetic | Equivalent. It only reserves capacity |
+| `sea/codec/chunk.rs` `parse_into` | Boundaries of the length checks | Equivalent. A later section is then missing, and the frame is refused anyway |
+| `sea/codec/file.rs` | `scratch_capacities`, lines 243 and 245 | Capacity, and the condition of an internal assertion |
+| `sea/codec/decoder.rs` | Lines 38 and 39 | Unreachable. The output always has 480 samples |
+| `sea/codec/dqt.rs` | Lines 85 and 107 | Equivalent. The step rounds down to the same value, and `take` stops at the end of the table |
+| `sea/codec/encoder_base.rs` | Line 252 | Equivalent. It only ends a losing search early |
+| `sea/codec/encoder_vbr.rs` | Lines 144, 147, 178, 180 and 207 | Equivalent. They change shares that are zero or a count that is discarded |
+| `sea/codec/encoder_vbr.rs` | Lines 234 and 404 | A target of exactly one bit, and a tie between two equal errors |
+| `sea/codec/encoder_vbr_beam.rs` | Lines 160, 279, 309 and 315 | Equivalent. The caller discards the result, the window covers both, or symbols are unique |
+| `sea/codec/encoder_vbr_beam.rs` | Line 267, `len() - 2` to `len() / 2` | **Open.** The exhaustive comparison did not tell them apart |
+| `sea/codec/lms.rs` | Lines 25 and 49 | Equivalent. 4 - 2 is 4 / 2, and the sign is 1 or -1 |
+| `player.rs` | Lines 105, 524, 535, 562, 922, 925 and 927 | Equivalent. Wrapping, default values and boundaries where both sides agree |
+| `player.rs` | Line 659 | Changes only the ring's size, which no test measures |
+| `player.rs` | Line 700 | Announces the end of the fade early. The one-second wait after it hides that |
+| `internal/processor.rs` | Lines 217, 220, 239 and 244 | Log output, and adding a loss of zero |
+| `internal/thread.rs`, `error.rs` | wasm items | Not compiled on this platform |
+
+## Stress, fuzzing and sanitizers
+
+| Run | Duration | Result |
+|---|---|---|
+| Fuzz `encode`, first run | - | Found MS-AUDIO-04 |
+| Fuzz `encode`, after the fix | 601 s | 11,977 inputs, clean |
+| Fuzz `sea_frame` | 601 s | 1,809,382 inputs, clean |
+| Fuzz `sea_file` | 601 s | 855,434 inputs, clean |
+| Fuzz `wav` | 601 s | 243,565 inputs, clean |
+| Fuzz `wav`, with extensible formats | 301 s | 92,492 inputs, clean |
+| Random encoder layouts and signals | 300 s | 32,149 streams of 20 chunks, no drift |
+| `media::` unit tests in core, 50 times | 103 s | All passed |
+| `cpal_host`, `player` and `internal::traits`, 50 times | 196 s | All passed |
+| `media::` and `room::lifecycle` integration tests, 10 times | 703 s | All passed |
+| AddressSanitizer, audio crate | - | 195 of 195 |
+| ThreadSanitizer with a rebuilt `std`, audio crate | - | 197 of 197 |
+
+An earlier 50-times run failed seven times on a new test that assumed a volume change right
+after `play` could not reach that sound. The test was wrong and was corrected.
+
+Encode time per frame, the lowest of 200 alternating rounds on one core at a load of 8, by a
+separate program that links both versions. The repository's Criterion benchmark was not run.
+
+| Encoder at 5 bits | `a485f97b` | With the fixes |
+|---|---|---|
+| CBR | 16.2 us | 16.0 us |
+| VBR, effort 0 | 26.4 us | 26.3 us |
+| VBR, effort 2 | 127.6 us | 127.1 us |
+| VBR, effort 6 | 238.7 us | 235.7 us |
+
+## Not covered
+
+- Miri is not installed for the nightly toolchain here.
+- Nothing ran on iOS, macOS, Windows or in a browser. The wasm build was only type-checked.
+- `platform/web_audio.rs` was read but not mutated, because it compiles only for wasm.
+- No physical sound device was used.
