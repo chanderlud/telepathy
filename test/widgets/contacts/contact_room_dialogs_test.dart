@@ -542,6 +542,29 @@ void main() {
       expect(find.text('Room details copied'), findsNothing);
     });
 
+    testWidgets('a copy the system refuses is reported',
+        (WidgetTester tester) async {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform, (MethodCall call) async {
+        if (call.method == 'Clipboard.setData') {
+          throw PlatformException(code: 'clipboard', message: 'no clipboard');
+        }
+        return null;
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null));
+
+      await pumpRow(tester, RoomWidget(room: room));
+      await tester
+          .tap(buttonOf(find.bySemanticsLabel('Copy room details icon')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Copy failed'), findsOneWidget);
+      expect(find.text('Failed to copy room details to clipboard'),
+          findsOneWidget);
+      expect(find.text('Room details copied'), findsNothing);
+    });
+
     testWidgets('delete asks first: Cancel keeps the room, Delete removes it',
         (WidgetTester tester) async {
       await pumpRow(tester, RoomWidget(room: room));
