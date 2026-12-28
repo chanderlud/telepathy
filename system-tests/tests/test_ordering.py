@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 import conftest as system_conftest
 
 
@@ -48,3 +50,137 @@ def test_debug_artifact_payload_includes_order_seed() -> None:
     )
 
     assert payload["system_test_order_seed"] == "seed-alpha"
+
+
+def _attempt(nodeid: str, when: str, outcome: str, message: str = "") -> SimpleNamespace:
+    """One phase of one attempt, as pytest and pytest-rerunfailures report it."""
+    return SimpleNamespace(
+        nodeid=nodeid,
+        when=when,
+        outcome=outcome,
+        failed=outcome == "failed",
+        skipped=outcome == "skipped",
+        longrepr=SimpleNamespace(reprcrash=SimpleNamespace(message=message)),
+        longreprtext=message,
+        user_properties=[],
+    )
+
+
+def test_outcomes_tell_flaky_failed_skipped_and_passed_tests_apart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in ("RERUN_COUNTS", "RERUN_REASONS", "FINAL_OUTCOMES"):
+        monkeypatch.setattr(system_conftest, name, {})
+    attempts = [
+        ("tests/a.py::test_passes", "setup", "passed"),
+        ("tests/a.py::test_passes", "call", "passed"),
+        ("tests/a.py::test_passes", "teardown", "passed"),
+        ("tests/b.py::test_flaky", "call", "rerun", "AssertionError: no Connected in 20s\nmore"),
+        ("tests/b.py::test_flaky", "setup", "rerun", "\n\nOSError: [Errno 11] EAGAIN"),
+        ("tests/b.py::test_flaky", "setup", "passed"),
+        ("tests/b.py::test_flaky", "call", "passed"),
+        ("tests/c.py::test_fails", "call", "rerun", "first"),
+        ("tests/c.py::test_fails", "call", "rerun", "second"),
+        ("tests/c.py::test_fails", "call", "failed", "third"),
+        ("tests/d.py::test_teardown_fails", "call", "passed"),
+        ("tests/d.py::test_teardown_fails", "teardown", "failed", "CLI processes outlived their test"),
+        ("tests/e.py::test_skips", "setup", "skipped"),
+        ("tests/f.py::test_setup_fails", "setup", "failed", ""),
+    ]
+    for attempt in attempts:
+        system_conftest.pytest_runtest_logreport(_attempt(*attempt))
+
+    outcomes = system_conftest.build_test_outcomes("seed-7")
+
+    assert outcomes["order_seed"] == "seed-7"
+    assert outcomes["counts"] == {"passed": 1, "flaky": 1, "failed": 3, "skipped": 1}
+    assert outcomes["tests"] == [
+        {
+            "nodeid": "tests/a.py::test_passes",
+            "outcome": "passed",
+            "failed_attempts": 0,
+            "failure_reasons": [],
+        },
+        {
+            "nodeid": "tests/b.py::test_flaky",
+            "outcome": "flaky",
+            "failed_attempts": 2,
+            "failure_reasons": [
+                "call: AssertionError: no Connected in 20s",
+                "setup: OSError: [Errno 11] EAGAIN",
+            ],
+        },
+        {
+            "nodeid": "tests/c.py::test_fails",
+            "outcome": "failed",
+            "failed_attempts": 3,
+            "failure_reasons": ["call: first", "call: second", "call: third"],
+        },
+        {
+            "nodeid": "tests/d.py::test_teardown_fails",
+            "outcome": "failed",
+            "failed_attempts": 1,
+            "failure_reasons": ["teardown: CLI processes outlived their test"],
+        },
+        {
+            "nodeid": "tests/e.py::test_skips",
+            "outcome": "skipped",
+            "failed_attempts": 0,
+            "failure_reasons": [],
+        },
+        {
+            "nodeid": "tests/f.py::test_setup_fails",
+            "outcome": "failed",
+            "failed_attempts": 1,
+            "failure_reasons": ["setup: no failure message"],
+        },
+    ]
+
+
+def test_outcomes_count_a_test_that_only_reran_as_failed(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A worker that died left no final report for the test.
+    for name in ("RERUN_COUNTS", "RERUN_REASONS", "FINAL_OUTCOMES"):
+        monkeypatch.setattr(system_conftest, name, {})
+    long_message = "x" * 400
+    system_conftest.pytest_runtest_logreport(
+        _attempt("tests/g.py::test_worker_died", "call", "rerun", long_message)
+    )
+
+    outcomes = system_conftest.build_test_outcomes(None)
+
+    assert outcomes == {
+        "order_seed": None,
+        "counts": {"failed": 1},
+        "tests": [
+            {
+                "nodeid": "tests/g.py::test_worker_died",
+                "outcome": "failed",
+                "failed_attempts": 1,
+                "failure_reasons": ["call: " + "x" * 300],
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("raw", "workers"),
+    [(None, 16), ("", 16), ("  ", 16), ("0", 0), ("4", 4), (" 12 ", 12)],
+)
+def test_worker_count_comes_from_the_environment(raw: str | None, workers: int) -> None:
+    environment = {} if raw is None else {"SYSTEM_TEST_WORKERS": raw}
+
+    assert system_conftest.system_test_workers(environment) == workers
+
+
+@pytest.mark.parametrize("raw", ["-1", "four", "1.5"])
+def test_worker_count_that_is_not_a_count_is_refused(raw: str) -> None:
+    with pytest.raises(pytest.UsageError, match="SYSTEM_TEST_WORKERS must be a non-negative integer"):
+        system_conftest.system_test_workers({"SYSTEM_TEST_WORKERS": raw})
+
+
+def test_artifact_folder_name_keeps_only_safe_characters() -> None:
+    assert (
+        system_conftest._sanitize_nodeid("tests/test_rooms.py::test_zoë joins[iter-0-wan]")
+        == "tests_test_rooms.py__test_zoë_joins_iter-0-wan_"
+    )
+
