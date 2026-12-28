@@ -107,6 +107,9 @@ class NetworkSettingsController with ChangeNotifier {
     await _writes.settled;
   }
 
+  /// Hands every change that waits for its turn to the store at once.
+  void saveNow() => _writes.startWaiting();
+
   /// These settings apply from the moment they are chosen. One that cannot be
   /// saved is in use until the app quits, and the failure is only logged.
   Future<void> _save(String what, Future<void> Function() write) =>
@@ -116,7 +119,7 @@ class NetworkSettingsController with ChangeNotifier {
         } catch (error) {
           DebugConsole.error('Failed to save the $what settings: $error');
         }
-      });
+      }, repeatable: true);
 
   Future<AppliedNetworkSettings> _applyNetworkSettings(
     NetworkSettings settings, {

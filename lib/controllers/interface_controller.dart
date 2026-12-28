@@ -20,6 +20,9 @@ class InterfaceController with ChangeNotifier {
   /// Completes once every change made so far was written.
   Future<void> settled() => _writes.settled;
 
+  /// Hands every change that waits for its turn to the store at once.
+  void saveNow() => _writes.startWaiting();
+
   /// The color is in use at once. Writes take turns, because a store may
   /// finish two of them in either order, and one that fails is only logged.
   Future<void> setPrimaryColor(int color) {
@@ -31,6 +34,6 @@ class InterfaceController with ChangeNotifier {
       } catch (error) {
         DebugConsole.error('Failed to save the primary color: $error');
       }
-    });
+    }, repeatable: true);
   }
 }

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' hide Overlay;
 import 'package:provider/provider.dart';
 import 'package:telepathy/core/utils/index.dart';
@@ -7,7 +8,7 @@ import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/screens/home/home_page.dart';
 
 import 'package:telepathy/core/rust/flutter.dart';
-import 'package:telepathy/ui/shell/telepathy_shell.dart';
+import 'package:telepathy/ui/ui.dart';
 import 'package:window_manager/window_manager.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
@@ -19,7 +20,8 @@ class TelepathyApp extends StatefulWidget {
   State<StatefulWidget> createState() => _TelepathyAppState();
 }
 
-class _TelepathyAppState extends State<TelepathyApp> with WindowListener {
+class _TelepathyAppState extends State<TelepathyApp>
+    with WindowListener, WidgetsBindingObserver {
   /// How long the closing window waits for settings to be saved.
   static const Duration _maxSaveTime = Duration(seconds: 3);
 
@@ -28,6 +30,7 @@ class _TelepathyAppState extends State<TelepathyApp> with WindowListener {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (isDesktopPlatform) {
       windowManager.addListener(this);
       unawaited(_initWindow());
@@ -84,8 +87,25 @@ class _TelepathyAppState extends State<TelepathyApp> with WindowListener {
     await windowManager.setPreventClose(true);
   }
 
+  /// A phone can end the app without another word once it is not in front. The
+  /// desktop stores write one file, which two writes at once can damage, and a
+  /// closing window waits for them.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed ||
+        tpIsDesktop(defaultTargetPlatform)) {
+      return;
+    }
+    context.read<ProfilesController>().saveNow();
+    context.read<AudioSettingsController>().saveNow();
+    context.read<NetworkSettingsController>().saveNow();
+    context.read<PreferencesController>().saveNow();
+    context.read<InterfaceController>().saveNow();
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     if (isDesktopPlatform) {
       windowManager.removeListener(this);
     }

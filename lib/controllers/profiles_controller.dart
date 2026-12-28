@@ -9,6 +9,7 @@ import 'package:telepathy/core/rust/flutter/utils.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/core/utils/console.dart';
 import 'package:telepathy/core/utils/frontend_errors.dart';
+import 'package:telepathy/core/utils/turn_queue.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:uuid/uuid.dart';
 
@@ -75,7 +76,7 @@ class ProfilesController with ChangeNotifier {
 
   bool _initialized = false;
   bool _disposed = false;
-  Future<void> _operationQueue = Future<void>.value();
+  final TurnQueue _operations = TurnQueue();
 
   /// While [isSessionOnly], the profile index in preferences is left alone, so
   /// the saved profiles are still there on the next start.
@@ -253,7 +254,7 @@ class ProfilesController with ChangeNotifier {
 
     if (profile.contacts.remove(contactId) != null) {
       _safeNotifyListeners();
-      unawaited(_enqueue(() => _saveContactsFor(profile.id)));
+      unawaited(_enqueue(() => _saveContactsFor(profile.id), repeatable: true));
     }
   }
 
@@ -270,7 +271,7 @@ class ProfilesController with ChangeNotifier {
         telepathy.updateContact(contact: contact);
       }
       return _saveContactsFor(profile.id);
-    });
+    }, repeatable: true);
   }
 
   Room addRoom(String nickname, List<String> peerIds) {
@@ -291,7 +292,7 @@ class ProfilesController with ChangeNotifier {
 
     profile.rooms[room.id] = room;
     _safeNotifyListeners();
-    unawaited(_enqueue(() => _saveRoomsFor(profile.id)));
+    unawaited(_enqueue(() => _saveRoomsFor(profile.id), repeatable: true));
     return room;
   }
 
@@ -330,13 +331,13 @@ class ProfilesController with ChangeNotifier {
     }
 
     _safeNotifyListeners();
-    unawaited(_enqueue(() => _saveRoomsFor(profile.id)));
+    unawaited(_enqueue(() => _saveRoomsFor(profile.id), repeatable: true));
   }
 
   Future<void> saveRooms() {
     final String profileId = _currentProfile().id;
     _safeNotifyListeners();
-    return _enqueue(() => _saveRoomsFor(profileId));
+    return _enqueue(() => _saveRoomsFor(profileId), repeatable: true);
   }
 
   Future<String> createProfile(String nickname) {
@@ -813,19 +814,22 @@ class ProfilesController with ChangeNotifier {
   }
 
   /// Completes once every change made so far was written.
-  Future<void> settled() => _operationQueue;
+  Future<void> settled() => _operations.settled;
 
-  Future<T> _enqueue<T>(Future<T> Function() operation) {
-    final Future<T> result = _operationQueue.then((_) => operation());
+  /// Hands the contacts and rooms that wait to be saved to the store at once,
+  /// unless a change to the profiles is under way.
+  void saveNow() => _operations.startWaiting();
 
-    _operationQueue = result.then<void>(
+  Future<T> _enqueue<T>(Future<T> Function() operation,
+      {bool repeatable = false}) {
+    final Future<T> result = _operations.add(operation, repeatable: repeatable);
+    unawaited(result.then<void>(
       (_) {},
       onError: (Object error, StackTrace stackTrace) {
         DebugConsole.warn(
             'profile operation failed: ${errorText(error)}\n$stackTrace');
       },
-    );
-
+    ));
     return result;
   }
 

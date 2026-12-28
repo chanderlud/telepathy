@@ -150,6 +150,9 @@ class AudioSettingsController with ChangeNotifier {
   /// Completes once every change made so far was written.
   Future<void> settled() => _writes.settled;
 
+  /// Hands every change that waits for its turn to the store at once.
+  void saveNow() => _writes.startWaiting();
+
   /// A setting applies from the moment it is chosen. One that cannot be saved
   /// is in use until the app quits, and the failure is only logged. Writes
   /// take turns, because a store may finish two of them in either order.
@@ -159,7 +162,7 @@ class AudioSettingsController with ChangeNotifier {
         } catch (error) {
           DebugConsole.error('Failed to save an audio setting: $error');
         }
-      });
+      }, repeatable: true);
 
   Future<void> _setOptionalString(String key, String? value) {
     return value == null ? options.remove(key) : options.setString(key, value);

@@ -41,6 +41,9 @@ class PreferencesController with ChangeNotifier {
     await _switchWrites.settled;
   }
 
+  /// Hands every change that waits for its turn to the store at once.
+  void saveNow() => _switchWrites.startWaiting();
+
   /// A switch is in use from the moment it is flipped. Writes take turns,
   /// because a store may finish two of them in either order, and one that
   /// fails is only logged.
@@ -51,7 +54,7 @@ class PreferencesController with ChangeNotifier {
         } catch (error) {
           DebugConsole.error('Failed to save $key: $error');
         }
-      });
+      }, repeatable: true);
 
   Future<void> updatePlayCustomRingtones(bool play) {
     playCustomRingtones = play;

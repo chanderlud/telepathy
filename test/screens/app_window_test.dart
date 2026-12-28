@@ -78,6 +78,9 @@ class _SlowKeychain extends Fake implements FlutterSecureStorage {
   final Completer<void> disk = Completer<void>();
   final Map<String, String> records = <String, String>{};
 
+  /// How many writes were asked for.
+  int writes = 0;
+
   @override
   Future<void> write({
     required String key,
@@ -89,6 +92,7 @@ class _SlowKeychain extends Fake implements FlutterSecureStorage {
     AppleOptions? mOptions,
     WindowsOptions? wOptions,
   }) async {
+    writes++;
     await disk.future;
     records[key] = value!;
   }
@@ -262,6 +266,99 @@ void main() {
         expect(windowMethods().last, 'close');
       });
     }
+
+    const TargetPlatformVariant phones = TargetPlatformVariant(
+        <TargetPlatform>{TargetPlatform.android, TargetPlatform.iOS});
+    for (final AppLifecycleState state in <AppLifecycleState>[
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+      AppLifecycleState.detached,
+    ]) {
+      testWidgets('go out when a phone app becomes ${state.name}',
+          (WidgetTester tester) async {
+        await start(tester);
+        for (final void Function() change in twoChanges.values) {
+          change();
+        }
+        await tester.pump();
+        expect(store.waiting, hasLength(twoChanges.length),
+            reason: 'one write of each kind is with the store');
+        addTearDown(() => tester.binding
+            .handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+
+        tester.binding.handleAppLifecycleStateChanged(state);
+        await tester.pump();
+
+        expect(
+            store.waiting,
+            unorderedEquals(<String>[
+              for (final String key in <String>[
+                'outputVolume',
+                'efficiencyMode',
+                'primaryColor',
+                'codecEnabled',
+              ]) ...<String>[key, key],
+            ]),
+            reason: 'the system may end the app before a slow write is done');
+
+        // An older write that ends last does not win, if the app lives on.
+        while (store.waiting.isNotEmpty) {
+          store.finishNewest();
+          await tester.pump();
+        }
+        store.parking = false;
+        final SharedPreferencesAsync options = SharedPreferencesAsync();
+        expect(await options.getDouble('outputVolume'), 9);
+        expect(await options.getBool('efficiencyMode'), isFalse);
+        expect(await options.getInt('primaryColor'), 0xFFEF4444);
+        expect(await options.getDouble('codecResidualBits'), 7);
+      }, variant: phones);
+    }
+
+    testWidgets('go out for a new room when a phone app is left',
+        (WidgetTester tester) async {
+      final _SlowKeychain keychain = _SlowKeychain();
+      late final ProfilesController profiles;
+      await startApp(tester, settings: (MockApp app) async {
+        profiles =
+            _PresetProfiles(app.options, storage: keychain, sessionOnly: false);
+        return <SingleChildWidget>[
+          ChangeNotifierProvider<ProfilesController>.value(value: profiles),
+        ];
+      });
+      profiles
+        ..addRoom('Friday Retro', <String>['peer-ada'])
+        ..addRoom('Compilers 101', <String>['peer-grace']);
+      await tester.pump();
+      expect(keychain.writes, 1);
+      addTearDown(() => tester.binding
+          .handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      expect(keychain.writes, 2);
+
+      keychain.disk.complete();
+      await tester.pump();
+      expect(keychain.records.values.single, contains('Compilers 101'));
+    }, variant: phones);
+
+    testWidgets('keep their turn when a desktop window loses the focus',
+        (WidgetTester tester) async {
+      await start(tester);
+      twoChanges['a volume']!();
+      await tester.pump();
+      addTearDown(() => tester.binding
+          .handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+
+      expect(store.waiting, <String>['outputVolume'],
+          reason: 'two writes at once can damage the file they share');
+      store.parking = false;
+      store.finish('outputVolume');
+    }, variant: TargetPlatformVariant.desktop());
 
     testWidgets('hold the window open for a new room too',
         (WidgetTester tester) async {
