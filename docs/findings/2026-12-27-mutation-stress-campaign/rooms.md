@@ -30,7 +30,7 @@ Base: `origin/master` a485f97b. Branch: `codex/msc-rooms`. Scope: `internal/room
 | MS-ROOMS-11 | Weak test | Low | Fixed | The frame limit test built its own codec |
 | MS-ROOMS-12 | Flaky test | Low | Fixed | A room leg test waited for one of two events that race |
 | MS-ROOMS-13 | Flaky test | Low | Open | A relay test gives the relay ten seconds, which a starved machine can exceed |
-| MS-ROOMS-14 | Growth | Low | Suspected | Room joins and leaves pile up while the frontend answers nothing |
+| MS-ROOMS-14 | Growth | Medium | Fixed | A room member that joins and leaves again and again fills the memory while the frontend answers nothing |
 | MS-ROOMS-15 | Bug | Low | Fixed | A contact that is started right after its session ended is never dialed |
 | MS-ROOMS-16 | Bug | Low | Fixed | A room keeps a member whose session stops at the moment of its admission |
 | MS-ROOMS-17 | Bug | Medium | Fixed | A room that ends because its manager lifetime does is not reported |
@@ -225,10 +225,31 @@ what the test is about, so it could go, but a longer one alone would hide a real
 
 ### MS-ROOMS-14: room events for a frontend that answers nothing
 
-Read, not reproduced. A `RoomJoin` or `RoomLeave` that the frontend has not answered is kept until the
-room ends (`emit_until` in `frontend_events.rs`). A member can join and leave as fast as one
-negotiation takes. It needs a frontend that has stopped, so the app is unusable by then, and leaving the
-room frees everything.
+**Location.** `emit_until` and `dispatch` in `frontend_events.rs`, `RoomController::observe`.
+
+**Mechanism.** A `Connected`, `RoomJoin` or `RoomLeave` that the frontend had not answered was kept until
+the room ended. Nothing limited their number.
+
+**Who can cause it.** One member of the room, with a client that joins and leaves again and again. The
+user's own actions cannot, because leaving the room frees everything. A scripted member on loopback
+reached these rates against a debug build:
+
+| Member | Joins and leaves | Events per second |
+|---|---|---|
+| A saved contact, on one session | 850 per second | 2,560 |
+| No contact, with a new connection for each | 65 per second | 196 |
+
+Each round takes at least one round trip, so a member that is 50 ms away reaches about 20 per second. The
+frontend also has to be stopped. One that runs answers a join or a leave at once.
+
+**Reproduction.** A review emitted 100,000 joins and leaves to a frontend that answers nothing. The
+memory grew by 115 MB, 1,148 bytes for each event. At 2,560 events a second that is 2.9 MB a second.
+
+**Fix.** 5de8ee47. While one state of a member is unanswered, only the latest one waits, and the same
+holds for the room's `Connected`. The largest room keeps at most 513 states. The tests check the bound,
+the last state of each member after waking up and that nothing follows the end of the room.
+[Write-up](../../solutions/runtime-errors/room-events-pile-up-for-a-stopped-frontend-2026-12-28.md).
+
 ### MS-ROOMS-15: a start right after a session ended is dropped
 
 **Location.** `Iteration::dial` in `runtime/manager/iteration.rs`, `begin_direct_attempt` in
@@ -275,8 +296,15 @@ fault. `telepathy-cli` can do it at any time.
 
 **Reproduction.** `a_room_that_ends_with_its_manager_lifetime_is_reported` counted no `CallEnded`.
 
-**Fix.** 3222f4f4. [Write-up](../../solutions/runtime-errors/room-that-ends-with-its-manager-is-not-reported-2026-12-28.md).
+**Fix.** 3222f4f4 and 62a32155. [Write-up](../../solutions/runtime-errors/room-that-ends-with-its-manager-is-not-reported-2026-12-28.md).
 A shutdown during a room now reports the end of the room as well.
+
+**The first fix was incomplete.** `reset_active` runs in the drain of each manager lifetime and once more in
+the shutdown. A second call found the room cancelled by the first, took that for a hang-up and cleared
+the mark, so a room whose controller was still closing the microphone ended unreported. A review found
+it. The mark now stays. `a_room_reports_its_end_once_unless_the_user_hung_up_first` goes through the
+orders of the calls and of a hang-up, and `a_room_that_closes_slowly_reports_its_end_once_at_shutdown`
+holds the microphone across two lifetimes and the shutdown.
 
 ### MS-ROOMS-18: a room member saved as a contact stays online
 
@@ -402,11 +430,12 @@ ten of the constants are caught or stop the tests from compiling. The seven othe
 
 ### Mutants of the later fixes
 
-Eleven changes to the fixes of MS-ROOMS-15, 17 and 18 were built by hand, and nine are caught. Two are
-not.
+Eleven changes to the first fixes of MS-ROOMS-15, 17 and 18 were built by hand, and nine were caught. A
+review found two more that passed, the lost mark of MS-ROOMS-17 and the handshake of MS-ROOMS-16 without
+`admission_receiver.close()`. It also found that the test for a failed dial passed without the fix.
+Fourteen changes to the code after the review were built, among them those two and the attempt of a
+failed dial held until its function returns, and all are caught. One of the first eleven is left.
 
-- Holding the attempt of a failed dial until its function returns. The gap is a few microseconds, and 300
-  retries did not meet it.
 - Reporting `Inactive` also for a session that was replaced or removed, in `initialize_session`. The
   directory suppresses it when the peer has another session. The condition is older than this branch and
   belongs to the area of the sessions. Open.
@@ -434,6 +463,8 @@ not.
 
 ## Not covered
 
+- Session statuses for a stopped frontend. The core keeps one per peer, but it has already posted the older
+  ones to Dart, so a contact that reconnects again and again may still fill Dart's queue. Read, not measured.
 - The browser build. `web_task` in `runtime/mod.rs` and the microphone check in `start_call_with_operation`
   are not compiled here, so their mutants never ran.
 - The interleavings of MS-ROOMS-05 and MS-ROOMS-16 with two real clients.

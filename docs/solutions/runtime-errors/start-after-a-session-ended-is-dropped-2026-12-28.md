@@ -46,4 +46,5 @@ everything the worker has reported.
 ## Tests
 
 - `contact_removal::a_start_right_after_a_session_ended_dials_again`
-- `contact_removal::a_start_right_after_a_failed_dial_dials_again`
+- `runtime::manager::iteration::tests::a_start_right_after_a_failed_dial_is_dialed_once_the_worker_exits`
+  holds the worker after `Inactive` and lets the real manager loop take the start

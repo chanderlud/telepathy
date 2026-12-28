@@ -39,5 +39,7 @@ Close the channel and read it again before giving up.
 
 ## Tests
 
-`session::room_handshake::tests::a_member_whose_session_stops_at_its_admission_leaves_the_room`
-plays the controller, so both events are ready when the handshake looks.
+- `session::room_handshake::tests::a_member_whose_session_stops_at_its_admission_leaves_the_room`
+  plays the controller, so both events are ready when the handshake looks.
+- `session::room_handshake::tests::an_admission_that_races_with_the_end_of_a_session_is_refused_or_undone`
+- `room::tests::an_admission_that_nobody_takes_leaves_the_room_as_it_was`
