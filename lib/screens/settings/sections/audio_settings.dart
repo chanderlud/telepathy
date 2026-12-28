@@ -368,12 +368,16 @@ class _AudioSettingsState extends State<AudioSettings> {
                 onPressed: _changingRingtone
                     ? null
                     : () => _changeCustomRingtone(telepathy)),
-            Selector<PreferencesController, String?>(
-              selector: (context, controller) => controller.customRingtoneFile,
-              builder: (BuildContext context, String? customRingtoneFile, _) {
-                return Text(customRingtoneFile ?? '',
-                    style: const TextStyle(fontSize: 16));
-              },
+            const SizedBox(width: 10),
+            Flexible(
+              child: Selector<PreferencesController, String?>(
+                selector: (context, controller) =>
+                    controller.customRingtoneFile,
+                builder: (BuildContext context, String? customRingtoneFile, _) {
+                  return Text(customRingtoneFile ?? '',
+                      style: const TextStyle(fontSize: 16));
+                },
+              ),
             ),
           ],
         ),

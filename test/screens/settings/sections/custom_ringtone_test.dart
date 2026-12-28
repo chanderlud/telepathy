@@ -144,6 +144,25 @@ void main() {
     expect(error, findsOneWidget);
   });
 
+  testWidgets('a ringtone deep in the folders is shown with its whole path',
+      (WidgetTester tester) async {
+    final MockApp app = await openAudioSettings(tester);
+    final Directory deep = Directory(
+        '${directory.path}/Musik/Klassische Klavierstücke/Ludwig van Beethoven')
+      ..createSync(recursive: true);
+    final File file = File('${deep.path}/Bagatelle Nr. 25 Für Elise.wav')
+      ..writeAsBytesSync(silentWav());
+
+    await pick(tester, file,
+        settled: () => app.preferences.customRingtoneFile != null);
+
+    expect(tester.takeException(), isNull);
+    final Rect path = tester.getRect(find.text(file.path));
+    expect(path.left, greaterThan(tester.getRect(button).right));
+    expect(path.right,
+        lessThanOrEqualTo(tester.getRect(find.byType(AudioSettings)).right));
+  });
+
   testWidgets('closing the picker without a file removes the ringtone',
       (WidgetTester tester) async {
     final MockApp app = await openAudioSettings(tester);
