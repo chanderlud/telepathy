@@ -42,7 +42,8 @@ class _SelectedAttachmentsState extends State<SelectedAttachments> {
                 child: Text(name),
               ),
             ),
-            if (_hovered[name] ?? false)
+            // Nothing hovers on a touch screen, so the button always shows there.
+            if (TpDensity.usesTouchTargets || (_hovered[name] ?? false))
               Positioned(
                 right: 0,
                 child: TpPressable(
