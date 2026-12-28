@@ -8,6 +8,7 @@ import 'package:shared_preferences_platform_interface/in_memory_shared_preferenc
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:telepathy/controllers/audio_settings_controller.dart';
 import 'package:telepathy/core/rust/flutter.dart';
+import 'package:telepathy/core/rust/types.dart';
 
 import '../support/scripted_backend.dart';
 
@@ -18,11 +19,15 @@ class _ModelTelepathy implements Telepathy {
   /// Holds the backend while it takes over the next model, if set.
   Completer<void>? held;
 
+  /// Whether the backend refuses every model.
+  bool refusing = false;
+
   @override
   Future<void> setModel({Uint8List? model}) async {
     final Completer<void>? held = this.held;
     this.held = null;
     await held?.future;
+    if (refusing) throw const DartError(message: 'invalid model');
     models.add(model);
   }
 
@@ -128,6 +133,18 @@ void main() {
     await expectLater(settings.selectDenoiseModel('Hogwash', telepathy),
         throwsA(isA<FlutterError>()));
     expect(telepathy.models, <Uint8List?>[null]);
+  });
+
+  test('a refused model makes room for the one in use, whichever that is',
+      () async {
+    final _ModelTelepathy telepathy = _ModelTelepathy();
+    await settings.selectDenoiseModel('Hogwash', telepathy);
+    telepathy.refusing = true;
+
+    await expectLater(settings.selectDenoiseModel('Vanilla', telepathy),
+        throwsA(isA<DartError>()));
+
+    expect(settings.denoiseModel, 'Hogwash');
   });
 
   test('a model that waits for its turn is dropped for a later choice',

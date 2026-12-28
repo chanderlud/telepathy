@@ -153,6 +153,7 @@ void main() {
 
     expect(backend.calls[1], 'start');
     expect(backend.calls.last, matches(r'^model of \d+ bytes$'));
+    expect(audioSettings.denoiseModelRefused, isFalse);
     expect(
         backend.calls.sublist(2, backend.calls.length - 1),
         unorderedEquals(<String>[
