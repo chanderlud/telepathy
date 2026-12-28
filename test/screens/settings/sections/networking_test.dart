@@ -430,24 +430,6 @@ void main() {
   }, skip: kIsWeb);
 
   testWidgets(
-    'Web hides unsupported network fields and retains supported controls',
-    (WidgetTester tester) async {
-      await tester.pumpNetworkSettings(
-        controller: _controller(),
-        stateController: StateController(),
-        telepathy: _FakeTelepathy(),
-      );
-
-      expect(find.text('Bind Addresses'), findsNothing);
-      expect(find.text('Listen Port'), findsNothing);
-      expect(find.text('Use Custom DNS'), findsNothing);
-      expect(find.text('Use Custom Relays'), findsOneWidget);
-      expect(find.text('Use Custom Pkarr Relay'), findsOneWidget);
-    },
-    skip: !kIsWeb,
-  );
-
-  testWidgets(
     'a refused restart puts the previous settings back and keeps the input '
     'as unsaved',
     (WidgetTester tester) async {

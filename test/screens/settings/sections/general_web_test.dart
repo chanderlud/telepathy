@@ -1,6 +1,7 @@
 @TestOn('browser')
 library;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -8,8 +9,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:telepathy/controllers/index.dart';
+import 'package:telepathy/core/utils/microphone_permission.dart';
+import 'package:telepathy/screens/settings/sections/audio_settings.dart';
 import 'package:telepathy/screens/settings/sections/general.dart';
+import 'package:telepathy/screens/settings/sections/networking.dart';
+import 'package:telepathy/screens/settings/view.dart';
 
+import '../../../support/control_finders.dart';
+import '../../../support/mock_app.dart';
 import '../../../support/test_page.dart';
 
 void main() {
@@ -40,5 +47,84 @@ void main() {
     expect(find.text('Revert primary color to default'), findsOneWidget);
     expect(find.text('Check for updates on launch'), findsNothing);
     expect(find.text('Check for updates'), findsNothing);
+  });
+
+  testWidgets('the web app leaves the devices to the browser',
+      (WidgetTester tester) async {
+    final MockApp app = await MockApp.create('empty');
+    await app.pump(
+      tester,
+      home: const TestPage(
+        child: SingleChildScrollView(
+          child: AudioSettings(
+              constraints: BoxConstraints(maxWidth: 650, maxHeight: 2000)),
+        ),
+      ),
+    );
+
+    expect(find.text('Input Device'), findsNothing);
+    expect(find.text('Output Device'), findsNothing);
+    expect(
+        tester.getTopLeft(buttonOf(find.text('Sound Test'))).dy -
+            tester.getBottomLeft(find.text('Audio Options')).dy,
+        lessThan(30),
+        reason: 'no gap is left where the selectors would be');
+    expect(app.audioDevices.periodicTimer, isNull,
+        reason: 'there is nothing to look up');
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('the web app offers the network settings a browser can use',
+      (WidgetTester tester) async {
+    final MockApp app = await MockApp.create('empty');
+    await app.pump(
+      tester,
+      home: const TestPage(
+        child: SingleChildScrollView(
+          child: NetworkSettingsSection(
+              constraints: BoxConstraints(maxWidth: 650)),
+        ),
+      ),
+    );
+
+    expect(find.text('Bind Addresses'), findsNothing);
+    expect(find.text('Listen Port'), findsNothing);
+    expect(find.text('Use Custom DNS'), findsNothing);
+    expect(find.text('Use Custom Relays'), findsOneWidget);
+    expect(find.text('Use Custom Pkarr Relay'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('the web app has no overlay and no window to manage',
+      (WidgetTester tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final MockApp app = await MockApp.create('empty');
+    await app.pump(
+      tester,
+      home: const TestPage(
+        child: SettingsPage(
+            constraints: BoxConstraints(maxWidth: 1200, maxHeight: 800)),
+      ),
+    );
+    expect(find.text('Networking'), findsOneWidget);
+    expect(find.text('Overlay'), findsNothing);
+
+    await tester.tap(find.text('Audio & Video'));
+    await settle(tester);
+    expect(find.text('Audio Options'), findsOneWidget);
+    expect(find.text('Screenshare Options'), findsNothing,
+        reason: 'a browser cannot share the screen through the backend');
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 3));
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  test('a phone browser asks for the microphone by itself', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    // The permission plugin has no answer here, so asking it would fail.
+    await requireMicrophonePermission();
   });
 }

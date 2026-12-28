@@ -552,32 +552,6 @@ void main() {
     expect(await SharedPreferencesAsync().getString('denoiseModel'), 'Vanilla');
   });
 
-  testWidgets(
-    'Web hides audio device selectors and their following spacer',
-    (WidgetTester tester) async {
-      final audioDevices = _FakeAudioDevices(telepathy: _FakeTelepathy());
-      await _pumpAudioSettings(
-        tester,
-        audioDevices,
-        _FakeAudioSettingsController(),
-      );
-
-      expect(find.text('Input Device'), findsNothing);
-      expect(find.text('Output Device'), findsNothing);
-
-      final audioOptionsBottom =
-          tester.getBottomLeft(find.text('Audio Options')).dy;
-      final soundTestTop =
-          tester.getTopLeft(buttonOf(find.text('Sound Test'))).dy;
-      expect(
-        soundTestTop - audioOptionsBottom,
-        lessThan(30),
-        reason: 'Web must not retain the hidden selector spacer',
-      );
-    },
-    skip: !kIsWeb,
-  );
-
   testWidgets('VBR effort starts off and saves the recommended level',
       (WidgetTester tester) async {
     final network = _FakeNetworkSettingsController();
