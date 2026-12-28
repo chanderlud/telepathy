@@ -65,6 +65,29 @@ void main() {
       expect(_state(tester).events, <String>['start 0.0', 'end -7.5']);
     });
 
+    testWidgets('the value stands right above the thumb while it is dragged',
+        (WidgetTester tester) async {
+      await tester.pumpWidget(tpTestApp(home: const _VolumeHarness()));
+      final Rect track = tester.getRect(find.byType(TpSlider));
+      final TestGesture drag = await tester.startGesture(track.center);
+      await drag.moveBy(const Offset(40, 0));
+      await tester.pump();
+      for (final double x in <double>[track.width * 0.25, track.width * 0.8]) {
+        await drag.moveTo(track.centerLeft + Offset(x, 0));
+        await tester.pump();
+
+        final Rect bubble = tester.getRect(find
+            .ancestor(
+                of: find.text('${_state(tester).value.toStringAsFixed(1)} dB'),
+                matching: find.byType(DecoratedBox))
+            .first);
+        expect(bubble.center.dx, closeTo(track.left + x, 0.5));
+        expect(bubble.bottom,
+            closeTo(track.center.dy - TpSlider.thumbSize / 2 - 6, 0.5));
+      }
+      await drag.up();
+    });
+
     testWidgets('each key moves it by its own step, both ways',
         (WidgetTester tester) async {
       // Without divisions a step is 5% of 30 dB, and a page is four steps. With

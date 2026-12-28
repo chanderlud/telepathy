@@ -132,6 +132,20 @@ void main() {
     }
   });
 
+  testWidgets('a label rests where the first line will be written',
+      (WidgetTester tester) async {
+    for (final int lines in <int>[1, 4]) {
+      await show(tester, TpTextField(label: 'Name', maxLines: lines));
+
+      final Rect text = tester.getRect(find.byType(EditableText));
+      final double line = text.height / lines;
+      expect(tester.getCenter(find.text('Name')).dy,
+          closeTo(text.top + line / 2, 1),
+          reason: '$lines lines');
+      await tester.pumpWidget(const SizedBox());
+    }
+  }, variant: _desktop);
+
   testWidgets('a floating label sits on the outline and inside the field',
       (WidgetTester tester) async {
     for (final String label in <String>['Name', 'Bind addresses, ' * 6]) {
