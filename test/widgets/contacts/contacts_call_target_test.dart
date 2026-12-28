@@ -1122,6 +1122,7 @@ void main() {
       await tester.tap(_callButton);
       await tester.pump();
 
+      expect(stateController.status, 'Connecting');
       expect(stateController.pendingRoom, same(alpha));
       expect(alpha.online, isEmpty);
       expect(find.bySemanticsLabel('End call icon'), findsOneWidget);

@@ -89,6 +89,17 @@ void main() {
     expect(shownOrder(tester), <String>['ada', 'Bashir', 'Zoë']);
   });
 
+  testWidgets('a contact that is added shows without a change of any session',
+      (WidgetTester tester) async {
+    final Harness harness = await open(tester, <String>['Amélie', 'Zoë']);
+
+    harness.profilesController
+        .addContact('Bashir', 'peer-Bashir', telepathy: harness.telepathy);
+    await tester.pump();
+
+    expect(shownOrder(tester), <String>['Amélie', 'Bashir', 'Zoë']);
+  });
+
   testWidgets('a rename moves the contact to its new place',
       (WidgetTester tester) async {
     final Harness harness = await open(tester, <String>['Amélie', 'Bashir']);
