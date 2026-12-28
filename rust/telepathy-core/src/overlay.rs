@@ -1,7 +1,7 @@
 #[cfg(windows)]
 extern crate windows as other_windows;
 /// flutter_rust_bridge:ignore
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod color;
 /// flutter_rust_bridge:ignore
 mod error;

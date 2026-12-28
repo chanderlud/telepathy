@@ -231,7 +231,7 @@ unsafe fn draw_overlay(hwnd: HWND) {
         );
 
         let loss = LOSS.load(Relaxed);
-        let color = percent_to_color((loss as f64 / 1000.0).min(1_f64));
+        let color = percent_to_color(loss as f64 / 1000.0);
         bounding = draw_text(
             &loss.to_string(),
             (bounding.X + bounding.Width, 0.0),
