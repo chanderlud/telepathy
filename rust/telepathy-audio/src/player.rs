@@ -23,7 +23,7 @@ use crate::internal::processing::multiply;
 #[cfg(target_family = "wasm")]
 use crate::internal::thread::safe_spawn;
 use crate::internal::traits::ring_frames;
-use crate::internal::utils::{db_to_multiplier, resampler_factory};
+use crate::internal::utils::{finite_gain, resampler_factory};
 use crate::sea::codec::file::SeaFileHeader;
 use crate::sea::decoder::SeaDecoder;
 use crate::sea::encoder::{EncoderSettings, SeaEncoder};
@@ -307,10 +307,11 @@ pub struct AudioPlayer {
 }
 
 impl AudioPlayer {
-    /// The volume is in decibels, and 0 leaves the samples unchanged.
+    /// The volume is in decibels, and 0 leaves the samples unchanged. So does a volume that
+    /// is not finite.
     pub fn new(output_volume_db: f32) -> Self {
         Self {
-            output_volume: Arc::new(AtomicF32::new(db_to_multiplier(output_volume_db))),
+            output_volume: Arc::new(AtomicF32::new(finite_gain(output_volume_db).unwrap_or(1.0))),
             output_device: Default::default(),
             host: CpalAudioHost::new(),
         }
@@ -380,10 +381,13 @@ impl AudioPlayer {
         }
     }
 
-    /// Sets the volume in decibels for sounds that start later.
+    /// Sets the volume in decibels for sounds that start later. A volume that is not finite
+    /// changes nothing.
     pub fn set_volume(&self, volume_db: f32) {
-        self.output_volume
-            .store(db_to_multiplier(volume_db), Relaxed);
+        match finite_gain(volume_db) {
+            Some(gain) => self.output_volume.store(gain, Relaxed),
+            None => warn!(volume_db, "player_volume_refused"),
+        }
     }
 
     /// `None` selects the default device.
@@ -1072,6 +1076,7 @@ mod tests {
     use super::*;
     #[cfg(not(target_family = "wasm"))]
     use crate::devices::scripted_device::ScriptedDevice;
+    use crate::internal::utils::db_to_multiplier;
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
@@ -1275,6 +1280,9 @@ mod tests {
         let device = ScriptedDevice::new(3, 48_000, SampleFormat::F32);
         let player = scripted_player(&device);
         player.set_volume(-20.0);
+        for refused in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            player.set_volume(refused);
+        }
         let sound = make_i16_wav(2, 48_000, &[16_384, -8_192].repeat(FRAMES));
         let _handle = player.play(sound).await.unwrap();
 
@@ -2048,7 +2056,6 @@ mod tests {
             }
         }
     }
-
     #[tokio::test]
     async fn wav_files_without_a_usable_chunk_are_rejected() {
         let header = make_wav_header(1, 48_000, 1, 16);
