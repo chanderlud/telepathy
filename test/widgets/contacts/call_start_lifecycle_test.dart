@@ -31,6 +31,14 @@ class _SlowPlayer extends RecordingSoundPlayer {
   }
 }
 
+/// A backend that takes a while to hang up.
+class _SlowTelepathy extends ScriptedTelepathy {
+  final Completer<void> ended = Completer<void>();
+
+  @override
+  Future<void> endCall({int? callId}) => ended.future;
+}
+
 void main() {
   late StateController state;
   late RecordingSoundHandle sound;
@@ -82,6 +90,25 @@ void main() {
     expect(player.playCalls, 1);
     expect(outgoingSoundHandle, same(sound));
     expect(sound.cancelCalls, 0);
+  });
+
+  testWidgets('hanging up stops the ringing before the backend is done',
+      (WidgetTester tester) async {
+    await place(tester, () async => 7);
+    await tester.pumpAndSettle();
+    await start;
+    expect(sound.cancelCalls, 0);
+
+    final _SlowTelepathy telepathy = _SlowTelepathy();
+    final Future<void> hangUp = endCallOnScreen(
+        stateController: state, telepathy: telepathy, player: player);
+    expect(sound.cancelCalls, 1);
+
+    telepathy.ended.complete();
+    await tester.pumpAndSettle();
+    await hangUp;
+    expect(state.callLifecycle, CallLifecycle.idle);
+    await tester.pump(const Duration(seconds: 1));
   });
 
   testWidgets('a call that connected before its sound loaded stays quiet',

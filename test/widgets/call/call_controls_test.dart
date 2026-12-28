@@ -635,9 +635,24 @@ void main() {
       const VideoStartOutcome.failed(VideoTerminalReason.rejected),
       'Your contact could not accept the screen share.'
     ),
+    (
+      const VideoStartOutcome.failed(VideoTerminalReason.stopped),
+      'The screen share was stopped.'
+    ),
+    (
+      const VideoStartOutcome.failed(VideoTerminalReason.teardown),
+      'The call ended during the screen share.'
+    ),
+    (
+      const VideoStartOutcome.failed(VideoTerminalReason.transportEnded),
+      'The video connection closed during the screen share.'
+    ),
+    (
+      const VideoStartOutcome.failed(VideoTerminalReason.failed),
+      'Screen sharing failed.'
+    ),
   ]) {
-    testWidgets('explains ${outcome.runtimeType} for the current call',
-        (tester) async {
+    testWidgets('explains $outcome for the current call', (tester) async {
       final state = StateController();
       _callDesktop(state);
       await _pumpControls(tester,

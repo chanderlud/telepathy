@@ -16,6 +16,7 @@ import 'package:telepathy/models/index.dart';
 import 'package:telepathy/ui/ui.dart';
 
 import '../support/app_shell_harness.dart';
+import '../support/fake_contact.dart';
 import '../support/microphone_permission.dart';
 import '../support/scripted_backend.dart';
 import '../support/test_page.dart';
@@ -156,6 +157,29 @@ void main() {
     await deliver(tester, call(7, const CallState.connected()));
     expect(player.playCalls, 2, reason: 'the connected sound');
   });
+
+  for (final (String what, CallState reported) in <(String, CallState)>[
+    ('is answered', const CallState.connected()),
+    ('ends', const CallState.callEnded('', true)),
+  ]) {
+    testWidgets('an outgoing call stops ringing once it $what',
+        (WidgetTester tester) async {
+      await open(tester);
+      state.setStatus('Connecting');
+      state.setPendingContact(
+          FakeContact(id: _caller, contactNickname: 'Inês Álvarez'),
+          FakeStartOperation());
+      state.settleStart(7);
+      final RecordingSoundHandle ringing = RecordingSoundHandle();
+      outgoingSoundHandle = ringing;
+      addTearDown(() => outgoingSoundHandle = null);
+
+      await deliver(tester, call(7, reported));
+
+      expect(ringing.cancelCalls, 1);
+      await tester.pump(const Duration(seconds: 1));
+    });
+  }
 
   testWidgets('a call that rings while the app has no window is declined',
       (WidgetTester tester) async {
