@@ -221,7 +221,8 @@ def test_debug_artifact_payload_keeps_the_network_and_every_actor(
         topology=topology,
         cli_pair={"alice": actor("alice")},
         room_cli_three=room,
-        room_cli_four="not a group",
+        room_cli_four=room,
+        room_cli_twenty=room,
     )
 
     transcript = lambda name: {"stdout": [{"type": "ready", "name": name}], "stderr": [name]}
@@ -242,8 +243,9 @@ def test_debug_artifact_payload_keeps_the_network_and_every_actor(
         },
     }
     assert failed["cli_pair"] == {"alice": transcript("alice")}
-    assert failed["room_cli_three"] == {"zoë": transcript("zoë"), "bob": transcript("bob")}
-    assert "room_cli_four" not in failed
+    for fixture in ("room_cli_three", "room_cli_four", "room_cli_twenty"):
+        assert failed[fixture] == {"zoë": transcript("zoë"), "bob": transcript("bob")}
+    assert "room_cli_four" not in payload(room_cli_four="not a group")
     assert payload(failed=False).keys() == {"nodeid", "failed", "reports"}
 
 

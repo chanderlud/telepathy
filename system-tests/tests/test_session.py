@@ -196,6 +196,7 @@ def test_session_reports_every_failure_and_keeps_its_evidence(tmp_path: Path) ->
     failure = kept["test_fails"][0]
     assert failure["failed"] is True
     assert "bob never heard alice" in failure["reports"]["call"]
+    assert failure["reports"]["teardown"] == ""
     assert failure["profile"]["name"] == "bad_mobile"
     assert failure["system_test_order_seed"] == "seed-ø"
     assert failure["cli_pair"]["alice"] == {
@@ -342,6 +343,8 @@ def test_session_repeats_each_test_and_replays_the_order_of_a_seed(tmp_path: Pat
     assert shuffled != in_file_order
     assert sorted(shuffled) == sorted(in_file_order)
     assert order("--test-iterations", "2", seed="hildegard") == shuffled
+    # A variable that is set and empty, as a workflow input that was left out, is no seed.
+    assert order("--test-iterations", "2", seed="") == in_file_order
     # A run without the option repeats every test eight times.
     assert len(order()) == 8 * len(names)
 
