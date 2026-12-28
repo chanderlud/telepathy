@@ -10,6 +10,7 @@ import 'package:shared_preferences_platform_interface/shared_preferences_async_p
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/overlay.dart';
 import 'package:telepathy/models/overlay_config.dart';
+import 'package:telepathy/screens/settings/sections/overlay/overlay_position_widget.dart';
 import 'package:telepathy/screens/settings/sections/overlay/overlay_settings.dart';
 
 import '../../../../support/control_finders.dart';
@@ -21,8 +22,10 @@ import '../../../../widgets/home/support/layout_harness.dart';
 class _RecordingOverlay implements Overlay {
   final List<String> calls = <String>[];
 
+  (int, int) resolution = (1920, 1080);
+
   @override
-  (int, int) screenResolution() => (1920, 1080);
+  (int, int) screenResolution() => resolution;
 
   @override
   Future<void> show_() async => calls.add('show');
@@ -48,6 +51,14 @@ class _RecordingOverlay implements Overlay {
   @override
   Future<void> setFontHeight({required int height}) async =>
       calls.add('font height $height');
+
+  @override
+  Future<void> setBackgroundColor({required int backgroundColor}) async =>
+      calls.add('background ${backgroundColor.toRadixString(16)}');
+
+  @override
+  Future<void> setFontColor({required int fontColor}) async =>
+      calls.add('font ${fontColor.toRadixString(16)}');
 
   /// The last place and size the overlay was moved to, in screen pixels.
   ({int x, int y, int width, int height})? moved;
@@ -338,4 +349,124 @@ void main() {
     expect(overlay.moved!.x, lessThan(1920 - 600));
     expect(overlay.moved!.y, lessThan(1080 - 38));
   }, variant: _windows);
+
+  testWidgets('a box dragged or resized a little past an edge stops at it',
+      (WidgetTester tester) async {
+    final _RecordingOverlay overlay = _RecordingOverlay();
+    final NetworkSettingsController network =
+        await _pumpOverlaySettings(tester, overlay, StateController());
+
+    // Far enough for the right and bottom sides to cross, with the top left
+    // corner still inside.
+    await _drag(tester, _overlayBox, const Offset(870, 690));
+    expect(overlay.moved!.x, closeTo(1920 - 600, 2));
+    expect(overlay.moved!.y, closeTo(1080 - 38, 2));
+
+    await _drag(tester, _overlayBox, const Offset(-3000, -3000));
+    await _drag(tester, _overlayBox, const Offset(300, 200));
+    await _drag(tester, _resizeCorner, const Offset(600, 520));
+    expect(overlay.moved!.width, closeTo(1920 - overlay.moved!.x, 2));
+    expect(overlay.moved!.height, closeTo(1080 - overlay.moved!.y, 2));
+    expect(network.overlayConfig.width, closeTo(overlay.moved!.width, 1));
+    expect(network.overlayConfig.height, closeTo(overlay.moved!.height, 1));
+  }, variant: _windows);
+
+  testWidgets('the box is drawn where the overlay is at its smallest',
+      (WidgetTester tester) async {
+    final _RecordingOverlay overlay = _RecordingOverlay();
+    await _pumpOverlaySettings(tester, overlay, StateController());
+
+    // The corner covers a box of the smallest size, so the box moves first.
+    await _drag(tester, _overlayBox, const Offset(-3000, -3000));
+    await _drag(tester, _resizeCorner, const Offset(-3000, -3000));
+
+    expect(tester.getSize(_overlayBox), const Size(10, 10));
+    final Rect preview = tester.getRect(
+        find.ancestor(of: _overlayBox, matching: find.byType(Stack)).first);
+    // The box has a border of 2 px around the part that is measured here.
+    expect(
+        tester.getTopLeft(_overlayBox), preview.topLeft + const Offset(2, 2));
+  }, variant: _windows);
+
+  testWidgets('a color picked for the overlay reaches it and is kept',
+      (WidgetTester tester) async {
+    final _RecordingOverlay overlay = _RecordingOverlay();
+    final NetworkSettingsController network =
+        await _pumpOverlaySettings(tester, overlay, StateController());
+
+    Future<void> pick(int button, String hex) async {
+      await tester.tap(buttonOf(find.text('Change')).at(button));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(EditableText), hex);
+      await tester.pump();
+      await tester.tap(buttonOf(find.text('Close')));
+      await tester.pumpAndSettle();
+    }
+
+    await pick(0, '#805538E5');
+    expect(overlay.calls, <String>['background 805538e5']);
+    expect(network.overlayConfig.backgroundColor, const Color(0x805538E5));
+    expect(await SharedPreferencesAsync().getInt('overlayBackgroundColor'),
+        0x805538E5);
+
+    await pick(1, '#FF112233');
+    expect(overlay.calls.last, 'font ff112233');
+    expect(network.overlayConfig.fontColor, const Color(0xFF112233));
+    expect(
+        await SharedPreferencesAsync().getInt('overlayFontColor'), 0xFF112233);
+
+    // Each dialog opens again on the color that was picked in it.
+    await tester.tap(buttonOf(find.text('Change')).at(0));
+    await tester.pumpAndSettle();
+    expect(find.text('#805538E5'), findsOneWidget);
+    await tester.tap(buttonOf(find.text('Close')));
+    await tester.pumpAndSettle();
+    await tester.tap(buttonOf(find.text('Change')).at(1));
+    await tester.pumpAndSettle();
+    expect(find.text('#FF112233'), findsOneWidget);
+  }, variant: _windows);
+
+  testWidgets('closing the section hides a preview and keeps where the box is',
+      (WidgetTester tester) async {
+    final _RecordingOverlay overlay = _RecordingOverlay();
+    await _pumpOverlaySettings(tester, overlay, StateController());
+    await tester.tap(buttonOf(find.text('Show overlay')));
+    await tester.pump();
+    await _drag(tester, _overlayBox, const Offset(50, 20));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+
+    expect(overlay.calls, <String>['show', 'hide']);
+    expect(await SharedPreferencesAsync().getDouble('overlayX'),
+        closeTo(overlay.moved!.x, 1));
+    expect(await SharedPreferencesAsync().getDouble('overlayY'),
+        closeTo(overlay.moved!.y, 1));
+  }, variant: _windows);
+
+  testWidgets('closing the section during a call leaves the overlay showing',
+      (WidgetTester tester) async {
+    final _RecordingOverlay overlay = _RecordingOverlay();
+    final StateController calls = StateController();
+    _acceptCallFromAda(calls);
+    await _pumpOverlaySettings(tester, overlay, calls);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+
+    expect(overlay.calls, isEmpty);
+  }, variant: _windows);
+
+  for (final (int, int) resolution in <(int, int)>[(0, 1080), (1920, 0)]) {
+    testWidgets('a screen reported as $resolution has no box to drag',
+        (WidgetTester tester) async {
+      final _RecordingOverlay overlay = _RecordingOverlay()
+        ..resolution = resolution;
+      await _pumpOverlaySettings(tester, overlay, StateController());
+
+      expect(find.byType(OverlayPositionWidget), findsNothing);
+      expect(find.text('Font Size'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }, variant: _windows);
+  }
 }
