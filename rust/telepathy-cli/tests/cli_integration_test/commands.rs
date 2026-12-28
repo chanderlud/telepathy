@@ -242,6 +242,16 @@ fn a_line_over_the_length_limit_is_refused_without_being_kept() {
     let mut cli = Cli::spawn();
     cli.wait_for_ready();
 
+    // A chat of the largest size the core sends is a line of under 11 MiB.
+    let text = "é".repeat(5 * 1024 * 1024);
+    cli.send(json!({
+        "id": "chat-of-10-mib",
+        "cmd": "send_chat",
+        "args": {"contact_id": "nobody", "text": text, "attachments": []},
+    }));
+    let read = cli.wait_for_ack("chat-of-10-mib", COMMAND_BOUND);
+    assert_eq!(read["error"], "unknown contact_id: nobody");
+
     let mebibyte = vec![b'a'; 1024 * 1024];
     for _ in 0..LINE_MEBIBYTES {
         cli.send_bytes(&mebibyte);

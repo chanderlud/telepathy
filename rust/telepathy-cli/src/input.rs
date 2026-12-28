@@ -62,9 +62,25 @@ pub fn read_line(input: &mut impl BufRead, limit: usize) -> io::Result<Option<In
 #[cfg(test)]
 mod tests {
     use super::{InputLine, read_line};
-    use std::io::{BufReader, Cursor};
+    use std::io::{self, BufReader, Cursor, Read};
 
     const LIMIT: usize = 8;
+
+    /// Fails every other read the way a signal interrupts one.
+    struct Interrupted<R> {
+        inner: R,
+        interrupt_next: bool,
+    }
+
+    impl<R: Read> Read for Interrupted<R> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.interrupt_next = !self.interrupt_next;
+            if !self.interrupt_next {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            self.inner.read(buffer)
+        }
+    }
 
     fn lines(input: &[u8]) -> Vec<InputLine> {
         // The small buffer hands every line over in several pieces.
@@ -117,6 +133,26 @@ mod tests {
                 text(""),
                 InputLine::TooLong
             ]
+        );
+    }
+
+    #[test]
+    fn an_interrupted_read_is_tried_again() {
+        let mut input = BufReader::with_capacity(
+            3,
+            Interrupted {
+                inner: Cursor::new(b"mute\nhang up"),
+                interrupt_next: true,
+            },
+        );
+
+        let first = read_line(&mut input, LIMIT).expect("the read is retried");
+        let second = read_line(&mut input, LIMIT).expect("the read is retried");
+        let end = read_line(&mut input, LIMIT).expect("the read is retried");
+
+        assert_eq!(
+            (first, second, end),
+            (Some(text("mute")), Some(text("hang up")), None)
         );
     }
 }
