@@ -794,13 +794,28 @@ mod tests {
             prepare_packet(&frame, 8, false)
         );
 
+        // B joins and A leaves before the next frame. A's removal must not undo B's join.
+        members.push(to_b.clone());
+        members.remove(&to_a);
+        assert_eq!(uplink.send(&frame), 1);
+        assert_eq!(
+            at_b.read_datagram().await.unwrap(),
+            prepare_packet(&frame, 9, false)
+        );
+        members.push(to_a.clone());
+        members.remove(&to_b);
+
         // A connection that fails is dropped without a removal.
         members.push(to_b.clone());
         to_a.close(0_u32.into(), b"");
         assert_eq!(uplink.send(&frame), 1);
         assert_eq!(
             at_b.read_datagram().await.unwrap(),
-            prepare_packet(&frame, 9, false)
+            prepare_packet(&frame, 10, false)
         );
+
+        to_b.close(0_u32.into(), b"");
+        assert_eq!(uplink.send(&frame), 0);
+        assert_eq!(sequence.load(Relaxed), 11, "nobody was sent this frame");
     }
 }
