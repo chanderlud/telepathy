@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/ui/components/tp_color_picker.dart';
+import 'package:telepathy/ui/theme/tp_colors.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
 
 import '../../support.dart';
@@ -209,6 +210,89 @@ void main() {
     expect(clamped.value, 1);
   });
 
+  testWidgets('a press a quarter in from the left gives a quarter of the color',
+      (WidgetTester tester) async {
+    final _HarnessState state = await _pump(tester, const Color(0xFF808080));
+    final Rect area = tester.getRect(_semantics('Saturation and brightness'));
+
+    await tester.tapAt(area.topLeft + Offset(area.width / 4, 1));
+    await tester.pump();
+
+    expect(
+        HSVColor.fromColor(state.emitted.last).saturation, closeTo(0.25, 0.01));
+  });
+
+  testWidgets('a typed color moves every control to it',
+      (WidgetTester tester) async {
+    await _pump(tester, const Color(0xFF808080));
+
+    await tester.enterText(find.byType(EditableText), '#8000FF00');
+    await tester.pump();
+
+    expect(tester.getSemantics(_semantics('Saturation and brightness')).value,
+        'saturation 100%, brightness 100%');
+    expect(tester.getSemantics(_semantics('Hue')).value, '120 degrees');
+    expect(tester.getSemantics(_semantics('Opacity')).value, '50%');
+  });
+
+  testWidgets('an incomplete color is flagged only until it is complete',
+      (WidgetTester tester) async {
+    Border border() => (tester
+            .widget<DecoratedBox>(find
+                .ancestor(
+                    of: find.byType(EditableText),
+                    matching: find.byType(DecoratedBox))
+                .first)
+            .decoration as BoxDecoration)
+        .border! as Border;
+    final TpColors colors = TpThemeData.dark().colors;
+    await _pump(tester, const Color(0xFF5538E5));
+    expect(border().top.color, colors.borderSubtle);
+
+    await tester.enterText(find.byType(EditableText), '#12');
+    await tester.pump();
+    expect(border().top.color, colors.dangerText);
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    expect(border().top.color, colors.borderSubtle,
+        reason: 'the field shows the last color again');
+    expect(_hexText(tester), '#FF5538E5');
+  });
+
+  testWidgets('what is being typed is not rewritten',
+      (WidgetTester tester) async {
+    final _HarnessState state = await _pump(tester, const Color(0xFF5538E5));
+
+    await tester.enterText(find.byType(EditableText), '#fa0');
+    await tester.pump();
+
+    expect(state.color, const Color(0xFFFFAA00));
+    expect(_hexText(tester), '#fa0');
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pump();
+    expect(_hexText(tester), '#FFFFAA00');
+  });
+
+  testWidgets('the hue stops at both ends of its strip',
+      (WidgetTester tester) async {
+    final SemanticsHandle semantics = tester.ensureSemantics();
+    await _pump(tester, const Color(0xFFFF0000));
+    final FinderBase<SemanticsNode> hue = find.semantics.byLabel('Hue');
+
+    tester.semantics.decrease(hue);
+    await tester.pump();
+    expect(tester.getSemantics(_semantics('Hue')).value, '0 degrees');
+
+    await tester.tapAt(
+        tester.getRect(_semantics('Hue')).centerRight - const Offset(1, 0));
+    await tester.pump();
+    expect(tester.getSemantics(_semantics('Hue')).value, '360 degrees');
+    tester.semantics.increase(hue);
+    await tester.pump();
+    expect(tester.getSemantics(_semantics('Hue')).value, '360 degrees');
+    semantics.dispose();
+  });
+
   testWidgets('hue strip picks the hue under the pointer and keeps alpha',
       (WidgetTester tester) async {
     final _HarnessState state = await _pump(tester, const Color(0x80FF0000));
@@ -237,6 +321,7 @@ void main() {
     final _HarnessState opaque =
         await _pump(tester, const Color(0x405538E5), enableAlpha: false);
     expect(_semantics('Opacity'), findsNothing);
+    expect(find.text('100%'), findsNothing);
     expect(_hexText(tester), '#5538E5');
     await tester.tapAt(tester.getRect(_semantics('Hue')).center);
     await tester.pump();
