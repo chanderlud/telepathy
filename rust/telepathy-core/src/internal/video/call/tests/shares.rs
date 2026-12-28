@@ -2,7 +2,7 @@
 //! capture device of this platform is supported.
 
 use super::*;
-use crate::types::{VideoMediaFormat, VideoRole};
+use crate::types::{VideoCapabilityAvailability, VideoMediaFormat, VideoRole};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tokio::sync::oneshot;
@@ -11,9 +11,11 @@ use tokio::task::JoinHandle;
 const PROGRAMS: &str = "TELEPATHY_TEST_VIDEO_PROGRAMS";
 
 /// Sends its own arguments over and over, so that a player shows whose screen it received.
+/// Its decoder for NVIDIA cards does not work on this machine.
 const FFMPEG: &str = r#"#!/bin/sh
 case "$*" in
     *-encoders*) echo ' V....D libx264 H.264'; exit;;
+    *"-c:v h264_cuvid "*) exit 1;;
     *"-framerate 7 "*) exit 1;;
     *"-frames:v 1 "*) exit;;
 esac
@@ -23,7 +25,10 @@ while echo "$*"; do sleep 0.01; done
 
 /// Stores what it is given until the file `close` exists.
 const FFPLAY: &str = r#"#!/bin/sh
-case "$*" in *-decoders*) echo ' V....D h264 H.264'; exit;; esac
+case "$*" in
+    *-decoders*) echo ' V....D h264 H.264'; echo ' V....D h264_cuvid H.264'; exit;;
+    *"-vcodec h264_cuvid "*) exit 1;;
+esac
 directory=$(dirname "$0")
 : > "$directory/player.$$"
 while read -r line; do
@@ -444,6 +449,7 @@ fn settings_that_ffmpeg_rejects_leave_the_ones_before_in_place() {
             assert_eq!(saved.bitrate(), 3_000_000);
             assert_eq!(config.capabilities().await.encoders(), ["libx264"]);
             let capabilities = config.video_capabilities().await;
+            assert_eq!(capabilities.send, VideoCapabilityAvailability::Available);
             assert_eq!(
                 capabilities.receive_formats,
                 [VideoMediaFormat::MpegTs(VideoCodec::H264)]

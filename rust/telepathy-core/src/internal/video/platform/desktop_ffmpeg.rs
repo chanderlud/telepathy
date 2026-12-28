@@ -608,6 +608,43 @@ mod tests {
         assert!(result.unwrap_err().to_string().contains("23"));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_capture_that_ends_by_itself_or_is_stopped_is_no_failure() {
+        use crate::internal::video::VideoWorkerStartup::{Failed, Ready};
+        let running = tokio_util::sync::CancellationToken::new();
+        let stopped = tokio_util::sync::CancellationToken::new();
+        stopped.cancel();
+        for (stop, reported) in [(running, Ready), (stopped, Failed)] {
+            let mut command = super::command("sh");
+            command.args(["-c", "printf encoded-media"]);
+            let (startup, event) = tokio::sync::oneshot::channel();
+            let mut sink = futures_util::sink::drain();
+
+            let result = super::capture(Ok(command), &mut sink, &stop, startup).await;
+
+            assert_eq!(event.await.unwrap(), reported);
+            result.unwrap();
+        }
+    }
+
+    /// The transfer fails because the process has gone, so the process knows the reason.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_process_explains_a_failed_transfer_unless_it_was_stopped() {
+        let mut child = super::command("sh")
+            .args(["-c", "exit 23"])
+            .spawn()
+            .unwrap();
+        child.wait().await.unwrap();
+        let broken_pipe = Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into());
+
+        let failed = super::finish(&mut child, broken_pipe, false).await;
+
+        assert!(failed.unwrap_err().to_string().contains("23"));
+        super::finish(&mut child, Ok(()), true).await.unwrap();
+    }
+
     /// A process that closes its output but keeps running must not outlive its share.
     #[cfg(target_os = "linux")]
     #[tokio::test]
@@ -975,6 +1012,31 @@ mod tests {
         assert!(args.iter().any(|arg| arg == "ddagrab=framerate=60:video_size=1920x1080,hwdownload,format=bgra,scale=trunc(oh*a/2)*2:720"));
         assert!(!args.iter().any(|arg| arg == "-vf"));
         assert_eq!(config.media_dimensions(), (1280, 720));
+    }
+
+    /// Only the hardware encoders take the frames from where the GPU keeps them.
+    #[test]
+    fn desktop_duplication_downloads_frames_for_a_software_encoder() {
+        for (encoder, filter) in [
+            (
+                Encoder::Libx264,
+                "ddagrab=framerate=60,hwdownload,format=bgra",
+            ),
+            (Encoder::HevcNvenc, "ddagrab=framerate=60"),
+            (
+                Encoder::H264Nvenc,
+                "ddagrab=framerate=60:video_size=1920x1080",
+            ),
+        ] {
+            let config = RecordingConfig {
+                encoder,
+                device: Device::DesktopDuplication,
+                height: None,
+                ..recording_config()
+            };
+            let (_, args) = command_parts(&config.make_command(false).unwrap());
+            assert!(args.iter().any(|arg| arg == filter), "{args:?}");
+        }
     }
 
     #[test]
