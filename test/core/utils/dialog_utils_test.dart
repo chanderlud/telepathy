@@ -195,6 +195,27 @@ void main() {
     expect(find.text('Accept call from Inês Álvarez?'), findsNothing);
   });
 
+  testWidgets('a call from a contact with a very long name can be answered',
+      (WidgetTester tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 640);
+    addTearDown(tester.view.reset);
+    final BuildContext context = await _pumpHome(tester);
+
+    final Future<bool> answer = acceptCallPrompt(
+      context,
+      FakeContact(id: 'long', contactNickname: 'Inês Álvarez ' * 60),
+      Completer<void>().future,
+    );
+    await tester.pumpAndSettle();
+
+    final Finder accept = find.widgetWithText(TpButton, 'Accept');
+    expect(tester.getRect(accept).bottom, lessThan(640));
+    await tester.tap(accept);
+    await tester.pumpAndSettle();
+    expect(await answer, isTrue);
+  });
+
   testWidgets(
       'incoming-call prompt keeps the theme of the context that opened it',
       (WidgetTester tester) async {
