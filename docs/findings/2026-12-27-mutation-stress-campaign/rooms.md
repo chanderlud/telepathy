@@ -35,7 +35,9 @@ Base: `origin/master` a485f97b. Branch: `codex/msc-rooms`. Scope: `internal/room
 | MS-ROOMS-16 | Bug | Low | Fixed | A room keeps a member whose session stops at the moment of its admission |
 | MS-ROOMS-17 | Bug | Medium | Fixed | A room that ends because its manager lifetime does is not reported |
 | MS-ROOMS-18 | Bug | Low | Fixed | A room member that is saved as a contact shows as online after it has gone |
-| MS-ROOMS-19 | Flaky test | Low | Open | A session test takes a log line for the end of a session |
+| MS-ROOMS-19 | Flaky test | Low | Fixed on `codex/msc-calls` | A session test takes a log line for the end of a session |
+| MS-ROOMS-20 | Growth | Medium | Fixed | A contact that reconnects again and again fills the memory while the frontend answers nothing |
+| MS-ROOMS-21 | Growth | Medium | Fixed | So does a contact that calls again and again, with up to 4 MiB for each call |
 
 ### MS-ROOMS-01: a room published between two manager lifetimes holds shutdown forever
 
@@ -329,8 +331,70 @@ it waited 20 seconds in vain for `Inactive`.
 before it marks itself as finished, and a call that starts in between is accepted and ended with a notice.
 The test failed once in a run of the whole suite and passed 20 of 20 alone. A pause of 5 ms before
 `mark_finished` made it fail 3 of 3 times, without the change of MS-ROOMS-18. No public event marks the end
-that the test needs, and accepting both outcomes would weaken it. The file belongs to the area of the
-sessions.
+that the test needs, and accepting both outcomes would weaken it.
+
+**Fix.** d1e17dbd on `codex/msc-calls`. The session logs `session_flushing` once it has marked itself as
+finished, and the test waits for that line.
+
+### MS-ROOMS-20 and MS-ROOMS-21: statuses and prompts for a frontend that sleeps
+
+**Location.** `dispatch` in `frontend_events.rs`.
+
+**Mechanism.** `flutter_rust_bridge` 2.13 posts an event to Dart when the core calls the handler, and
+keeps an entry for the call until Dart answers. Neither goes away when the core drops the handler's
+future. So an isolate that does not run keeps every event it was given.
+
+- **MS-ROOMS-20, session statuses.** The core dropped its future for an older status of the same peer. That
+  left one future for each peer, but bounded nothing on the bridge's side.
+- **MS-ROOMS-21, prompts.** Nothing dropped or held back a prompt. The pause after a call that was given up
+  limits how often one opens, and not how many pile up. A prompt carries the caller's ringtone of up to
+  4 MiB, because the app plays custom ringtones by default.
+
+**Who can cause it.** One contact, while the frontend answers nothing.
+
+| Event | Rate over loopback, debug build | Kept for each | In an hour |
+|---|---|---|---|
+| Session status, one connection after the other | 46 to 59 per second | 720 to 860 bytes | 120 to 180 MB |
+| Session status, four connections at once | 89 per second | The same | 230 to 275 MB |
+| Prompt | Three at once, 7 in 32 seconds, about 4 per minute in the long run | Up to 4 MiB | Up to 1 GB |
+
+The size of a status is what the bridge's own encoding and its entry for the call take in Rust. The copy
+in Dart's heap was not measured. A connection needs a few round trips, so the rate of statuses falls with
+the distance. The long-run rate of prompts follows from the limits in `prompt_limit.rs`: five calls and
+then a quiet minute. The size of a prompt follows from the ringtone's limit.
+
+**Fix.** ae3f09cf. The next status of a peer waits until the frontend has answered the one before, and a
+newer one replaces it. After three unanswered prompts the next one waits, and is dropped with its call's
+end, so the frontend hears nothing of it.
+
+- A status is handed over before a call state or a prompt that was emitted after it.
+- The manager's `Stopped` drops the statuses that wait, because the frontend forgets all of them then.
+- A status that a dial waits for goes out at once and holds nothing back. The dial repeats nothing before
+  its answer. The first version held later statuses back behind it, and
+  `race_call_negotiation_stale_session_start_call_reports_spurious_already_active` failed every time.
+
+A frontend that is awake answers within a round trip to Dart. It misses a status only if two newer ones
+are emitted within that time.
+
+**Tests.** Five in `frontend_events.rs`, and `a_frontend_that_slept_through_calls_gets_the_one_that_still_rings`
+with a real contact that gives up four calls. Without the fix the frontend got all five prompts. 22 changes
+to the new code were built by hand, and all are caught.
+[Write-up](../../solutions/runtime-errors/room-events-pile-up-for-a-stopped-frontend-2026-12-28.md).
+
+### What a peer can send to a frontend that sleeps
+
+| Event | Caused by a peer | Bound |
+|---|---|---|
+| Session status | A contact connects and leaves, or a room member is dialed again | One with the frontend and one waiting for each peer, one more for a dial of the user, and one more for each call event or prompt that follows (MS-ROOMS-20) |
+| `IncomingCall` | A contact calls | Three with the frontend and one waiting (MS-ROOMS-21) |
+| `IncomingCallClosed` | The caller gives up, or the offer expires | One for each prompt the frontend got |
+| `Connected`, `RoomJoin`, `RoomLeave` of a room | A member joins and leaves | One with the frontend and one waiting for each member and for the room (MS-ROOMS-14) |
+| `Waiting`, `CallEnded` of a room | Its end by an error | One of each for a room, which only the user joins |
+| `Connected`, `CallEnded` of a direct call | The peer answers or hangs up | One of each for a call. Only the user starts or accepts one |
+| Chat | The peer of a call | 100 messages and 32 MiB for a call, then the call ends |
+| Video events | The peer of a call offers and stops shares | One at a time goes to the frontend. The queue before it had no bound. 67ebe77f on `codex/msc-video` refuses offers while 64 events wait |
+| Statistics | None | One sample for a call. The collector waits for the answer |
+| Manager states | None. They follow from the user, the network or a fault of the core | The manager waits for the answer to `Starting` before it goes on |
 
 ## Older findings assessed again
 
@@ -434,11 +498,12 @@ Eleven changes to the first fixes of MS-ROOMS-15, 17 and 18 were built by hand, 
 review found two more that passed, the lost mark of MS-ROOMS-17 and the handshake of MS-ROOMS-16 without
 `admission_receiver.close()`. It also found that the test for a failed dial passed without the fix.
 Fourteen changes to the code after the review were built, among them those two and the attempt of a
-failed dial held until its function returns, and all are caught. One of the first eleven is left.
+failed dial held until its function returns, and all are caught.
 
-- Reporting `Inactive` also for a session that was replaced or removed, in `initialize_session`. The
-  directory suppresses it when the peer has another session. The condition is older than this branch and
-  belongs to the area of the sessions. Open.
+The one that was left reported `Inactive` also for a session that was replaced or removed, in
+`initialize_session`. bc4b006b on `codex/msc-calls` covers it with
+`a_removed_contacts_session_ends_without_a_status`, as MS-CALLS-20. The test was run against this branch
+too. It passes, and fails with the mutant.
 
 ## Stress and random histories
 
@@ -458,6 +523,11 @@ failed dial held until its function returns, and all are caught. One of the firs
 | Integration tests in `room::`, `runtime::`, `frontend::` and `contact_removal::`, `--stress-count 10` | 10 of 10 rounds of 104 tests, 608 s |
 | Unit tests of the rooms, the runtime, the frontend events and the room handshake, `--stress-count 10` | 10 of 10 rounds of 66 tests, 35 s |
 | The same system tests | 24 of 24, 60 s |
+| After MS-ROOMS-20 and 21, at ae3f09cf with retries off: main suite | 514 of 514, 20 s |
+| All integration tests | 360 of 360, 170 s |
+| All integration tests, `--stress-count 10` | 10 of 10 rounds of 360 tests, 1,735 s |
+| Unit tests of the rooms, the runtime, the frontend events and the room handshake, `--stress-count 10` | 10 of 10 rounds, 38 s |
+| All scenarios in `test_scenarios.py`, `run-privileged.sh` | 71 of 71, 76 s |
 | Random directory histories, 120 steps each with three peers | 3,000 and 60,000 histories without a missed wake-up or a session left running. With one wake-up removed the probe failed at history 7 |
 | Random scheduler histories, 400 steps each with up to 24 members, before 32018751 | 20,000 histories with 1.6 million dials, 535 s. No member starved and the limit on dials held |
 | The same with the final scheduler, seeds 11 to 14 | 4 runs of 5,000 histories, 190 s each, all passed |
@@ -468,8 +538,7 @@ failed dial held until its function returns, and all are caught. One of the firs
 
 ## Not covered
 
-- Session statuses for a stopped frontend. The core keeps one per peer, but it has already posted the older
-  ones to Dart, so a contact that reconnects again and again may still fill Dart's queue. Read, not measured.
+- What Dart keeps in its own heap for an event it has not handled, and a real app whose isolate is stopped.
 - The browser build. `web_task` in `runtime/mod.rs` and the microphone check in `start_call_with_operation`
   are not compiled here, so their mutants never ran.
 - The interleavings of MS-ROOMS-05 and MS-ROOMS-16 with two real clients.
