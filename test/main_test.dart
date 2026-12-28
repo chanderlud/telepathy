@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -13,6 +14,7 @@ import 'package:telepathy/main.dart';
 import 'package:telepathy/models/index.dart';
 
 import 'support/fake_contact.dart';
+import 'support/ringtone_files.dart';
 
 /// Records what the app hands over, in order.
 class _Backend extends MockTelepathy {
@@ -52,6 +54,10 @@ class _Backend extends MockTelepathy {
   @override
   void setPlayCustomRingtones({required bool play}) =>
       calls.add('custom ringtones $play');
+
+  @override
+  void setCustomRingtone({Uint8List? ringtone}) =>
+      calls.add('ringtone ${ringtone?.join(' ')}');
 
   @override
   Future<void> setInputDevice({String? deviceId}) async =>
@@ -107,9 +113,11 @@ void main() {
   });
 
   test('a start hands the backend everything that was stored', () async {
+    final Directory support = useScratchSupportDirectory();
+    File('${support.path}/ringtone.sea').writeAsBytesSync(<int>[5, 8]);
     SharedPreferencesAsyncPlatform.instance =
         InMemorySharedPreferencesAsync.withData(<String, Object>{
-      'inputSensitivity': -30.5,
+      'inputSensitivity': 12.5,
       'inputVolume': 4.0,
       'outputVolume': -6.0,
       'useDenoise': false,
@@ -117,6 +125,7 @@ void main() {
       'inputDeviceId': 'usb-yeti',
       'outputDeviceId': 'jabra',
       'playCustomRingtones': false,
+      'customRingtoneFile': '/home/zoe/Für Elise.wav',
       'efficiencyMode': true,
     });
     addTearDown(() => SharedPreferencesAsyncPlatform.instance = null);
@@ -147,11 +156,12 @@ void main() {
     expect(
         backend.calls.sublist(2, backend.calls.length - 1),
         unorderedEquals(<String>[
-          'sensitivity -30.5',
+          'sensitivity 12.5',
           'input volume 4.0',
           'output volume -6.0',
           'denoise false',
           'custom ringtones false',
+          'ringtone 5 8',
           'input device usb-yeti',
           'output device jabra',
           'efficiency true',
