@@ -37,7 +37,7 @@ tests are explained: the rooms area fixed one on its branch, and the other two a
 | [MS-CALLS-16](#ms-calls-16) | missing test | low | How often a refused dial is tried, and how a relayed session is shown | fixed, `95b9a9f4` |
 | [MS-CALLS-17](#ms-calls-17) | weak test | low | Rules of the negotiation that no scripted peer had tried | fixed, `1dca30c5`, `9691c172`, `3487fd47`, `f6206bbb` |
 | [MS-CALLS-18](#ms-calls-18) | weak test | low | Branches inside `select!` that no mutation tool reaches and no test failed on | fixed, `c607f373`, `867d01df` |
-| [MS-CALLS-19](#ms-calls-19) | flaky test | low | `the_later_leg_of_a_rejoined_member_is_retired_when_its_output_ends` depends on which of two cleanups the room controller runs first | fixed on `codex/msc-rooms`, `124aa422` (MS-ROOMS-12). This branch has the old test |
+| [MS-CALLS-19](#ms-calls-19) | flaky test | low | `the_later_leg_of_a_rejoined_member_is_retired_when_its_output_ends` depends on which of two cleanups the room controller runs first | fixed by the rooms area, `124aa422` (MS-ROOMS-12) |
 | [MS-CALLS-20](#ms-calls-20) | missing test | low | Nothing read that a removed contact's session ends without a status | fixed, `bc4b006b` |
 | [MS-CALLS-21](#ms-calls-21) | flaky test | low | `race_call_negotiation_crashed_accept_prompt_leaks_pending_incoming_slot` counted the call's end as older than the call | fixed, `59e9e5c9` |
 | [MS-CALLS-22](#ms-calls-22) | bug | low | A goodbye with a reason for the previous call ends the user's next call | fixed, `9cf5578d`, `511481a3`, `06e1fe0d` |
@@ -559,8 +559,8 @@ the bodies of `select!`. Mutants written by hand for them (see
 ### MS-CALLS-19
 
 **`the_later_leg_of_a_rejoined_member_is_retired_when_its_output_ends` depends on which of two
-cleanups the room controller runs first.** Flaky test, low. Fixed by the rooms area in `124aa422`
-on `codex/msc-rooms`, where it is MS-ROOMS-12. This branch still has the old test.
+cleanups the room controller runs first.** Flaky test, low. Fixed by the rooms area in `124aa422`,
+where it is MS-ROOMS-12. The stress runs below were made before the areas were merged.
 
 - **Where.** The test is in `call/accepted_offers.rs` and has been there since `8c706f04`, before
   this campaign. What it checks is in `room/controller.rs`.

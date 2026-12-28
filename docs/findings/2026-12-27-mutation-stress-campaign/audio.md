@@ -228,7 +228,8 @@ does not move, and its loss still ends the call. GLM pointed out this gap.
 ### MS-AUDIO-15: extensible WAV formats
 
 ffmpeg and others write format code 0xFFFE for more than two channels and put the real code
-in the subformat. The reader refused these files. `wav_samples_are_read_from_the_data_chunk_only`
+in the subformat. The reader refused these files. Since `69ef5148` it takes the code from the
+subformat. `wav_samples_are_read_from_the_data_chunk_only`
 covers 16-bit and float samples. WAV files with 24-bit samples are still refused.
 
 ### MS-AUDIO-16: levels that are not finite

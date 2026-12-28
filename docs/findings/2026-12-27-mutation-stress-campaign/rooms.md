@@ -35,7 +35,7 @@ Base: `origin/master` a485f97b. Branch: `codex/msc-rooms`. Scope: `internal/room
 | MS-ROOMS-16 | Bug | Low | Fixed | A room keeps a member whose session stops at the moment of its admission |
 | MS-ROOMS-17 | Bug | Medium | Fixed | A room that ends because its manager lifetime does is not reported |
 | MS-ROOMS-18 | Bug | Low | Fixed | A room member that is saved as a contact shows as online after it has gone |
-| MS-ROOMS-19 | Flaky test | Low | Fixed on `codex/msc-calls` | A session test takes a log line for the end of a session |
+| MS-ROOMS-19 | Flaky test | Low | Fixed by the calls area | A session test takes a log line for the end of a session |
 | MS-ROOMS-20 | Growth | Medium | Fixed | A contact that reconnects again and again fills the memory while the frontend answers nothing |
 | MS-ROOMS-21 | Growth | Medium | Fixed | So does a contact that calls again and again, with up to 4 MiB for each call |
 | MS-ROOMS-22 | Growth | Low | Fixed | Each session of a call had its own limit of video events that wait for the frontend |
@@ -336,7 +336,7 @@ The test failed once in a run of the whole suite and passed 20 of 20 alone. A pa
 `mark_finished` made it fail 3 of 3 times, without the change of MS-ROOMS-18. No public event marks the end
 that the test needs, and accepting both outcomes would weaken it.
 
-**Fix.** d1e17dbd on `codex/msc-calls`. The session logs `session_flushing` once it has marked itself as
+**Fix.** d1e17dbd, by the calls area. The session logs `session_flushing` once it has marked itself as
 finished, and the test waits for that line.
 
 ### MS-ROOMS-20 and MS-ROOMS-21: statuses and prompts for a frontend that sleeps
@@ -544,7 +544,7 @@ Fourteen changes to the code after the review were built, among them those two a
 failed dial held until its function returns, and all are caught.
 
 The one that was left reported `Inactive` also for a session that was replaced or removed, in
-`initialize_session`. bc4b006b on `codex/msc-calls` covers it with
+`initialize_session`. bc4b006b, by the calls area, covers it with
 `a_removed_contacts_session_ends_without_a_status`, as MS-CALLS-20. The test was run against this branch
 too. It passes, and fails with the mutant.
 

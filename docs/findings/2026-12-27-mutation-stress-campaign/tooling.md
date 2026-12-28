@@ -51,8 +51,8 @@ merged campaign code. The table of findings covers all three.
 | MS-TOOLING-22 | Weak test | - | `test_discovery.py` | A probe that takes a server error or its own query as ready passes | Improved |
 | MS-TOOLING-23 | Missing test | - | `harness/namespace_runner.py` | The command runner, the exit status and the identity check have no test | Added |
 | MS-TOOLING-24 | Bug | Medium | `harness/namespace_runner.py` | Tests that take over five seconds to stop outlive an interrupted runner | Fixed |
-| MS-TOOLING-25 | Bug | Low | `web/build_web.sh` | No interpreter line and no errexit | Fixed |
-| MS-TOOLING-26 | Bug | Low | `web/fetch_fallback_fonts.sh` | A missing `flutter` is reported as a changed font version | Fixed |
+| MS-TOOLING-25 | Bug | Low | `web/build_web.sh` | No interpreter line and no errexit | Fixed, `a2a52534` |
+| MS-TOOLING-26 | Bug | Low | `web/fetch_fallback_fonts.sh` | A missing `flutter` is reported as a changed font version | Fixed, `69890c55` |
 | MS-TOOLING-27 | Missing test | - | `system-tests/conftest.py` | The run summary that the flake report reads has no test | Added |
 | MS-TOOLING-28 | Bug | Low | `telepathy-cli` `runner.rs` | SIGINT does not end a CLI that waits to write to a stdout nobody reads | Fixed in the second pass |
 | MS-TOOLING-29 | Bug | Low | core `media/controls.rs` | The core takes a level that is not finite | Fixed as [MS-AUDIO-16](audio.md#ms-audio-16-levels-that-are-not-finite) |

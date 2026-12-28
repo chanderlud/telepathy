@@ -1,23 +1,75 @@
 # Mutation and stress campaign, 2026-12-27
 
-The campaign tests the code at `a485f97b` by changing it in small ways and checking that a test notices, and by running it under hostile input, forced timing and repetition. It covers every non-generated component. The generated files `rust/telepathy-core/src/frb_generated.rs`, `lib/core/rust/` and `*.freezed.dart` are left out.
+The campaign tested the code at `a485f97b` by changing it in small ways and checking that a test notices, and by running it under hostile input, forced timing and repetition. It covered every component that is not generated. The generated files `rust/telepathy-core/src/frb_generated.rs`, `lib/core/rust/` and `*.freezed.dart` were left out. The work is on the branch `codex/mutation-stress-campaign`.
 
-## Areas
+## Result
 
-| Area | Components | Record |
-| --- | --- | --- |
-| calls | `telepathy-core`: `call/`, `session/`, `messages.rs`, `error.rs` | `calls.md` |
-| rooms | `telepathy-core`: `room/`, `directory/`, `runtime/`, `internal.rs`, `frontend_events.rs`, `callbacks.rs` | `rooms.md` |
-| audio | `telepathy-audio`, and `media/` in `telepathy-core` | `audio.md` |
-| video | `telepathy-core`: `video/`, `overlay`, `flutter`, `types.rs`, `lib.rs` | `video.md` |
-| flutter | `lib/` and `test/` | `flutter.md` |
-| tooling | `telepathy-cli`, `system-tests/`, `.github/scripts/`, `scripts/`, `web/`, `rust_builder/` and the platform runners | `tooling.md` |
+It found 141 bugs, of which 140 are fixed. [MS-AUDIO-14](audio.md) waits for a release of `cpal`. The numbers include unbounded growth that a peer can cause, two findings marked as security, and bugs in the test harness and scripts. One bug has an ID in two areas, MS-AUDIO-16 and MS-TOOLING-29.
 
-## Baseline
+| Area | Components | High | Medium | Low | Missing or weak tests | Record |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| calls | `telepathy-core`: `call/`, `session/`, `messages.rs`, `error.rs` | 0 | 4 | 4 | 12 | [calls.md](calls.md) |
+| rooms | `telepathy-core`: `room/`, `directory/`, `runtime/`, `internal.rs`, `frontend_events.rs`, `callbacks.rs` | 2 | 6 | 8 | 3 | [rooms.md](rooms.md) |
+| audio | `telepathy-audio`, and `media/` in `telepathy-core` | 2 | 5 | 9 | 1 | [audio.md](audio.md) |
+| video | `telepathy-core`: `video/`, `overlay`, `flutter`, `types.rs`, `lib.rs` | 1 | 3 | 7 | 2 | [video.md](video.md) |
+| flutter | `lib/` and `test/` | 0 | 21 | 34 | 18 | [flutter.md](flutter.md) |
+| tooling | `telepathy-cli`, `system-tests/`, `.github/scripts/`, `scripts/`, `web/`, `rust_builder/` and the platform runners | 1 | 11 | 23 | 18 | [tooling.md](tooling.md) |
 
-Run at `a485f97b` on Linux with nextest retries turned off.
+Eight flaky tests were found as well. Seven are fixed, and MS-VIDEO-11 is explained in its record.
 
-| Suite | Result |
+The high ones:
+
+| Finding | What happened |
 | --- | --- |
-| Rust main suite | 474 passed, 2 skipped |
-| Core integration suite | 345 passed |
+| MS-AUDIO-02 | A call ended when the system moved its stream to another device |
+| MS-AUDIO-04 | Clipped audio put the decoder out of step and played as noise for the listener |
+| MS-ROOMS-01 | Shutdown waited forever for a room that was published between two lifetimes of the manager |
+| MS-ROOMS-02 | A room member who came online more than about a minute after the other was never dialed |
+| MS-VIDEO-05 | The Windows overlay leaked about 100 KiB for every frame it drew |
+| MS-TOOLING-36 | `run-in-user-namespace.sh` started as root unmounted `/dev` and `/sys` of the machine |
+
+What a peer could do to an app that does not answer events, for example a phone app in the background, is bounded now. MS-ROOMS-14, 20, 21 and 22 and MS-VIDEO-02 cover it, and the table under MS-ROOMS-20 lists every event with its bound.
+
+## Mutants
+
+| Area | Mutants | Caught, including timeouts | Do not compile or run here | Left, each with a class and a reason |
+| --- | ---: | ---: | ---: | ---: |
+| calls | 594 | 427 | 122 | 45 |
+| rooms | 812 | 613 | 181 | 18 |
+| audio | 1,932 | 1,540 | 248 | 144 |
+| video | 658 | 464 | 178 | 16 |
+| flutter, without styling values | 5,021 | 3,708 | 356 | 957 |
+| tooling, the CLI | 196 | 139 | 54 | 3 |
+| tooling, Python files | 3,239 | 2,657 | | 582 |
+
+The runs were made at the commit each record names. Later fixes were checked with mutants built by hand. Most of what is left in the Rust code is equivalent or belongs to another platform. In `lib/ui/` and the Python harness more is left that a test could catch, and the records list it.
+
+## Tests
+
+Run on Linux with retries and reruns turned off. The last column is the merged code at `21fb5870`, and only documents changed after it.
+
+| Suite | At `a485f97b` | At the end |
+| --- | --- | --- |
+| Rust main suite | 474 passed, 2 skipped | 685 passed, 2 skipped |
+| Core integration suite | 345 passed | 405 passed, in each of 10 rounds |
+| Flutter tests | 611 passed, 2 skipped | 1,130 passed |
+| Line coverage of `lib/` | 90.0% | 96.5% |
+| System tests | 124 passed, 3 skipped | 304 passed, 46 skipped |
+| Browser tests | 24 passed | 64 passed |
+| Script tests | 19 passed | 43 passed |
+
+The baselines of the system and browser tests were taken after the first fixes of the CLI, before the harness changed. `cargo fmt`, Clippy for the three packages with all targets and features, `dart format` and `flutter analyze` are clean, apart from seven older Clippy warnings in the tests and an example of `telepathy-audio`. The generated bindings match the code.
+
+## How it was done
+
+Opus 5.6 and Fable 5.2 agents each owned an area. GLM 5.4 and Kimi K3.1 Pro agents ranked candidates before the work and then reviewed the commits. They reverted each fix to see its test fail and attacked it with cases of their own. They rejected two fixes and asked for changes to about fifty commits, and later rounds checked most of those changes. GLM read the whole production diff at the end.
+
+On 2026-12-28 at about 04:00 UTC a run of the campaign broke `/dev` of the workspace (MS-TOOLING-36). Every result from 03:55 UTC until the restart was discarded and the runs were repeated.
+
+## Open
+
+- **MS-AUDIO-14.** On Windows a call ends when the default audio device changes. `cpal` 0.18.2 reports the change as an invalid stream, and its next release takes that back.
+- **Stored contacts and rooms that cannot be read.** The next save drops them, and the user is not told. The options are in [flutter.md](flutter.md), and the owner has to decide.
+- **Chat of earlier calls.** Messages that the frontend has not answered stay when their call ends. The limit is for each call. This is what [SEC-049](../2026-12-19-security-audit/SEC-049-unanswered-chat-deliveries-survive-call-teardown.md) left open.
+- **Platforms.** Nothing ran on a real Windows, macOS, iOS or Android device. The overlay ran under Wine. The fixes for iOS audio (MS-AUDIO-09 and 12) and for settings on phones (MS-FLUTTER-70) come from the platforms' documentation and sources. Sound through headphones and Bluetooth on iOS needs a check on a device.
+- **Not covered.** Each record ends with what it could not cover.
