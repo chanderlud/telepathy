@@ -18,9 +18,6 @@ class ProfileSettings extends StatefulWidget {
 }
 
 class ProfileSettingsState extends State<ProfileSettings> {
-  final TextEditingController _profileNameInput = TextEditingController();
-  String? _profileNameError;
-
   /// The dialog has closed by the time storage answers, so a failure is
   /// reported on the page.
   Future<void> _create(
@@ -38,38 +35,6 @@ class ProfileSettingsState extends State<ProfileSettings> {
         );
       }
     }
-  }
-
-  void _createProfile(
-    BuildContext dialogContext,
-    ProfilesController profilesController,
-    StateSetter setDialogState,
-  ) {
-    final profileName = _profileNameInput.text.trim();
-
-    if (profileName.isEmpty) {
-      setDialogState(() {
-        _profileNameError = 'Profile name is required.';
-      });
-      return;
-    }
-
-    final profileNameExists = profilesController.profiles.values.any(
-      (Profile profile) =>
-          profile.nickname.trim().toLowerCase() == profileName.toLowerCase(),
-    );
-
-    if (profileNameExists) {
-      setDialogState(() {
-        _profileNameError = 'A profile named "$profileName" already exists.';
-      });
-      return;
-    }
-
-    unawaited(_create(profilesController, profileName));
-    _profileNameInput.clear();
-    _profileNameError = null;
-    Navigator.of(dialogContext).pop();
   }
 
   void _showDeleteDialog(
@@ -173,48 +138,12 @@ class ProfileSettingsState extends State<ProfileSettings> {
   }
 
   void _showCreateDialog(ProfilesController profilesController) {
-    _profileNameError = null;
     unawaited(showTpDialog<void>(
       context: context,
-      builder: (BuildContext context) {
-        return StatefulBuilder(
-          builder: (BuildContext context, StateSetter setDialogState) {
-            return CallbackShortcuts(
-              bindings: <ShortcutActivator, VoidCallback>{
-                const SingleActivator(LogicalKeyboardKey.enter): () =>
-                    _createProfile(context, profilesController, setDialogState),
-              },
-              child: TpDialog(
-                title: const Text('Create Profile'),
-                // TpTextField reports no intrinsic width, so the dialog cannot
-                // size itself to its content.
-                width: 336,
-                content: TpTextField(
-                  label: 'Name',
-                  errorText: _profileNameError,
-                  controller: _profileNameInput,
-                  onChanged: (_) {
-                    if (_profileNameError == null) return;
-
-                    setDialogState(() {
-                      _profileNameError = null;
-                    });
-                  },
-                  onSubmitted: (_) => _createProfile(
-                      context, profilesController, setDialogState),
-                ),
-                actions: [
-                  TpButton(
-                    label: 'Create',
-                    onPressed: () => _createProfile(
-                        context, profilesController, setDialogState),
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
+      builder: (BuildContext context) => _CreateProfileDialog(
+        profilesController: profilesController,
+        onCreate: (String name) => unawaited(_create(profilesController, name)),
+      ),
     ));
   }
 
@@ -349,6 +278,80 @@ class ProfileSettingsState extends State<ProfileSettings> {
               tooltip: 'Create Profile',
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Asks for the name of a new profile. The dialog can outlive the page that
+/// opened it, so it owns its input.
+class _CreateProfileDialog extends StatefulWidget {
+  const _CreateProfileDialog({
+    required this.profilesController,
+    required this.onCreate,
+  });
+
+  final ProfilesController profilesController;
+  final ValueChanged<String> onCreate;
+
+  @override
+  State<_CreateProfileDialog> createState() => _CreateProfileDialogState();
+}
+
+class _CreateProfileDialogState extends State<_CreateProfileDialog> {
+  final TextEditingController _nameInput = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _nameInput.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final String name = _nameInput.text.trim();
+
+    if (name.isEmpty) {
+      setState(() => _error = 'Profile name is required.');
+      return;
+    }
+
+    final bool nameExists = widget.profilesController.profiles.values.any(
+      (Profile profile) =>
+          profile.nickname.trim().toLowerCase() == name.toLowerCase(),
+    );
+    if (nameExists) {
+      setState(() => _error = 'A profile named "$name" already exists.');
+      return;
+    }
+
+    widget.onCreate(name);
+    Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.enter): _submit,
+      },
+      child: TpDialog(
+        title: const Text('Create Profile'),
+        // TpTextField reports no intrinsic width, so the dialog cannot size
+        // itself to its content.
+        width: 336,
+        content: TpTextField(
+          label: 'Name',
+          errorText: _error,
+          controller: _nameInput,
+          onChanged: (_) {
+            if (_error != null) setState(() => _error = null);
+          },
+          onSubmitted: (_) => _submit(),
+        ),
+        actions: [
+          TpButton(label: 'Create', onPressed: _submit),
         ],
       ),
     );

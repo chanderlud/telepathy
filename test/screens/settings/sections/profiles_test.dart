@@ -332,6 +332,56 @@ void main() {
     expect(profilesController.createdNames, isEmpty);
   });
 
+  testWidgets('the create dialog still works after its page closed',
+      (WidgetTester tester) async {
+    final profilesController = FakeProfilesController();
+    final Route<void> page =
+        await tester.pushProfileSettingsPage(profilesController);
+    await tester.openCreateProfileDialog();
+    await tester.enterText(find.byType(EditableText), 'Zoë’s Laptop');
+
+    page.navigator!.removeRoute(page);
+    await tester.pumpAndSettle();
+    await tester.tap(buttonOf(find.text('Create')));
+    await tester.pumpAndSettle();
+
+    expect(profilesController.createdNames, <String>['Zoë’s Laptop']);
+    expect(find.text('Create Profile'), findsNothing);
+  });
+
+  testWidgets('a second Enter while the create dialog closes does nothing',
+      (WidgetTester tester) async {
+    final profilesController = FakeProfilesController();
+    await tester.pushProfileSettingsPage(profilesController);
+    await tester.openCreateProfileDialog();
+    await tester.enterText(find.byType(EditableText), 'Zoë’s Laptop');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump(const Duration(milliseconds: 20));
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+
+    expect(profilesController.createdNames, <String>['Zoë’s Laptop']);
+    expect(find.byType(ProfileSettings), findsOneWidget,
+        reason: 'the page below the dialog stays open');
+  });
+
+  testWidgets('the create dialog opens empty after one that was dismissed',
+      (WidgetTester tester) async {
+    final profilesController = FakeProfilesController();
+    await tester.pumpProfileSettings(profilesController: profilesController);
+    await tester.openCreateProfileDialog();
+    await tester.enterText(find.byType(EditableText), 'Zoë’s Laptop');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    await tester.openCreateProfileDialog();
+
+    expect(
+        tester.widget<EditableText>(find.byType(EditableText)).controller.text,
+        isEmpty);
+  });
+
   testWidgets('Copy Peer ID copies the row profile peer ID',
       (WidgetTester tester) async {
     final profilesController = FakeProfilesController()
