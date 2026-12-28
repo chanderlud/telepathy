@@ -914,6 +914,125 @@ No record hides or loses another one, so the code was left as it is. Two things 
 
 **Fix.** The three saves log their failure, and the setting stays in use.
 
+### MS-FLUTTER-56. Cmd+V attaches no image on a Mac
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/controllers/chat_input_controller.dart` |
+| Status | Fixed in `69b195f1` |
+
+**Mechanism.** The composer listened for Ctrl+V only. The field pastes text by itself, so only images were affected.
+
+**Trigger.** Copying an image and pressing Cmd+V in the chat on macOS, or on iOS with a keyboard.
+
+**Reproduction.** `can be Cmd+V on Apple platforms` in `chat_paste_race_test.dart`.
+
+**Fix.** Cmd+V works on Apple platforms, and Ctrl+V still does. A browser keeps its own paste event.
+
+### MS-FLUTTER-57. A damaged ringtone that cannot be removed keeps the app from starting
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/controllers/preferences_controller.dart`, `restoreCustomRingtone` |
+| Status | Fixed in `ba27e145` |
+
+**Mechanism.** A ringtone that cannot be restored is removed. That removal could fail too, and `main` waits for it before `runApp`.
+
+**Trigger.** A damaged stored ringtone and a preference store that refuses the removal.
+
+**Reproduction.** `the app starts when a damaged ringtone cannot be removed` in `preferences_controller_test.dart`.
+
+**Fix.** The failed removal is logged. The user is still told that the ringtone is gone, and the next start tries again.
+
+### MS-FLUTTER-58. Network settings opened during a save show the old values
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | medium |
+| Location | `lib/screens/settings/sections/networking.dart` |
+| Status | Fixed in `5b3875eb` |
+
+**Mechanism.** The form read the settings when it opened. A save restarts the session manager and can take a while, so a form opened meanwhile kept the values from before the save. Its next save wrote them back.
+
+**Trigger.** Pressing Save Changes, leaving the section and coming back before the save has ended.
+
+**Reproduction.** `a page opened during a save waits for it and shows its result` in `networking_test.dart`, for a save that is taken and one that is refused.
+
+**Fix.** The controller tells whether a change is under way. The form stays locked until it has ended and then shows the result.
+
+### MS-FLUTTER-59. Screenshare options changed during the check are lost
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/screens/settings/sections/screenshare_settings.dart` |
+| Status | Fixed in `6404b3b2` |
+
+**Mechanism.** The options stayed open while the button showed Verifying. A finished check drops the unsaved values, with those chosen since.
+
+**Trigger.** Pressing Save and changing another option before the check has ended.
+
+**Reproduction.** `locks the form until the backend has answered` in `screenshare_settings_test.dart`.
+
+**Fix.** The options are locked during the check, as the network form already is.
+
+### MS-FLUTTER-60. The path of the custom ringtone runs off the page
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/screens/settings/sections/audio_settings.dart` |
+| Status | Fixed in `c4a301e9` |
+
+**Mechanism.** The path stood in a row with nothing to limit its width.
+
+**Trigger.** A ringtone a few folders deep. On a phone, almost any path.
+
+**Reproduction.** `a ringtone deep in the folders is shown with its whole path` in `custom_ringtone_test.dart`. Before the fix the row overflowed by 855 px.
+
+**Fix.** The path takes the width that is left and wraps.
+
+### MS-FLUTTER-61. A member with a long name cannot be taken out of a new room
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/widgets/contacts/add_entry_dialog.dart`, `_MemberChip` |
+| Status | Fixed in `64785b8f` |
+
+**Mechanism.** The chip took the full width of the name and pushed its remove button out of the dialog.
+
+**Trigger.** Adding a contact with a very long name to a new room.
+
+**Reproduction.** `a member with a very long name can be taken out of a room again` in `add_entry_dialog_test.dart`. Before the fix the chip overflowed by 1,014 px.
+
+**Fix.** The name is cut where the chip ends.
+
+### MS-FLUTTER-62. Many attached files push the message field off the screen
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | medium |
+| Location | `lib/widgets/chat/chat_widget.dart` |
+| Status | Fixed in `95b7822e` |
+
+**Mechanism.** The files waiting to be sent took as much height as they needed. A message can carry 50.
+
+**Trigger.** Attaching some dozens of files. The send button and the buttons that remove the last files were out of reach.
+
+**Reproduction.** `a message with as many files as it can carry can be sent` in `chat_widget_test.dart`. Before the fix the panel overflowed by 432 px in a window 800 px high.
+
+**Fix.** The files take at most a third of the panel and scroll.
+
 ## What was not covered
 
 - **Web-only code.** `lib/core/utils/file_utils_web.dart`, `io_shim_stub.dart`, `shell_runner_web.dart` and `lib/core/rust_init_web.dart` compile only for the web. The three `*_web_test.dart` files find no tests on the Dart VM, so nothing here ran them. Every branch behind `kIsWeb` is in the same position, and so is every branch behind `Platform.isWindows`, `isMacOS`, `isAndroid` or `isIOS`. Their mutants are listed as unreachable on this platform.

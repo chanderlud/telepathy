@@ -35,7 +35,7 @@ tags: [flutter, boundary, sorting, layout-overflow, validation, stored-data, mut
 
 # Flutter boundaries, orderings and long names that no test reached
 
-Findings MS-FLUTTER-01 to 05, 10, 12 to 14, 22, 35, 41 to 46, 48 and 52 to 54 of the
+Findings MS-FLUTTER-01 to 05, 10, 12 to 14, 22, 35, 41 to 46, 48, 52 to 54, 56 and 60 to 62 of the
 [mutation and stress campaign](../../findings/2026-12-27-mutation-stress-campaign/flutter.md).
 
 ## Problem
@@ -65,6 +65,10 @@ These defects sat at a boundary value, in an ordering, or behind an input that t
 | MS-FLUTTER-52 | The button that removes a file from the composer was built only under the mouse | It always shows on touch platforms, and the keyboard and a screen reader reach it on a desktop |
 | MS-FLUTTER-53 | Contact names were compared by code unit, so lower case came last | Names are compared in lower case |
 | MS-FLUTTER-54 | The accent field dropped the leading zeros of a color | It always shows eight digits |
+| MS-FLUTTER-56 | The composer took an image only on Ctrl+V, also on a Mac | Cmd+V works on Apple platforms too |
+| MS-FLUTTER-60 | The path of the custom ringtone had no width limit in its row | It wraps in the width that is left |
+| MS-FLUTTER-61 | The name in a member chip pushed the remove button out of the dialog | The name is cut where the chip ends |
+| MS-FLUTTER-62 | The files of a draft took all the height they needed | They take at most a third of the panel and scroll |
 
 ## Prevention
 

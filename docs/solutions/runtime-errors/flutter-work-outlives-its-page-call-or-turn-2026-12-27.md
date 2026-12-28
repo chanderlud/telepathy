@@ -32,7 +32,7 @@ tags: [flutter, async-race, dispose, mounted, preferences, ringtone, call-lifecy
 
 # Flutter work that finishes after its page, its call or its turn
 
-Findings MS-FLUTTER-06 to 09, 11, 18 to 21, 30, 40, 47, 49 to 51 and 55 of the
+Findings MS-FLUTTER-06 to 09, 11, 18 to 21, 30, 40, 47, 49 to 51, 55 and 57 to 59 of the
 [mutation and stress campaign](../../findings/2026-12-27-mutation-stress-campaign/flutter.md).
 
 ## Problem
@@ -57,6 +57,9 @@ Each of these waited on something outside the widget tree and then acted as if n
 | MS-FLUTTER-50 | The call-ended sound after hanging up | Another call was on screen |
 | MS-FLUTTER-51 | The answer to the unsaved changes prompt | The settings page was gone |
 | MS-FLUTTER-55 | A codec, overlay or screenshare save | The page that asked for it does not wait, so a failure was an uncaught error |
+| MS-FLUTTER-57 | Removing a damaged ringtone at startup | Nothing, but a failure kept the app from opening |
+| MS-FLUTTER-58 | The backend taking network settings | The page was closed and opened again, and showed the values from before |
+| MS-FLUTTER-59 | The check of the screenshare options | Another option was changed, and the end of the check dropped it |
 
 ## Solution
 
