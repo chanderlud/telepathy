@@ -12,7 +12,7 @@ use iroh::SecretKey;
 use std::sync::{Arc, Mutex};
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::types::{CallState, CodecConfig, Contact, ManagerState, NetworkConfig};
-use tokio::time::{Duration, timeout};
+use tokio::time::{Duration, Instant, timeout};
 
 type RecordingHandle = RecordingTelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>>;
 
@@ -194,6 +194,44 @@ async fn a_session_that_panics_restarts_the_manager_and_every_session() {
     client.telepathy.shutdown().await;
     caller_client.telepathy.shutdown().await;
     bystander_client.telepathy.shutdown().await;
+}
+
+/// Without the waits, a manager that cannot start would report failures without a pause.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_manager_that_cannot_start_waits_longer_after_each_failure() {
+    init_test_tracing();
+    let failures = EventLog::<Instant>::default();
+    let manager_state = {
+        let failures = failures.clone();
+        observe(move |state| {
+            if matches!(state, ManagerState::Failed) {
+                failures.record(Instant::now());
+            }
+            Box::pin(async {})
+        })
+    };
+    // It has no identity, so each start fails at once.
+    let handle = unstarted_handle(
+        &runtime_config(),
+        CallbackSpec {
+            lifecycle: ManagerLifecycle::Restartable,
+            manager_state: Some(manager_state),
+            ..Default::default()
+        },
+        SessionStatusProbe::default(),
+    );
+    handle.start_manager().await;
+
+    assert!(failures.wait_for_len(3).await, "the manager keeps trying");
+
+    let at = failures.snapshot();
+    // Each wait counts from the start before it, which is a moment before its failure.
+    let slack = Duration::from_millis(100);
+    assert!(at[1] - at[0] > Duration::from_millis(500) - slack);
+    assert!(at[2] - at[1] > Duration::from_millis(1_000) - slack);
+    timeout(Duration::from_secs(5), handle.shutdown())
+        .await
+        .expect("shutdown ends the wait");
 }
 
 #[tokio::test(flavor = "multi_thread")]
