@@ -137,6 +137,7 @@ void main() {
       bool sessionOnly = false,
       bool ringtoneLost = false,
       bool ringtoneUnread = false,
+      bool denoiseModelRefused = false,
       Future<List<SingleChildWidget>> Function(MockApp app)? settings}) async {
     window = <MethodCall>[];
     windowAnswer = null;
@@ -153,6 +154,7 @@ void main() {
     await app.preferences.init();
     app.preferences.customRingtoneLost = ringtoneLost;
     app.preferences.customRingtoneUnread = ringtoneUnread;
+    app.audioSettings.denoiseModelRefused = denoiseModelRefused;
     telepathy = _WindowTelepathy(stateController: app.state);
     final List<SingleChildWidget>? own = await settings?.call(app);
 
@@ -527,6 +529,7 @@ void main() {
 
     expect(find.text('Custom Ringtone Removed'), findsNothing);
     expect(find.text('Custom Ringtone Unavailable'), findsNothing);
+    expect(find.text('Noise Suppression Model Unavailable'), findsNothing);
     expect(find.text("Profiles Won't Be Saved"), findsNothing);
     expect(find.text('Update Available'), findsNothing);
   });
@@ -537,6 +540,13 @@ void main() {
 
     expect(find.text('Custom Ringtone Unavailable'), findsOneWidget);
     expect(find.text('Custom Ringtone Removed'), findsNothing);
+  });
+
+  testWidgets('a noise suppression model that could not be used is reported',
+      (WidgetTester tester) async {
+    await startApp(tester, denoiseModelRefused: true);
+
+    expect(find.text('Noise Suppression Model Unavailable'), findsOneWidget);
   });
 
   group('at startup', () {

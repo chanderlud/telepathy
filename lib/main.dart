@@ -177,5 +177,5 @@ Future<void> startBackend(
   unawaited(telepathy.setOutputDevice(deviceId: audioSettings.outputDeviceId));
   await preferences.restoreCustomRingtone(telepathy);
   telepathy.setEfficiencyMode(enabled: preferences.efficiencyMode);
-  unawaited(updateDenoiseModel(audioSettings.denoiseModel, telepathy));
+  await audioSettings.restoreDenoiseModel(telepathy);
 }

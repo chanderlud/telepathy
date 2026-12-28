@@ -37,7 +37,7 @@ class _TelepathyAppState extends State<TelepathyApp>
     }
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _warnIfProfilesAreSessionOnly();
-      _warnAboutRingtone();
+      _warnAboutSoundsLeftOut();
       await _checkForUpdates();
     });
   }
@@ -53,8 +53,9 @@ class _TelepathyAppState extends State<TelepathyApp>
     }
   }
 
-  /// Tells the user about a stored ringtone that the start could not use.
-  void _warnAboutRingtone() {
+  /// Tells the user about a stored ringtone or noise suppression model that the
+  /// start could not use.
+  void _warnAboutSoundsLeftOut() {
     if (!mounted) return;
     final navigator = navigatorKey.currentState;
     if (navigator == null || !navigator.mounted) return;
@@ -74,6 +75,14 @@ class _TelepathyAppState extends State<TelepathyApp>
         'Telepathy could not read your custom ringtone, so your contacts hear '
             'the default one. The next start tries again. You can also choose '
             'it again in the audio settings.',
+      );
+    }
+    if (context.read<AudioSettingsController>().denoiseModelRefused) {
+      showErrorDialog(
+        navigator.context,
+        'Noise Suppression Model Unavailable',
+        'Telepathy could not use the noise suppression model you chose, so '
+            'the built-in one is in use. The next start tries again.',
       );
     }
   }

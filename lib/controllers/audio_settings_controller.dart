@@ -1,7 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/lib.dart';
+import 'package:telepathy/core/utils/asset_loader.dart';
 import 'package:telepathy/core/utils/console.dart';
+import 'package:telepathy/core/utils/frontend_errors.dart';
 import 'package:telepathy/core/utils/turn_queue.dart';
 
 class AudioSettingsController with ChangeNotifier {
@@ -87,6 +92,64 @@ class AudioSettingsController with ChangeNotifier {
     denoiseModel = model;
     notifyListeners();
     await _save(() => _setOptionalString('denoiseModel', model));
+  }
+
+  /// The model the backend took over last. It starts with the built-in one.
+  String? _denoiseModelInUse = 'Vanilla';
+
+  /// Whether [restoreDenoiseModel] had to leave the stored model out.
+  bool denoiseModelRefused = false;
+
+  int _modelChoices = 0;
+
+  /// The backend parses a model before it takes it over, so two calls at once
+  /// can end in either order.
+  final TurnQueue _modelChanges = TurnQueue();
+
+  /// Hands [model] to [telepathy], where null and Vanilla are the built-in one.
+  /// A model that is no longer the last choice is dropped, whatever became of
+  /// it.
+  Future<void> _applyDenoiseModel(String? model, Telepathy telepathy) async {
+    final int choice = ++_modelChoices;
+    try {
+      Uint8List? bytes;
+      if (model != null && model != 'Vanilla') {
+        bytes = Uint8List.fromList(await readAssetBytes('models/$model.rnn'));
+      }
+      await _modelChanges.add(() async {
+        if (choice != _modelChoices) return;
+        await telepathy.setModel(model: bytes);
+        _denoiseModelInUse = model;
+      });
+    } catch (_) {
+      if (choice == _modelChoices) rethrow;
+    }
+  }
+
+  /// Selects [model] and hands it to [telepathy]. On an error the model in use
+  /// is selected again.
+  Future<void> selectDenoiseModel(String model, Telepathy telepathy) async {
+    unawaited(setDenoiseModel(model));
+    try {
+      await _applyDenoiseModel(model, telepathy);
+    } catch (_) {
+      unawaited(setDenoiseModel(_denoiseModelInUse));
+      rethrow;
+    }
+  }
+
+  /// Hands the stored model to [telepathy]. One that cannot be used stays stored
+  /// for the next start, and [denoiseModel] names the one in use.
+  Future<void> restoreDenoiseModel(Telepathy telepathy) async {
+    try {
+      await _applyDenoiseModel(denoiseModel, telepathy);
+    } catch (error) {
+      DebugConsole.error('Could not use the noise suppression model '
+          '$denoiseModel: ${errorText(error)}');
+      denoiseModel = _denoiseModelInUse;
+      denoiseModelRefused = true;
+      notifyListeners();
+    }
   }
 
   /// Selects the output device; null [deviceId] means the system default.

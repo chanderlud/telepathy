@@ -29,6 +29,10 @@ class _AudioSettingsState extends State<AudioSettings> {
   bool testCooldown = false;
   bool _changingRingtone = false;
 
+  /// How many models were refused. The select shows a pick by itself, so it
+  /// starts anew after a refusal.
+  int _refusedModels = 0;
+
   @override
   void initState() {
     super.initState();
@@ -67,6 +71,38 @@ class _AudioSettingsState extends State<AudioSettings> {
     } finally {
       if (mounted) {
         setState(() => _changingRingtone = false);
+      }
+    }
+  }
+
+  /// Turns noise suppression off, or on with the model named [value].
+  Future<void> _selectNoiseSuppression(
+      String value, Telepathy telepathy) async {
+    final audioSettingsController = context.read<AudioSettingsController>();
+    final bool wasOn = audioSettingsController.useDenoise;
+    void use(bool denoise) {
+      unawaited(audioSettingsController.updateUseDenoise(denoise));
+      telepathy.setDenoise(denoise: denoise);
+    }
+
+    if (value == 'Off') {
+      use(false);
+      return;
+    }
+    use(true);
+    try {
+      await audioSettingsController.selectDenoiseModel(value, telepathy);
+    } catch (error) {
+      DebugConsole.error('Could not use the noise suppression model $value: '
+          '${errorText(error)}');
+      if (!wasOn) use(false);
+      if (mounted) {
+        setState(() => _refusedModels++);
+        showErrorDialog(
+          context,
+          'Could Not Use Noise Suppression Model',
+          error is DartError ? error.message : 'The model could not be loaded.',
+        );
       }
     }
   }
@@ -314,28 +350,15 @@ class _AudioSettingsState extends State<AudioSettings> {
               builder: (BuildContext context, state, _) {
                 final (useDenoise, denoiseModel) = state;
                 return TpSelect<String>(
+                    key: ValueKey<int>(_refusedModels),
                     items: const [
                       TpSelectItem(value: 'Off', label: 'Off'),
                       TpSelectItem(value: 'Vanilla', label: 'Vanilla'),
                       TpSelectItem(value: 'Hogwash', label: 'Hogwash'),
                     ],
                     value: useDenoise ? (denoiseModel ?? 'Vanilla') : 'Off',
-                    onSelected: (String value) {
-                      if (value == 'Off') {
-                        unawaited(
-                            audioSettingsController.updateUseDenoise(false));
-                        telepathy.setDenoise(denoise: false);
-                      } else {
-                        unawaited(
-                            audioSettingsController.updateUseDenoise(true));
-                        unawaited(
-                            audioSettingsController.setDenoiseModel(value));
-                        telepathy.setDenoise(denoise: true);
-                        // Null selects Vanilla, the built-in model.
-                        unawaited(updateDenoiseModel(
-                            value == 'Vanilla' ? null : value, telepathy));
-                      }
-                    });
+                    onSelected: (String value) =>
+                        unawaited(_selectNoiseSuppression(value, telepathy)));
               },
             ),
           ],

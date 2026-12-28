@@ -65,13 +65,46 @@ class _Backend extends MockTelepathy {
   void setEfficiencyMode({required bool enabled}) =>
       calls.add('efficiency $enabled');
 
+  bool refusesModels = false;
+
   @override
-  Future<void> setModel({Uint8List? model}) async => calls
-      .add('model ${model == null ? 'built in' : 'of ${model.length} bytes'}');
+  Future<void> setModel({Uint8List? model}) async {
+    if (refusesModels) throw const DartError(message: 'invalid model');
+    calls.add(
+        'model ${model == null ? 'built in' : 'of ${model.length} bytes'}');
+  }
 }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('a start with a model the backend refuses shows the built-in one',
+      () async {
+    SharedPreferencesAsyncPlatform.instance =
+        InMemorySharedPreferencesAsync.withData(
+            <String, Object>{'denoiseModel': 'Hogwash'});
+    addTearDown(() => SharedPreferencesAsyncPlatform.instance = null);
+    final SharedPreferencesAsync options = SharedPreferencesAsync();
+    final AudioSettingsController audioSettings =
+        AudioSettingsController(options: options);
+    await audioSettings.init();
+    final PreferencesController preferences =
+        PreferencesController(options: options);
+    await preferences.init();
+    final _Backend backend = _Backend()
+      ..refusesModels = true
+      ..identity.complete();
+
+    await startBackend(backend,
+        profiles: _StoredProfiles(options),
+        audioSettings: audioSettings,
+        preferences: preferences);
+
+    expect(audioSettings.denoiseModel, 'Vanilla');
+    expect(audioSettings.denoiseModelRefused, isTrue);
+    expect(await options.getString('denoiseModel'), 'Hogwash',
+        reason: 'the next start tries it again');
+  });
 
   test('a start hands the backend everything that was stored', () async {
     SharedPreferencesAsyncPlatform.instance =

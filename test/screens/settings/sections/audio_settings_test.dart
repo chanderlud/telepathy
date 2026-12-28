@@ -601,6 +601,76 @@ void main() {
         reason: 'no model selects the built-in one');
   });
 
+  group('a noise suppression model that cannot be used', () {
+    late _FakeTelepathy telepathy;
+    late _FakeAudioSettingsController settings;
+    final Finder error = find.text('Could Not Use Noise Suppression Model');
+
+    Future<void> open(WidgetTester tester) async {
+      telepathy = _FakeTelepathy()
+        ..refusedModel = const DartError(message: 'invalid model');
+      settings = _FakeAudioSettingsController();
+      await _pumpAudioSettings(
+          tester, _FakeAudioDevices(telepathy: telepathy), settings);
+      final TestDefaultBinaryMessenger messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMessageHandler('flutter/assets',
+          (ByteData? message) async => ByteData.sublistView(Uint8List(4)));
+      addTearDown(
+          () => messenger.setMockMessageHandler('flutter/assets', null));
+    }
+
+    testWidgets('gives way to the one in use, and says so',
+        (WidgetTester tester) async {
+      await open(tester);
+
+      await _selectOption(tester, find.text('Vanilla'), 'Hogwash');
+
+      expect(error, findsOneWidget);
+      expect(find.text('invalid model'), findsOneWidget);
+      await tester.tap(buttonOf(find.text('Close')));
+      await tester.pumpAndSettle();
+      expect(settings.denoiseModel, 'Vanilla');
+      expect(find.text('Vanilla'), findsOneWidget);
+      expect(find.text('Hogwash'), findsNothing);
+      expect(
+          await SharedPreferencesAsync().getString('denoiseModel'), 'Vanilla');
+      expect(settings.useDenoise, isTrue);
+    });
+
+    testWidgets('leaves noise suppression off when it was off',
+        (WidgetTester tester) async {
+      await open(tester);
+      await _selectOption(tester, find.text('Vanilla'), 'Off');
+
+      await _selectOption(tester, find.text('Off'), 'Hogwash');
+
+      expect(error, findsOneWidget);
+      await tester.tap(buttonOf(find.text('Close')));
+      await tester.pumpAndSettle();
+      expect(settings.useDenoise, isFalse);
+      expect(telepathy.denoiseCalls.last, isFalse);
+      expect(find.text('Hogwash'), findsNothing);
+      expect(find.text('Vanilla'), findsNothing);
+      expect(await SharedPreferencesAsync().getBool('useDenoise'), isFalse);
+    });
+
+    testWidgets('says nothing after the page closed',
+        (WidgetTester tester) async {
+      await open(tester);
+      final Completer<void> parsing = Completer<void>();
+      telepathy.modelAnswer = parsing.future;
+      await _selectOption(tester, find.text('Vanilla'), 'Hogwash');
+
+      await tester.pumpWidget(const SizedBox());
+      parsing.complete();
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(settings.denoiseModel, 'Vanilla');
+    });
+  });
+
   testWidgets('the custom ringtone switch reaches the backend and is kept',
       (WidgetTester tester) async {
     final telepathy = _FakeTelepathy();
@@ -1058,7 +1128,17 @@ class _FakeTelepathy implements Telepathy {
   final List<Uint8List?> models = <Uint8List?>[];
 
   @override
-  Future<void> setModel({Uint8List? model}) async => models.add(model);
+  Future<void> setModel({Uint8List? model}) async {
+    await modelAnswer;
+    if (refusedModel case final DartError error when model != null) throw error;
+    models.add(model);
+  }
+
+  /// Why the core cannot use a model that is not built in.
+  DartError? refusedModel;
+
+  /// What the core waits for before it answers.
+  Future<void>? modelAnswer;
 
   @override
   void setMuted({required bool muted}) {}
