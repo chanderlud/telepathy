@@ -68,6 +68,7 @@ For unit variants, `args` may be `{}` or may be omitted.
 | `set_denoise` | `value: bool` |
 | `set_efficiency_mode` | `value: bool` |
 | `set_play_custom_ringtones` | `value: bool` |
+| `set_custom_ringtone` | `data_b64: string \| null` (standard base64 of the SEA file sent with each call, or `null` to send none. A contact that plays custom ringtones gets it in its `accept_call_prompt`) |
 | `set_input_device` | `id: string \| null` |
 | `set_output_device` | `id: string \| null` |
 | `drain_audio_frame_indices` | _(none; system-test audio capture only)_ |
@@ -279,6 +280,7 @@ The next video event is taken from the core only once this line is written.
 Emitted when an incoming call arrives and user confirmation is required.
 The core gets its answer only once this line is written. While three prompts wait for
 that, it holds the next one back and drops it if the caller gives up first.
+`has_ringtone` is true when the caller sent a ringtone and `set_play_custom_ringtones` is on.
 Respond with `accept_call` and the provided `request_id`:
 
 ```json
