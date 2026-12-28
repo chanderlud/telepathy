@@ -328,38 +328,88 @@ From `glm-protocol.md`, the ones in this scope.
 
 ## Mutants
 
-cargo-mutants 27.1.0 listed 810 mutants of the base code. One build for each took 20 to 50 seconds, so
-all that compile together were built into one binary that selects one at run time. Slow probes in
-`call/slot.rs` and the media, video and Flutter tests were left out of the unit pass. The integration
-pass ran, for each mutant the unit tests missed, the tests of this area that reach it.
+cargo-mutants 27.1.0 listed 810 mutants of the base code and 812 of the code at f169ad51, among them six
+in this branch's own changes to `session/` and `flutter/utils.rs`. One build for each took 20 to 50
+seconds, so all that compile together were built into one binary that selects one at run time. Slow
+probes in `call/slot.rs` and the media, video and Flutter tests were left out of the unit pass. The
+integration pass ran, for each mutant the unit tests missed, the tests that reach it. A test counts as a
+catch only if it passes twice without the mutant.
 
-| Base code | Mutants |
-|---|---|
-| Caught by unit tests | 325, and 30 more that hung |
-| Caught by integration tests | 174 |
-| Missed by both | 75, before the other areas' tests ran against them |
-| Reached by no integration test | 27, 8 of them in browser code |
+| | Base code | f169ad51 and the tests added after it |
+|---|---|---|
+| Caught by unit tests | 325 | 456 |
+| Hung a unit test for 15 seconds, counted as caught | 30 | 32 |
+| Caught by integration tests | 174 | 125 |
+| Missed | 75, before the other areas' tests ran against them | 18 |
+| Not compiled on this platform | 27 reached by no test, 8 of them in `runtime/mod.rs` | 13 |
+| Unviable | The rest | 168 |
 
-The other mutants do not compile or do not fit in one binary. Of the latter, four were built by hand.
-Three were caught. Deleting the desktop `kx_groups` passed the one integration test it was run against
-and is open. The 10 mutants of constants and 7 in conditions with `let` have not run.
+The base code's figures leave out the mutants that needed a build of their own.
 
-OPEN: the per-file table and the pass over the changed code. That pass was running when the machine
-stopped starting processes on 2026-12-28 at about 04:00 UTC, so none of its results are used here.
+### Per file, on the changed code
 
-Survivors of the base code that the new tests do not address, judged by reading:
+| File | Mutants | Unit tests | Integration tests | Hung | Missed | Browser code | Unviable |
+|---|---|---|---|---|---|---|---|
+| flutter/utils.rs | 2 | 2 | 0 | 0 | 0 | 0 | 0 |
+| internal.rs | 93 | 20 | 52 | 0 | 1 | 5 | 15 |
+| directory/availability.rs | 24 | 17 | 0 | 0 | 0 | 0 | 7 |
+| directory/candidates.rs | 36 | 26 | 1 | 5 | 0 | 0 | 4 |
+| directory/collision.rs | 6 | 5 | 0 | 0 | 1 | 0 | 0 |
+| directory/continuity.rs | 63 | 52 | 0 | 5 | 1 | 0 | 5 |
+| directory/mod.rs | 83 | 46 | 10 | 1 | 0 | 0 | 26 |
+| directory/prompt_limit.rs | 15 | 13 | 0 | 0 | 0 | 0 | 2 |
+| directory/state.rs | 100 | 82 | 0 | 2 | 0 | 0 | 16 |
+| frontend_events.rs | 48 | 20 | 2 | 11 | 0 | 0 | 15 |
+| room/controller.rs | 20 | 0 | 9 | 0 | 7 | 0 | 4 |
+| room/join.rs | 14 | 2 | 11 | 0 | 1 | 0 | 0 |
+| room/mod.rs | 4 | 1 | 0 | 1 | 0 | 0 | 2 |
+| room/registry.rs | 99 | 61 | 0 | 6 | 2 | 0 | 30 |
+| runtime/endpoint.rs | 6 | 2 | 2 | 0 | 0 | 0 | 2 |
+| runtime/intent.rs | 75 | 46 | 6 | 1 | 0 | 0 | 22 |
+| runtime/manager/iteration.rs | 23 | 0 | 15 | 0 | 3 | 0 | 5 |
+| runtime/manager/mod.rs | 18 | 1 | 14 | 0 | 1 | 0 | 2 |
+| runtime/mod.rs | 12 | 0 | 0 | 0 | 0 | 8 | 4 |
+| runtime/peer_crypto/mod.rs | 8 | 3 | 1 | 0 | 1 | 0 | 3 |
+| runtime/retry.rs | 8 | 8 | 0 | 0 | 0 | 0 | 0 |
+| runtime/room_dials.rs | 51 | 47 | 0 | 0 | 0 | 0 | 4 |
+| session/connect.rs | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
+| session/mod.rs | 2 | 2 | 0 | 0 | 0 | 0 | 0 |
+| session/room_handshake.rs | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
+| Total | 812 | 456 | 125 | 32 | 18 | 13 | 168 |
+
+Paths without a folder in front of them are `internal.rs` and `internal/frontend_events.rs`, and the other
+folders are below `internal/`. `callbacks.rs` has no mutants. Browser code is not compiled here.
+
+Seventeen mutants were built one at a time, because they change a constant or a condition with `let`. The
+ten of the constants are caught or stop the tests from compiling. The seven others put `||` before a
+`let`, which the compiler refuses.
+
+### The 18 that are left
 
 | Mutant | Verdict |
 |---|---|
 | `<` to `<=` in `should_keep_new_session` and `dial_targets` | Equivalent. A peer is never its own peer |
 | `<` to `<=` in `WithdrawnOffers::record` | Equivalent. `take_unsent` checks the age again |
 | `>` to `>=` before the manager's wait | Equivalent. The wait would be zero |
+| The desktop `kx_groups` deleted | Equivalent as long as rustls is built with `prefer-post-quantum`, whose default list also starts with the hybrid group. The list keeps the policy apart from that feature |
 | `PendingRoomJoinGuard::drop` and `abort_pending_room_joins` removed | Equivalent. A dropped sender also counts as not admitted |
 | `RoomPublication::stop_previous` removed | Unreachable, see candidate 6 |
 | `\|\|` to `&&` in the first two cancellation checks of `RoomController::drive` | Equivalent. The next step checks both tokens |
-| `teardown_pending` always false or weakened | Open. It needs a hang-up between two steps of the controller |
-| `\|\|` to `&&` in the cancellation checks of `serve` and `dial` | Open. Later checks seem to cover them |
-| The guard for a superseded restart in `apply_network_settings` | Open. The test that should notice takes 30 seconds and was cut off at 20 |
+| `\|\|` to `&&` after the publication in `RoomJoins::join` | Equivalent for the caller. The controller has ended the room, and the wait that follows sees its token |
+| `\|\|` to `&&` after the readiness wait in `join_room_with_operation` | Equivalent. A cancelled wait implies a cancelled operation, and there is no await in between |
+| `\|\|` to `&&` in three cancellation checks of `serve` and `dial` | Equivalent. `mark_runtime_applied` refuses a revision that was replaced or stopped. A dial that starts after a cancellation ends at its first check, and the `Connecting` it reports comes before the drain's `Stopped`, which clears every status |
+| `teardown_pending` always false or weakened, three mutants | Not forced. Each call follows a check of the same tokens, so only a hang-up between two polls of the controller tells them apart. The frontend would then get one more state of a room it has left |
+
+### Mutants of the later fixes
+
+Eleven changes to the fixes of MS-ROOMS-15, 17 and 18 were built by hand, and nine are caught. Two are
+not.
+
+- Holding the attempt of a failed dial until its function returns. The gap is a few microseconds, and 300
+  retries did not meet it.
+- Reporting `Inactive` also for a session that was replaced or removed, in `initialize_session`. The
+  directory suppresses it when the peer has another session. The condition is older than this branch and
+  belongs to the area of the sessions. Open.
 
 ## Stress and random histories
 
@@ -368,20 +418,24 @@ Survivors of the base code that the new tests do not address, judged by reading:
 | Integration tests of rooms, runtime, frontend, contact removal and session lifecycle, `--stress-count 10 --retries 0 -j 4` | 10 of 10 rounds of 105 tests, 804 s |
 | All integration tests at f169ad51 | 354 of 354, 247 s. The base code had 345 of 345, 304 s |
 | Main suite, before the last test-only commits | 496 of 496, 45 s |
+| Main suite at c905b003, retries off | 504 of 504, 23 s |
+| All integration tests at c905b003, retries off | 359 of 359, 175 s |
+| Integration tests in `room::`, `runtime::`, `frontend::` and `contact_removal::` at c905b003, `--stress-count 10`, retries off, `-j 6` | 10 of 10 rounds of 104 tests, 635 s |
+| Random directory histories after MS-ROOMS-15, seed 5 | 20,000 histories, 51,627 starts woken, 22 s |
 | System tests for rooms, restarts and shutdown at 14468489, `run-privileged.sh` | 24 of 24, 63 s |
+| The same system tests at c905b003 | 24 of 24, 62 s |
 | Random directory histories, 120 steps each with three peers | 3,000 and 60,000 histories without a missed wake-up or a session left running. With one wake-up removed the probe failed at history 7 |
 | Random scheduler histories, 400 steps each with up to 24 members, before 32018751 | 20,000 histories with 1.6 million dials, 535 s. No member starved and the limit on dials held |
-| The same at 3222f4f4's scheduler, seeds 11 to 14 | 4 runs of 5,000 histories, 190 s each, all passed |
+| The same with the final scheduler, seeds 11 to 14 | 4 runs of 5,000 histories, 190 s each, all passed |
 | `a_session_that_panics_restarts_the_manager_and_every_session` | 5 of 5 |
 | `the_later_leg_of_a_rejoined_member_is_retired_once_with_its_connection` and `a_microphone_that_fails_while_a_speaker_opens_still_ends_the_room` | 20 of 20 each |
 | `a_member_that_answers_after_the_user_left_ends_its_connecting_status` | 10 of 10, and 0 of 5 without the fix |
 | `a_cancelled_join_returns_once_its_room_has_released_the_slot`, `a_manager_that_cannot_start_waits_longer_after_each_failure` | 10 of 10 each |
 
-
 ## Not covered
 
 - The browser build. `web_task` in `runtime/mod.rs` and the microphone check in `start_call_with_operation`
   are not compiled here, so their mutants never ran.
-- The interleaving of MS-ROOMS-05 with two real clients.
+- The interleavings of MS-ROOMS-05 and MS-ROOMS-16 with two real clients.
 - Battery use and a real mobile network for MS-ROOMS-02.
 - A relay that is reached slowly during a room join, beyond what the frontend gate in MS-ROOMS-01 holds.
