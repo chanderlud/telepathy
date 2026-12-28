@@ -297,6 +297,51 @@ a second parser, which did not take the end of a stream right after a frame head
 listing target did not expect one name to be both an encoder and a decoder. The runs in the table are the
 repeats, which ended at 03:30 and 03:36 UTC, before the fault.
 
+## Lines that no test ran
+
+A line coverage run of the main and the core integration suite at `75c4b004` left 30 production
+lines without a hit in `video/call/mod.rs` and 8 in `video/platform/desktop_ffmpeg.rs`. The calls
+area closed them in `718e5ce1`. The same run after it counts 403 of 410 lines in
+`video/call/mod.rs` (380 before) and 378 of 385 in `desktop_ffmpeg.rs` (377). Every line of the
+first run is below, with the test that runs it now or the reason why none does.
+
+`video/call/mod.rs`, with the tests in `video/call/tests.rs`:
+
+| Lines | What they do | Result |
+|---|---|---|
+| 70 | a stop whose call closes while the stop waits for room in the call's command queue | not covered: the queue has to be full when the call ends. The line gives the answer of line 62 above it |
+| 263 | a start that nobody waits for any more | `a_start_nobody_waits_for_offers_nothing` |
+| 266, 267 | a second share of the display | `a_second_share_of_the_display_is_refused_while_the_first_is_offered` |
+| 272 to 276 | an offer that cannot be queued | `a_share_whose_offer_cannot_be_sent_fails_and_ends_its_session`: the user hears `Failed` and the session ends |
+| 289 to 295 | the user leaves while the offer is made | `a_share_given_up_while_it_is_offered_is_withdrawn`: the test holds the session table for that moment, and the peer reads the offer and its stop |
+| 315, 321 | a second stop of a share that is still ending | `a_second_stop_of_a_share_that_is_still_ending_finds_nothing_to_stop`, on a single-threaded runtime so that the player cannot exit between the two stops |
+| 361 to 364 | a `Ready` for a session that has no offer | cannot run: offers and their sessions change together, and the lines guard that |
+| 401 to 404 | an offer of an impossible size | `an_offer_of_an_impossible_size_is_rejected_before_any_preparation` |
+| 407 | an offer that is repeated after its admission | `an_offer_repeated_after_its_admission_is_answered_as_ready_again` |
+| 471 | a session that was admitted while its own preparation ran | cannot run: one offer is prepared at a time, and only the end of that admits a receiving session |
+| 488 | a share that is stopped between its admission and the start of its player | `a_share_stopped_before_its_player_starts_is_refused`: the stop queues for the session table behind the admission |
+| 534 | a worker that ends without a word about its start | cannot run: both workers report their start before they return, so only a panic drops it |
+| 618 | the call ends as the capture has been probed | `a_start_whose_call_ends_as_its_preparation_finishes_finds_no_session` |
+
+`video/platform/desktop_ffmpeg.rs`:
+
+| Lines | What they do | Result |
+|---|---|---|
+| 123 to 125 | a test of the configuration that FFmpeg does not finish | not covered: needs an FFmpeg that hangs for 15 seconds, and the program's name is fixed |
+| 208 | FFmpeg cannot be started for the decode probe | not covered: needs a machine without FFmpeg |
+| 214 | the probe's decoder has no input | cannot run: the command always pipes it |
+| 282 | ffplay lists no decoders | not covered: needs a machine without ffplay |
+| 368 | the encoder's format is missing from the formats that can be sent | cannot run: one probe gives both lists, and every encoder on the first puts its format on the second |
+| 374 | a height within the limit whose 16:9 width is past it | `a_saved_height_whose_width_does_not_fit_is_rejected` |
+
+Four hand-written mutants are in the `select!` bodies of `video/call/mod.rs`, 9084 to 9087 in the
+[table of the calls area](calls.md#mutants-in-macro-bodies). Three are caught. The fourth removes the
+deadline of a playback preparation and is not covered: the probes inside a preparation have limits of
+5 and 10 seconds, so only the wait for an earlier share of the same source can outlast the 15 seconds.
+
+At `718e5ce1` the main suite passed with 698 tests and the core integration suite with 409, and the
+new tests passed ten rounds in a row.
+
 ## Checks on the final code
 
 At 6271f4e3, without retries. The last three rows are for a951aab3, which changes only `overlay.rs`.

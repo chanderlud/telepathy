@@ -41,6 +41,7 @@ tests are explained: the rooms area fixed one on its branch, and the other two a
 | [MS-CALLS-20](#ms-calls-20) | missing test | low | Nothing read that a removed contact's session ends without a status | fixed, `bc4b006b` |
 | [MS-CALLS-21](#ms-calls-21) | flaky test | low | `race_call_negotiation_crashed_accept_prompt_leaks_pending_incoming_slot` counted the call's end as older than the call | fixed, `59e9e5c9` |
 | [MS-CALLS-22](#ms-calls-22) | bug | low | A goodbye with a reason for the previous call ends the user's next call | fixed, `9cf5578d`, `511481a3`, `06e1fe0d` |
+| [MS-CALLS-23](#ms-calls-23) | missing test | low | Lines that no test ran, and `select!` bodies without a mutant | fixed, `718e5ce1` |
 | [MS-ROOMS-19](#ms-rooms-19) | flaky test | low | `a_start_is_refused_while_the_contacts_only_session_finishes` took a log line for the end of a session | fixed, `d1e17dbd` |
 
 Solutions: [waiting offer](../../solutions/runtime-errors/waiting-offer-misreads-what-the-callee-writes-2026-12-27.md)
@@ -252,6 +253,48 @@ final tree, and run like the others against the tests that reach them.
 | 9050: prompt: a prompt that closes on a withdrawal or another offer is answered too | added later | caught | `call::accepted_offers::api_02_an_accept_after_the_caller_hung_up_is_refused` |
 | 9051: prompt: a withdrawal of the ringing offer is not recorded | added later | caught | `call::accepted_offers::api_02_an_accept_after_the_caller_hung_up_is_refused` |
 | 9052: candidate: a withdrawal read ahead is not recorded | added later | caught | `call::accepted_offers::a_crossing_offer_withdrawn_during_the_setup_is_not_answered` |
+
+A coverage run showed `select!` bodies that this list leaves out (see [MS-CALLS-23](#ms-calls-23)).
+Mutants 9053 to 9087 are in them, 34 in all, built and run the same way at `718e5ce1`. The first
+run was before the two tests that MS-CALLS-23 names for 9055 and 9069. 28 are caught, five are
+equivalent and one is not covered.
+
+| Mutant | First run | Final tests | Test that fails, or why none does |
+|---|---|---|---|
+| 9053: held answer: a hang-up while the caller holds the answer sends no goodbye | caught | caught | `call::offer_protocol::a_hang_up_while_the_answer_is_held_for_the_apps_dial_tells_the_peer` |
+| 9054: held answer: the hang-up is not marked as told, so a withdrawal follows it | caught | caught | `call::offer_protocol::a_hang_up_while_the_answer_is_held_for_the_apps_dial_tells_the_peer` |
+| 9055: held answer: a caller whose session was replaced stops without its goodbye | missed | caught | `call::offer_protocol::offer_protocol_an_answer_held_on_a_session_the_callers_dial_replaced_says_so` |
+| 9056: replacement wait: a hang-up during the wait ends the call with the goodbye's message | missed | missed | equivalent: the call is over by then, and `CallSlot::settle` finds nothing to end |
+| 9057: replacement wait: a goodbye that the replacement supersedes ends the call with its message | missed | missed | equivalent: `DirectoryState::settle` leaves a call that is still dialing to the replacement session |
+| 9058: replacement wait: a call left to a candidate ends silently on this session | caught | caught | `call::offer_protocol::offer_protocol_caller_keeps_its_offer_until_a_slow_replacement_arrives` |
+| 9059: room offer: the end of the wait after a goodbye is ignored | caught | caught | `call::accepted_offers::a_room_offer_gives_the_member_up_when_no_answer_follows_its_goodbye` |
+| 9060: room offer: another goodbye restarts the wait | caught | caught | `call::accepted_offers::a_room_offer_gives_the_member_up_when_no_answer_follows_its_goodbye` |
+| 9061: held goodbye: a goodbye with a reason is dropped like a plain one | caught | caught | `call::offer_protocol::ms_calls_22_a_caller_that_gives_up_after_a_held_goodbye_tells_the_callee` |
+| 9062: held goodbye: the call ends without the goodbye's reason | caught | caught | `call::offer_protocol::ms_calls_22_a_device_goodbye_that_answers_the_next_call_ends_it_with_its_reason` |
+| 9063: held goodbye: a goodbye with a reason ends the offer at once | caught | caught | `call::offer_protocol::ms_calls_22_a_caller_that_gives_up_after_a_held_goodbye_tells_the_callee` |
+| 9064: held goodbye: the caller gives the offer up without a Withdraw | caught | caught | `call::offer_protocol::ms_calls_22_a_caller_that_gives_up_after_a_held_goodbye_tells_the_callee` |
+| 9065: held goodbye: the offer the caller gave up is not marked void | caught | caught | `call::offer_protocol::ms_calls_22_a_caller_that_gives_up_after_a_held_goodbye_tells_the_callee` |
+| 9066: held goodbye: a second goodbye ends the offer at once | caught | caught | `call::offer_protocol::ms_calls_22_more_goodbyes_do_not_extend_the_wait_of_the_first` |
+| 9067: held goodbye: the first goodbye's reason is kept | caught | caught | `call::offer_protocol::ms_calls_22_two_goodbyes_and_no_answer_end_the_next_call_with_the_later_reason` |
+| 9068: held goodbye: every goodbye restarts the wait | caught | caught | `call::offer_protocol::ms_calls_22_more_goodbyes_do_not_extend_the_wait_of_the_first` |
+| 9069: held answer: a callee whose session was replaced answers the offer anyway | missed | caught | `call::lifecycle::accepted_prompt_on_stale_session_aborts_before_hello_ack` |
+| 9070: held answer: a callee whose session was replaced stops without its goodbye | caught | caught | `call::lifecycle::accepted_prompt_on_stale_session_aborts_before_hello_ack` |
+| 9071: replacement wait: the wait has no deadline | caught | caught | `call::offer_protocol::offer_protocol_caller_gives_a_callee_whose_session_stopped_half_a_second` |
+| 9072: replacement wait: the wait goes on after the call is over | missed | missed | equivalent: the offer wait ends on the hang-up before this wait does, and the session's own use of the wait lasts half a second at most |
+| 9073: control writer: the writing goes on after its owner has gone | caught | caught | `internal::session::control_writer::tests::a_dropped_writer_lets_go_of_its_connection` |
+| 9075: held call: a call that nobody re-drives never ends | caught | caught | `internal::call::slot::tests::a_carried_call_that_nobody_reads_is_held_until_the_acceptance_ends` |
+| 9076: prompt: an unanswered prompt never expires | caught | caught | `call::offer_protocol::offer_protocol_parked_prompt_expires_at_the_offers_first_deadline` |
+| 9077: prompt: a prompt the frontend could not show stays open | caught | caught | `call::negotiation_races::race_call_negotiation_crashed_accept_prompt_leaks_pending_incoming_slot` |
+| 9078: room leg: a room that ends while its leg is admitted does not end the leg's wait | missed | missed | equivalent: a room that ends answers the admission or drops it, and the leg then leaves on the same signal in its loop |
+| 9079: room leg: a goodbye of the member does not end the leg | caught | caught | `call::accepted_offers::a_member_that_rejoins_a_muted_room_hears_it_after_unmute` |
+| 9080: room leg: a leg whose room ends leaves without its goodbye | caught | caught | `media::processor_exit::audio_01_room_survives_a_processor_that_fails_after_its_member_left` |
+| 9081: dial: a dial goes on after its contact was removed | caught | caught | `contact_removal::contact_removal_with_a_dial_in_flight_then_re_add_connects` |
+| 9082: dial: a dial goes on after its manager has stopped | caught | caught | `call::offer_protocol::a_withdrawn_crossing_offer_is_not_answered_once_it_is_forgotten` |
+| 9083: accept: a connection is admitted although its manager iteration is over | missed | missed | equivalent: `admit_incoming` checks the iteration itself before it admits |
+| 9084: video: an offer that nobody answers never expires | caught | caught | `internal::video::call::tests::unanswered_offer_expires_and_tells_the_peer` |
+| 9085: video: the preparation of playback has no deadline | missed | missed | not covered: needs a preparation that outlasts its 15 seconds. The probes in it have limits of 5 and 10 seconds, so only the wait for an earlier share of the same source lasts that long |
+| 9086: video: a worker's start has no deadline | caught | caught | `internal::video::call::tests::routed_stream_without_media_obeys_the_session_deadline_or_a_remote_stop` |
+| 9087: video: a start is prepared to its end although the call has closed | caught | caught | `internal::call::controller::tests::hang_up_answers_a_blocked_video_start_and_closes_chat` |
 
 ## Findings
 
@@ -696,6 +739,87 @@ is R4.
   callee's prompt closes then, or its call ends, so nobody is left alone in a call. Keeping the
   call needs a goodbye that names its call, which changes the wire format.
 
+### MS-CALLS-23
+
+**Lines that no test ran, and `select!` bodies without a mutant.** Missing and weak tests, low.
+Fixed in `718e5ce1`.
+
+A line coverage run of the main and the core integration suite at `75c4b004` left production
+lines without a hit in `session/negotiation/outgoing.rs` (40), `session/negotiation/incoming.rs`
+(10), `session/mod.rs` (12) and `error.rs` (12). The same run after this commit:
+384 of 415 lines ran in `outgoing.rs` (375 before), 282 of 291 in `incoming.rs` (281), 251 of 259 in
+`session/mod.rs` (247) and all 179 in `error.rs` (167). Every line of the first run is in the tables below, with the test that runs it now or
+the reason why none does. The video files of that run are in [video.md](video.md).
+
+**The report counts some lines wrongly.** A field of a `tracing` macro that calls a function
+gets a line of its own in the report and is never counted, also when the event is written. Lines
+489 and 606 of `outgoing.rs` and 520 of `incoming.rs` are such fields. A run of
+`offer_protocol_late_answers_for_an_earlier_offer_leave_the_current_offer_ringing` under
+coverage counted the `info!` at line 602 25,991 times and line 606 never, while its output has
+`live_offer.id=` in every one of those events.
+
+`session/negotiation/outgoing.rs`
+
+| Lines | What they do | Result |
+|---|---|---|
+| 61 | the `match` on the message that answers an offer | the report is wrong: the line is the head of the `match`, and the first arm under it ran 230 times in the second run |
+| 97 to 101 | the user hangs up while the answer is held for a dial of the app's own | `a_hang_up_while_the_answer_is_held_for_the_apps_dial_tells_the_peer`: the peer, which is in the call, reads one goodbye, and no withdrawal comes ahead of the next offer |
+| 120 | an answer to the user's own offer finds the peer's offer withdrawn | cannot run: `CallSlot::activate` gives that result only for an offer of the peer that the call answers, and this call answers none |
+| 121, 271 | the call's start finds its session stopped | not covered: the session has to be replaced between the read of the answer and the activation, which are a few awaits apart and have no gate between them. The same place as the five mutants under [Not covered](#not-covered) |
+| 268, 269 | the peer withdraws its crossing offer between the check for that and the activation | not covered: the withdrawal has to arrive on another connection between two turns of the directory. `CallSlot::activate` has a unit test for the decision, and the callee's side of it runs in `a_crossing_offer_withdrawn_before_the_held_answer_leaves_the_users_call` |
+| 274 to 286 | a message kind without an arm of its own | cannot run: every kind has an arm before these, and `Withdraw` never comes this far. The compiler needs the arms |
+| 300, 301 | the session is stopped when the negotiation begins | not covered: the stop and the user's start have to be ready in the same poll of the session. The lines write a log line and end the session's loop |
+| 306, 307, 385, 386 | a room leg whose room is gone when it starts | not covered: the room has to end between the request for the leg and its first step. The lines end the leg without a word. The room group has the gates for a join in flight, and no test of it ends a room there |
+| 378 | the user hung up before the offer got its id | not covered: the hang-up has to fall between `may_place` and `own_offer`, two lines apart. It ran once in the 564 offers of the second run and not in the first |
+| 420 | the `?` after the `Hello` is queued | not covered: queuing fails only on a connection that is closed, and a session reads that before it gets here |
+| 450, 451, 550 | a room offer gives a member up half a second after its goodbye, and a second goodbye does not change that | `a_room_offer_gives_the_member_up_when_no_answer_follows_its_goodbye`: goodbyes every 200 ms, then an answer that joins nothing |
+| 469 | the user hangs up on a session that a dial of the app's own has replaced and that has not stopped yet | not covered, and without effect: mutant 9002 sends the `Withdraw` instead, and the replacement session sends it anyway |
+| 489, 606 | fields of log events | they run, the report is wrong, see above |
+| 630, 631 | a crossing offer for another call on a session that was replaced | not covered: as for 121 |
+
+`session/negotiation/incoming.rs`
+
+| Lines | What they do | Result |
+|---|---|---|
+| 86 | an offer read by a session that the directory no longer has | not covered: the session has to read the offer after the directory dropped it and before its own loop sees the stop |
+| 252, 253 | the session is stopped when the negotiation begins | not covered: as for 300 of `outgoing.rs` |
+| 301 | the end of a room leg whose setup ran out of time, which has no call to settle | not covered: a room leg waits for its room's capture plan, so it takes a join whose microphone needs more than ten seconds |
+| 325 | the same for a room leg whose setup failed | cannot run: the wait for the capture plan has no failure |
+| 312 to 314 | a room leg whose room is gone when its setup returns | not covered: as for 306 of `outgoing.rs` |
+| 349 | a call that fails after the callee has answered | `a_callee_whose_speaker_fails_after_its_answer_says_goodbye_with_the_reason`: the caller reads `HelloAck` and then `Goodbye(AudioDeviceError)`, the user hears of it once, and the next offer prompts again |
+| 520 | a field of a log event | it runs, the report is wrong |
+
+`session/mod.rs`
+
+| Lines | What they do | Result |
+|---|---|---|
+| 326, 411 to 414 | fields of `debug!` events | only log, and not at the level the tests log at |
+| 391 | a connection that has no path | only logs |
+| 432, 433 | a path over a custom transport | cannot run: the app registers none |
+| 481 to 485 | the short name of a relay with an IPv6 address or without a host | `relay_identifier_puts_an_ipv6_address_in_brackets_only_before_a_port`, `relay_identifier_of_a_url_without_a_host_is_unknown` |
+
+`error.rs`
+
+| Lines | What they do | Result |
+|---|---|---|
+| 124 to 128, 161 | an error for a listen address the endpoint refuses, and its text | `a_refused_listen_address_prints_the_endpoints_reason` |
+| 146 | the text of a timeout | `from_error_maps_timeout_to_user_facing_copy`, which now reads it |
+| 166, 167, 189, 190, 201 | the texts of five more kinds | `an_error_prints_what_went_wrong`, with the five kinds added |
+
+**Mutants.** The table under [Mutants in macro bodies](#mutants-in-macro-bodies) has 34 more,
+9053 to 9087. They are in the `select!` bodies that 9001 to 9052 leave out: the answer held for a
+dial on both sides, the wait for a replacement session, the room offer's wait, the held goodbye of
+MS-CALLS-22, the control writer, the call slot's timers, the room leg, the dial and the accept,
+and the four of `video/call/mod.rs`. Two of them showed weak tests:
+
+- No test read what a caller says on a session that its own dial replaced while it held the
+  callee's answer (9055). `offer_protocol_an_answer_held_on_a_session_the_callers_dial_replaced_says_so`
+  reads `Goodbye(SessionReplaced)` there and the same offer on the new session.
+- `accepted_prompt_on_stale_session_aborts_before_hello_ack` accepted any goodbye. A callee that
+  answered on its replaced session anyway (9069) said `Goodbye(SessionStopped)`, which gives the
+  caller half a second for the next session where `SessionReplaced` gives it the offer's whole
+  deadline. The test now reads the reason.
+
 ### MS-ROOMS-19
 
 **`a_start_is_refused_while_the_contacts_only_session_finishes` took a log line for the end of a
@@ -754,6 +878,9 @@ All with `--retries 0`, on a machine that five other agents loaded at the same t
 | The same checks on the merged campaign code after MS-CALLS-22, at `06e1fe0d` | fmt and Clippy clean. Main suite 682 run, 682 passed, 2 skipped. Core integration suite 405 run, 405 passed (2 slow), 188 s |
 | `--stress-count 10` for `call::` and `session::` | 10 of 10 iterations at `9cf5578d` (225 tests each) and at `06e1fe0d` (231) |
 | The ten `ms_calls_22` tests, `--stress-count 20` at `06e1fe0d` | 20 of 20 iterations |
+| The checks again after MS-CALLS-23, at `718e5ce1` | fmt and Clippy clean. Main suite 698 run, 698 passed, 2 skipped. Core integration suite 409 run, 409 passed (2 slow), 191 s |
+| The 23 tests that MS-CALLS-23 added or changed, unit and integration, `--stress-count 10` at `718e5ce1` | 10 of 10 iterations |
+| Line coverage of the main and the core integration suite at `718e5ce1`, with `cargo llvm-cov nextest` | 698 and 409 tests passed. The counts are in MS-CALLS-23 |
 
 ## Handed over
 
