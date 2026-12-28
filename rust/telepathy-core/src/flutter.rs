@@ -350,6 +350,7 @@ pub(crate) fn frontend_handler(on_event: DartEventHandler) -> EventHandler {
 
 #[cfg(test)]
 mod tests {
+    use super::utils::{generate_keys, peer_id_from_key, validate_peer_id};
     use super::*;
     use crate::player::SoundPlayer;
     use std::time::Duration;
@@ -387,7 +388,7 @@ mod tests {
     }
 
     fn contact() -> Contact {
-        let (peer_id, _) = utils::generate_keys();
+        let (peer_id, _) = generate_keys();
         Contact::new("Mirela Pană".into(), peer_id).unwrap()
     }
 
@@ -446,7 +447,7 @@ mod tests {
         timeout(Duration::from_secs(10), no_call_answers(&telepathy))
             .await
             .expect("nothing waits for a manager that was never started");
-        let (_, key) = utils::generate_keys();
+        let (_, key) = generate_keys();
         telepathy.set_identity(key, vec![contact()]).await.unwrap();
         telepathy.start_manager().await;
         let mut wait_for = async |expected: fn(&ManagerState) -> bool| {
@@ -532,5 +533,34 @@ mod tests {
 
         assert_eq!(refused.field, Some(NetworkSettingsField::PkarrRelay));
         assert_eq!(telepathy.network_settings(), NetworkSettings::default());
+    }
+
+    #[test]
+    fn a_generated_key_belongs_to_its_peer_id() {
+        let (peer_id, key) = generate_keys();
+        let (other_peer_id, other_key) = generate_keys();
+
+        assert_eq!(peer_id_from_key(key.clone()).unwrap(), peer_id);
+        assert_eq!(peer_id_from_key(other_key).unwrap(), other_peer_id);
+        assert_ne!(peer_id, other_peer_id);
+        for invalid in [Vec::new(), key[1..].to_vec(), [key, vec![0]].concat()] {
+            let error = peer_id_from_key(invalid).unwrap_err();
+            assert_eq!(error.message, IDENTITY_KEY_LENGTH_MESSAGE);
+        }
+    }
+
+    #[test]
+    fn only_a_public_key_is_a_peer_id() {
+        let (peer_id, _) = generate_keys();
+        assert!(validate_peer_id(peer_id.clone()));
+        for invalid in [
+            String::new(),
+            "Søren".into(),
+            peer_id[1..].to_string(),
+            format!("{peer_id}0"),
+            format!(" {peer_id}"),
+        ] {
+            assert!(!validate_peer_id(invalid.clone()), "{invalid:?}");
+        }
     }
 }

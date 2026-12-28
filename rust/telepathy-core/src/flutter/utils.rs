@@ -44,37 +44,3 @@ pub fn room_hash(peers: Vec<String>) -> Result<String, DartError> {
 pub fn validate_peer_id(peer_id: String) -> bool {
     PublicKey::from_str(&peer_id).is_ok()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_generated_key_belongs_to_its_peer_id() {
-        let (peer_id, key) = generate_keys();
-        let (other_peer_id, other_key) = generate_keys();
-
-        assert_eq!(peer_id_from_key(key.clone()).unwrap(), peer_id);
-        assert_eq!(peer_id_from_key(other_key).unwrap(), other_peer_id);
-        assert_ne!(peer_id, other_peer_id);
-        for invalid in [Vec::new(), key[1..].to_vec(), [key, vec![0]].concat()] {
-            let error = peer_id_from_key(invalid).unwrap_err();
-            assert_eq!(error.message, IDENTITY_KEY_LENGTH_MESSAGE);
-        }
-    }
-
-    #[test]
-    fn only_a_public_key_is_a_peer_id() {
-        let (peer_id, _) = generate_keys();
-        assert!(validate_peer_id(peer_id.clone()));
-        for invalid in [
-            String::new(),
-            "Søren".into(),
-            peer_id[1..].to_string(),
-            format!("{peer_id}0"),
-            format!(" {peer_id}"),
-        ] {
-            assert!(!validate_peer_id(invalid.clone()), "{invalid:?}");
-        }
-    }
-}
