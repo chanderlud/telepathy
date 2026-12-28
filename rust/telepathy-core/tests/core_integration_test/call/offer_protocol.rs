@@ -1951,6 +1951,36 @@ async fn ms_calls_04_a_caller_that_cannot_read_the_callee_withdraws_its_offer() 
         Some(("The call ended unexpectedly".to_string(), false))
     );
 }
+
+/// The call runs when the app reads something it cannot decode and ends its side of it.
+/// The peer is still in the call.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_13_a_call_that_ends_on_an_unreadable_message_says_goodbye() {
+    /// `GoodbyeReason::Error`.
+    const ERROR: u32 = 2;
+    init_test_tracing();
+    let mut fixture = scripted_callee("Zsófia Horváth", "Chukwuemeka Nwosu").await;
+    let caller = &fixture.caller;
+    caller.telepathy.start_call(&fixture.callee).await.unwrap();
+    let offer_id = next_offer(&mut fixture.recv).await;
+    send_scripted_control(&mut fixture.send, ScriptedControl::hello_ack(offer_id)).await;
+    wait_for_connected(&fixture.caller_states, "the call").await;
+
+    let no_message_has_this_tag = tokio_util::bytes::Bytes::from_static(&[0xff; 4]);
+    fixture.send.send(no_message_has_this_tag).await.unwrap();
+
+    let said = said_within_two_seconds(&mut fixture.recv).await;
+    let end = call_ended(&fixture.caller_states);
+    caller.telepathy.shutdown().await;
+    fixture.endpoint.close().await;
+
+    assert_eq!(said, [ScriptedControl::Goodbye { reason: ERROR }]);
+    assert_eq!(
+        end,
+        Some(("The call ended unexpectedly".to_string(), false))
+    );
+}
+
 /// The peer sends every message in an order no app does, with offer ids of its own, of
 /// the user's calls and of no call, while the user calls, accepts and hangs up. Whatever
 /// that leads to, a hang-up frees the call slot and the session still carries a call.
