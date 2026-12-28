@@ -124,14 +124,16 @@ forwarding for the run, restores the prior sysctl value, removes the test loopba
 alias, restores artifact ownership to the sudo caller, captures logs, and stops
 Compose.
 
-A SIGINT or SIGTERM for the wrapper stops pytest first. Pytest gets 30 seconds to stop its
-CLIs and remove their network, and is then killed. A killed pytest can leave `ns-*`
+A SIGINT or SIGTERM for the wrapper stops pytest first. Pytest and the processes it
+started get 30 seconds to stop the CLIs and remove their network. What still runs then is
+killed, also a process whose parent has ended. A killed pytest can leave `ns-*`
 namespaces and their forwarding rules behind. The next run removes those it needs.
 
 `test_network.py` creates network namespaces of its own, so it needs root and is skipped
 without it. Under the user-namespace launcher it runs as the root of that namespace.
-`test_user_namespace.py` starts the user-namespace launcher itself. It runs as root under
-the privileged wrapper, and as the user on a host that lets its users make namespaces.
+`test_user_namespace.py` starts the user-namespace launcher itself, always as the user.
+Under the privileged wrapper pytest is root and hands the launcher to the user with
+`setpriv`. Without root the test runs on a host that lets its users make namespaces.
 
 Client veth subnets come from `100.80.0.0/12` (`CLIENT_NETWORK` in
 `system-tests/harness/topology.py`), outside the `10.0.0.0/8` ranges that cloud

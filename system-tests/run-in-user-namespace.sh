@@ -59,12 +59,10 @@ cleanup() {
   trap '' INT TERM
   set +e
   if [[ -n "${CHILD_PID}" ]] && kill -0 "${CHILD_PID}" 2>/dev/null; then
-    touch "${NAMESPACE_GATE}"
-    stop_command "${CHILD_PID}"
+    stop_command "the tests" "${CHILD_PID}"
   fi
   if [[ -n "${SLIRP_PID}" ]] && kill -0 "${SLIRP_PID}" 2>/dev/null; then
-    kill -TERM "${SLIRP_PID}" 2>/dev/null
-    wait "${SLIRP_PID}" 2>/dev/null
+    stop_command slirp4netns "${SLIRP_PID}"
   fi
   bash "${SCRIPT_DIR}/capture-discovery-logs.sh" "${RUN_ROOT}"
   bash "${SCRIPT_DIR}/down.sh"

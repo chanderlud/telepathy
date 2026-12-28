@@ -50,8 +50,15 @@ Findings MS-TOOLING-13, 15, 18, 19, 24, 30, 31, 33 to 36, 38, 39, 46 and 48 in t
   nothing behind.
 - Bound the wait for the command, then kill it with everything below it
   (`stop-command.sh`). A command under `sudo` has no process group of its own, so the
-  launcher walks the process tree. Wait for that one job, because a launcher can have a
-  second background job, such as `slirp4netns`.
+  launcher walks the process tree. It notes the tree before the signal, with the start
+  time of each process, because a process whose parent ends at the signal is no longer
+  found below the job. It waits for all of them and kills the ones that are still the same
+  process after the grace period.
+- Stop every background job that way, also a helper such as `slirp4netns`. A plain
+  `wait` for it has no end when the helper is stuck, and the cleanup ignores signals.
+- Stop the tests in the cleanup without letting them start. The user-namespace launcher
+  opened the gate of its namespace before the signal, and a launcher whose network had
+  failed could start the tests it was about to stop.
 - Ask both `jobs -rp` and `kill -0` whether a job still runs. Bash can lose the end of a
   job when a trap interrupts the `wait` for it, which a Ctrl-C for the launcher and the
   tests alike does, and lists the job as running from then on. `kill -0` alone finds a job

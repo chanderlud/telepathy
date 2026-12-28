@@ -52,7 +52,7 @@ cleanup() {
   set +e
   if [[ -n "${PYTEST_PID}" ]]; then
     # sudo passes the signal on to pytest.
-    stop_command "${PYTEST_PID}" sudo
+    stop_command "the tests" "${PYTEST_PID}" sudo
   fi
   bash "${SCRIPT_DIR}/capture-discovery-logs.sh" "${RUN_ROOT}"
   bash "${SCRIPT_DIR}/down.sh"

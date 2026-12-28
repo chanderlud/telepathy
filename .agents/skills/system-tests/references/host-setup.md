@@ -4,6 +4,19 @@ Both runners need Docker with Compose v2, Python 3.12, a Rust toolchain, `iprout
 
 Docker socket access is equivalent to root on the host, whichever runner you use. Neither runner is a sandbox for untrusted code.
 
+## When the only account is root
+
+Both runners refuse to start as root, which is the default account of a new WSL distribution and of many containers. Make a normal user, and give that user the checkout, the Rust toolchain and the venv:
+
+```sh
+useradd --create-home --shell /bin/bash --groups docker telepathy
+echo 'telepathy ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/telepathy
+chmod 0440 /etc/sudoers.d/telepathy
+su - telepathy
+```
+
+The `docker` group gives the user the Docker socket. The sudoers file gives the privileged runner its non-interactive `sudo`, and the local runner does not need it.
+
 ## Enable unprivileged user namespaces
 
 These settings weaken host policy, so change them only when the user asks for environment setup. Otherwise use the privileged runner.

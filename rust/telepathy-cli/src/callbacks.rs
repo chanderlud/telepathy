@@ -6,12 +6,13 @@ use telepathy_core::internal::callbacks::{EventAnswer, EventHandler};
 use telepathy_core::types::{
     CallState, Contact, CoreEvent, ManagerState, ReceivedChat, SessionStatus,
 };
+use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{RwLock, Semaphore};
 use tokio::task::AbortHandle;
 
 #[derive(Clone)]
 pub struct Hub {
-    pub event_tx: tokio::sync::mpsc::UnboundedSender<Event>,
+    pub event_tx: UnboundedSender<Event>,
     pub contacts: Arc<RwLock<HashMap<String, Contact>>>,
     /// join_room commands dispatched with wait: false, keyed by command id.
     pub detached_joins: Arc<StdMutex<HashMap<String, AbortHandle>>>,
@@ -24,7 +25,7 @@ pub struct Hub {
 }
 
 impl Hub {
-    pub fn new(event_tx: tokio::sync::mpsc::UnboundedSender<Event>) -> Self {
+    pub fn new(event_tx: UnboundedSender<Event>) -> Self {
         Self {
             stalls: Stalls::new(event_tx.clone()),
             event_tx,
@@ -73,12 +74,15 @@ impl Hub {
                         if stalls.take_prompt_crash(&contact_id) {
                             return Err("the accept prompt crashed (crash_accept_prompt)".into());
                         }
-                        let _ = tx.send(Event::AcceptCallPrompt {
+                        send_and_wait(&tx, |output_turn| Event::AcceptCallPrompt {
                             request_id: call.prompt_id.to_string(),
                             contact_id,
                             has_ringtone: call.ringtone.is_some(),
-                        });
+                            output_turn,
+                        })
+                        .await;
                     }
+                    // The core gives at most one of these for each prompt.
                     CoreEvent::IncomingCallClosed { prompt_id } => {
                         let _ = tx.send(Event::AcceptCallCanceled {
                             request_id: prompt_id.to_string(),
@@ -88,7 +92,12 @@ impl Hub {
                         if matches!(state, CallState::CallEnded(..)) {
                             stalls.hold(StallKind::CallEnded, StallTarget::Any).await;
                         }
-                        let _ = tx.send(Event::CallState { call_id, state });
+                        send_and_wait(&tx, |output_turn| Event::CallState {
+                            call_id,
+                            state,
+                            output_turn,
+                        })
+                        .await;
                     }
                     CoreEvent::Session { peer_id, status } => {
                         if matches!(status, SessionStatus::Connecting) {
@@ -96,10 +105,12 @@ impl Hub {
                                 .hold(StallKind::SessionConnecting, StallTarget::PeerId(&peer_id))
                                 .await;
                         }
-                        let _ = tx.send(Event::SessionStatus {
+                        send_and_wait(&tx, |output_turn| Event::SessionStatus {
                             peer: peer_id,
                             status,
-                        });
+                            output_turn,
+                        })
+                        .await;
                     }
                     CoreEvent::Statistics(stats) => {
                         stalls.hold(StallKind::Statistics, StallTarget::Any).await;
@@ -153,4 +164,15 @@ impl Hub {
 async fn output_turn(lines: Arc<Semaphore>) -> Option<OutputTurn> {
     // Nothing closes the semaphore.
     lines.acquire_owned().await.ok().map(Arc::new)
+}
+
+/// Queues the event at once, which keeps the order of the events, and answers only when
+/// its line is written. Until then the core counts the event as unanswered.
+async fn send_and_wait(events: &UnboundedSender<Event>, event: impl FnOnce(OutputTurn) -> Event) {
+    let line = Arc::new(Semaphore::new(1));
+    if let Ok(turn) = Arc::clone(&line).try_acquire_owned() {
+        let _ = events.send(event(Arc::new(turn)));
+    }
+    // The writer drops the line and its turn with it.
+    let _ = line.acquire().await;
 }

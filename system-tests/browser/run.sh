@@ -35,7 +35,7 @@ cleanup() {
   trap '' INT TERM
   set +e
   if [[ -n "${COMMAND_PID}" ]]; then
-    stop_command "${COMMAND_PID}"
+    stop_command "the tests" "${COMMAND_PID}"
   fi
   bash "${SYSTEM_TEST_DIR}/capture-discovery-logs.sh" "${RUN_ROOT}"
   bash "${SYSTEM_TEST_DIR}/down.sh"

@@ -7,7 +7,8 @@ use tokio::sync::OwnedSemaphorePermit;
 
 use crate::stalls::StallKind;
 
-/// Held until the event's line is written, so the next event of its kind waits for it.
+/// Held until the event's line is written. The next event of its kind waits for that, or
+/// the answer to the core does.
 pub type OutputTurn = Arc<OwnedSemaphorePermit>;
 
 #[derive(Debug, Clone, Serialize)]
@@ -20,11 +21,15 @@ pub enum Event {
     SessionStatus {
         peer: String,
         status: SessionStatus,
+        #[serde(skip)]
+        output_turn: OutputTurn,
     },
     CallState {
         /// The call or room the state belongs to.
         call_id: u32,
         state: CallState,
+        #[serde(skip)]
+        output_turn: OutputTurn,
     },
     Statistics {
         input_level: f32,
@@ -54,6 +59,8 @@ pub enum Event {
         request_id: String,
         contact_id: String,
         has_ringtone: bool,
+        #[serde(skip)]
+        output_turn: OutputTurn,
     },
     AcceptCallCanceled {
         request_id: String,
