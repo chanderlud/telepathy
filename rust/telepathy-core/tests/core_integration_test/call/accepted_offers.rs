@@ -1163,12 +1163,13 @@ async fn ms_calls_14_a_prompt_that_closes_on_an_unreadable_message_answers_its_o
 }
 
 /// A caller that says goodbye while its offer rings waits for no answer. After a plain
-/// goodbye the prompt closes, and after a replaced session it waits for the offer to come
+/// goodbye the prompt closes, and after a lost session it waits for the offer to come
 /// again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_goodbye_during_the_prompt_gets_no_answer() {
     for (reason, left) in [
         (HUNG_UP, CallSlotState::Idle),
+        (SESSION_STOPPED, CallSlotState::PendingIncoming),
         (SESSION_REPLACED, CallSlotState::PendingIncoming),
     ] {
         let mut call = ScriptedCall::connected().await;
@@ -1305,6 +1306,37 @@ async fn a_hang_up_during_setup_declines_the_offer_a_new_session_took_over() {
     );
     call.assert_no_audio_opened();
     assert_eq!(call.prompts_opened(), 1);
+    assert_eq!(call.ends_heard(), 0);
+    call.shut_down().await;
+}
+
+/// The new session's setup still waits for the microphone when the user hangs up, so the
+/// decline cannot wait for that setup either.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hang_up_while_the_new_sessions_setup_waits_declines_the_offer() {
+    let (mut call, setup) = ScriptedCall::setting_up().await;
+    call.replace_session().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    wait_for_log_line(
+        &[
+            "accepted_answer_transferred",
+            &call.caller.get_peer_id().to_string(),
+        ],
+        "the new session takes the accepted offer over",
+    )
+    .await;
+
+    let (_, answer) = tokio::join!(
+        call.callee.telepathy.end_call(),
+        read_scripted_control_within(&mut call.recv, PROMPTLY)
+    );
+    setup.release();
+
+    let declined = ScriptedControl::Reject {
+        offer_id: OFFER,
+        reason: ScriptedRejectReason::Declined,
+    };
+    assert_eq!(answer, Some(declined));
     assert_eq!(call.ends_heard(), 0);
     call.shut_down().await;
 }
@@ -1985,6 +2017,15 @@ async fn sess_03_an_acceptance_of_an_offer_dropped_by_giving_way_is_answered_wit
     );
     call.hears_one_end().await;
     assert_eq!(call.slot(), CallSlotState::Idle);
+
+    // The peer hung up on that call at the same moment, and its goodbye arrives during
+    // the user's next call.
+    let next_offer = call.place_call().await;
+    call.send(ScriptedControl::Goodbye { reason: HUNG_UP })
+        .await;
+    call.send(ScriptedControl::hello_ack(next_offer)).await;
+    call.wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
+        .await;
     call.shut_down().await;
 }
 
@@ -2013,6 +2054,9 @@ async fn sess_03_an_acceptance_of_a_dropped_offer_gets_its_goodbye_during_the_ne
         ScriptedControl::Goodbye { reason: HUNG_UP }
     );
     assert_eq!(call.slot(), CallSlotState::PendingOutgoing);
+    // The peer's own goodbye for the call that does not exist crosses that one.
+    call.send(ScriptedControl::Goodbye { reason: HUNG_UP })
+        .await;
     call.send(ScriptedControl::hello_ack(live_offer)).await;
     call.wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
         .await;
@@ -2762,6 +2806,71 @@ async fn a_withdrawal_of_another_offer_leaves_a_running_call_alone() {
     answered.hears_one_end().await;
     answered.shut_down().await;
     placed.shut_down().await;
+}
+
+/// The frontend plays a caller's ringtone only when the prompt carries one, and the prompt
+/// carries one only while the user allows custom ringtones.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_callers_ringtone_reaches_the_prompt_only_while_the_user_allows_it() {
+    let ringtone = vec![0x5e; 64];
+    for (allowed, shown) in [(true, Some(ringtone.clone())), (false, None)] {
+        let mut call = ScriptedCall::connected().await;
+        call.callee.telepathy.set_play_custom_ringtones(allowed);
+        let mut offer = ScriptedControl::hello(OFFER);
+        if let ScriptedControl::Hello { ringtone: sent, .. } = &mut offer {
+            *sent = Some(ringtone.clone());
+        }
+
+        call.send(offer).await;
+        call.prompts.wait_opened().await;
+
+        let came_with = call.prompts.latest_ringtone.lock().unwrap().clone();
+        assert_eq!(came_with, shown, "custom ringtones allowed: {allowed}");
+        call.shut_down().await;
+    }
+}
+
+/// An idle session checks the ringtone of an offer like a crossing offer's, and ends on
+/// one that no app sends.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_with_an_oversized_ringtone_is_declined_and_ends_the_session() {
+    const RINGTONE_LIMIT: usize = 4 * 1024 * 1024;
+    let mut call = ScriptedCall::connected().await;
+    let mut offer = ScriptedControl::hello(OFFER);
+    if let ScriptedControl::Hello { ringtone, .. } = &mut offer {
+        *ringtone = Some(vec![1; RINGTONE_LIMIT + 1]);
+    }
+
+    call.send(offer).await;
+
+    let declined = ScriptedControl::Reject {
+        offer_id: OFFER,
+        reason: ScriptedRejectReason::Declined,
+    };
+    assert_eq!(read_scripted_control(&mut call.recv).await, declined);
+    tokio::time::timeout(PROMPTLY, call.connection.closed())
+        .await
+        .expect("the session ends");
+    assert_eq!(call.prompts_opened(), 0);
+    call.shut_down().await;
+}
+
+/// An answer to an earlier offer says nothing about the call the user placed since.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_acceptance_leaves_the_call_the_user_placed_running() {
+    let mut call = ScriptedCall::connected_sorting_last().await;
+    let own = call.place_call().await;
+    call.send(ScriptedControl::hello_ack(own)).await;
+    call.wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
+        .await;
+
+    call.send(ScriptedControl::hello_ack(own + 1)).await;
+
+    // Longer than a call that is told to end needs.
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(call.slot(), CallSlotState::ActiveDirect);
+    assert_eq!(call.ends_heard(), 0);
+    call.shut_down().await;
 }
 
 /// A crossing offer is checked like any other one.

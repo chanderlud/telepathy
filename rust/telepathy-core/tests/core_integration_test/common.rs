@@ -717,6 +717,8 @@ pub(super) struct PendingAcceptProbe {
     pub(super) accepted_notify: Arc<Notify>,
     /// The prompt the core opened last.
     pub(super) latest: Arc<AtomicU32>,
+    /// The ringtone that prompt came with.
+    pub(super) latest_ringtone: Arc<Mutex<Option<Vec<u8>>>>,
     /// Answers requested before any prompt was open; the next prompt takes one.
     deferred: Arc<AtomicUsize>,
     answers: PromptAnswers,
@@ -1403,6 +1405,7 @@ fn recording_callbacks(
         let probe = probe.clone();
         observe(move |call: IncomingCall| {
             info!("accept prompt {} opened", call.prompt_id);
+            *probe.latest_ringtone.lock().unwrap() = call.ringtone;
             probe.opened(call.prompt_id);
             Box::pin(async {})
         })

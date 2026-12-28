@@ -99,7 +99,7 @@ struct ScriptedCaller {
     received: Instant,
     _predecessor: Connection,
     _predecessor_send: ScriptedSend,
-    _predecessor_recv: ScriptedRecv,
+    predecessor_recv: ScriptedRecv,
 }
 
 impl ScriptedCaller {
@@ -131,7 +131,7 @@ impl ScriptedCaller {
             received,
             _predecessor: predecessor,
             _predecessor_send: send,
-            _predecessor_recv: recv,
+            predecessor_recv: recv,
         }
     }
 
@@ -855,6 +855,92 @@ async fn offer_protocol_an_answer_is_not_held_for_a_dial_that_would_lose() {
     assert_eq!(answer, Some(ScriptedControl::hello_ack(offer_id)));
 }
 
+/// The user's call waits for its answer when a dial of the app's own replaces the session.
+/// The callee hears that the offer comes again, so it keeps its prompt until then.
+#[tokio::test(flavor = "multi_thread")]
+async fn offer_protocol_an_offer_on_a_session_the_callers_dial_replaced_says_so() {
+    init_test_tracing();
+    let ParkedWinningDial {
+        callee: app,
+        caller: peer,
+        endpoint,
+        connection: _replaced,
+        send: _send,
+        mut recv,
+        ..
+    } = ParkedWinningDial::new().await;
+    app.telepathy.start_call(&peer).await.unwrap();
+    let offer = next_offer(&mut recv).await;
+
+    app.session_status_probe.release_connecting();
+    let winner = tokio::time::timeout(Duration::from_secs(5), async {
+        endpoint.accept().await.unwrap().await.unwrap()
+    })
+    .await
+    .expect("accept the app's winning dial");
+    let said_on_the_replaced_session = read_scripted_control(&mut recv).await;
+    let (_winner_send, mut winner_recv) = accept_scripted_stream(&winner).await;
+    let offered_again = next_offer(&mut winner_recv).await;
+    app.telepathy.end_call().await;
+    app.telepathy.shutdown().await;
+    endpoint.close().await;
+
+    let replaced = ScriptedControl::Goodbye {
+        reason: SESSION_REPLACED,
+    };
+    assert_eq!(said_on_the_replaced_session, replaced);
+    assert_eq!(offered_again, offer);
+}
+
+/// No app answers an offer with a plain goodbye, and one that did not cross a hang-up of
+/// the user is not left over from an earlier call either. It ends the offer.
+#[tokio::test(flavor = "multi_thread")]
+async fn offer_protocol_a_goodbye_that_crossed_nothing_ends_the_offer() {
+    /// `GoodbyeReason::None`.
+    const HUNG_UP: u32 = 3;
+    init_test_tracing();
+    let mut fixture = scripted_callee("Þórdís Björnsdóttir", "Rangi Parata").await;
+    let caller = &fixture.caller;
+    caller.telepathy.start_call(&fixture.callee).await.unwrap();
+    next_offer(&mut fixture.recv).await;
+
+    send_scripted_control(
+        &mut fixture.send,
+        ScriptedControl::Goodbye { reason: HUNG_UP },
+    )
+    .await;
+    let ended = || call_ended(&fixture.caller_states).is_some();
+    let ended_at_once = holds_within(ended, Duration::from_secs(5)).await;
+    let end = call_ended(&fixture.caller_states);
+    caller.telepathy.end_call().await;
+    caller.telepathy.shutdown().await;
+    fixture.endpoint.close().await;
+
+    assert!(
+        ended_at_once,
+        "the offer waits on after the callee's goodbye"
+    );
+    let not_accepted = format!("{} did not accept the call", fixture.callee.nickname());
+    assert_eq!(end, Some((not_accepted, true)));
+}
+
+/// The callee's own dial replaces the session while the caller's offer rings. The caller
+/// hears on the old session that its offer has to come again.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_01_a_prompt_parked_by_the_callees_dial_tells_the_caller() {
+    init_test_tracing();
+    let mut fixture = ScriptedCaller::new().await;
+    let _winner = fixture.park_prompt_on_winning_dial().await;
+
+    let said = read_scripted_control(&mut fixture.predecessor_recv).await;
+
+    let replaced = ScriptedControl::Goodbye {
+        reason: SESSION_REPLACED,
+    };
+    assert_eq!(said, replaced);
+    fixture.shut_down().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn sess_01_control_a_redrive_answers_a_prompt_accepted_while_parked() {
     init_test_tracing();
@@ -1065,6 +1151,8 @@ async fn withdrawn_offer_buffered_on_a_candidate(later_withdrawals: u64) {
         "the offer is buffered on the parked candidate",
     )
     .await;
+    // A keep-alive between the offer and its withdrawal does not end the reading ahead.
+    send_scripted_control(&mut candidate_send, ScriptedControl::KeepAlive).await;
     for later in 0..=later_withdrawals {
         let offer_id = offer_id + later;
         send_scripted_control(&mut candidate_send, ScriptedControl::Withdraw { offer_id }).await;
@@ -1124,9 +1212,10 @@ async fn offer_protocol_offer_that_expired_while_buffered_never_prompts() {
     .await;
     let buffered_at = Instant::now();
 
-    // Only the last of these withdrawals has a `Hello` before it, so its log line shows
-    // that the callee handled them all.
-    let last_offer = 0xb0ff_e2ed_0000_0005;
+    // Sixteen later offers push the buffered one out of the callee's record
+    // (`INCOMING_OFFERS_PER_PEER`). Only the last of these withdrawals has a `Hello` before
+    // it, so its log line shows that the callee handled them all.
+    let last_offer = 0xb0ff_e2ed_0000_0011;
     for later_offer in 0xb0ff_e2ed_0000_0002..=last_offer {
         if later_offer == last_offer {
             send_scripted_control(&mut fixture.send, ScriptedControl::hello(later_offer)).await;
