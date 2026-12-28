@@ -478,7 +478,10 @@ async fn an_offer_that_follows_a_stop_waits_for_the_stopping_player() {
     );
 
     let stopping = sessions.begin_stop(old, VideoTerminalReason::Stopped).await;
-    assert!(stopping.unwrap().is_first());
+    let stopping = stopping.unwrap();
+    assert!(stopping.is_first());
+    let mut finished = std::pin::pin!(stopping.finished());
+    assert!(futures_util::poll!(&mut finished).is_pending());
     let again = sessions.begin_stop(old, VideoTerminalReason::Failed).await;
     assert!(!again.unwrap().is_first());
 
@@ -497,6 +500,9 @@ async fn an_offer_that_follows_a_stop_waits_for_the_stopping_player() {
     timeout(Duration::from_secs(2), vacated)
         .await
         .expect("the place is free once the player has exited");
+    timeout(Duration::from_secs(2), finished)
+        .await
+        .expect("the stop is over once the player has exited");
     assert!(sessions.admit(new, descriptor).await.is_ok());
 }
 

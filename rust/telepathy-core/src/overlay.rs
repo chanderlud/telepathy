@@ -451,6 +451,11 @@ mod tests {
     async fn a_disabled_overlay_forgets_that_it_was_shown() {
         let overlay = Overlay::default();
         overlay.enable().await;
+        overlay.disable();
+        overlay.show();
+        assert_eq!(requests(&overlay), (false, false), "it has no window");
+        overlay.hide();
+        overlay.enable().await;
         overlay.show();
         requests(&overlay);
 

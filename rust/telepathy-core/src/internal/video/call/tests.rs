@@ -901,6 +901,23 @@ async fn a_peer_that_keeps_offering_shares_fills_no_queue_behind_a_stalled_front
 }
 
 #[tokio::test]
+async fn a_share_of_an_impossible_size_is_refused_before_it_is_offered() {
+    let (commands, mut offered) = channel(1);
+    let prepared = async { Ok((recording(), display(0, 1080))) };
+
+    let outcome = timeout(
+        Duration::from_secs(5),
+        prepare_video_start(commands, prepared),
+    )
+    .await
+    .expect("nothing is asked of the call");
+
+    let unavailable = VideoUnavailable::ConfigurationUnavailable;
+    assert_eq!(outcome, VideoStartOutcome::Unavailable(unavailable));
+    assert!(offered.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn aborted_preparation_drops_the_probe_without_submitting_a_start() {
     let (prepared, preparing) = oneshot::channel();
     let (commands, mut receiver) = tokio::sync::mpsc::channel(1);

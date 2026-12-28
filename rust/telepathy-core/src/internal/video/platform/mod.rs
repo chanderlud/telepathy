@@ -591,6 +591,16 @@ mod tests {
         assert_eq!(probes.load(Ordering::SeqCst), 2, "settings probe again");
     }
 
+    /// FFmpeg comes without ffplay in some packages.
+    #[test]
+    fn one_of_the_two_programs_is_a_found_runtime() {
+        use VideoCapabilityAvailability::{Available, Unavailable};
+        let missing = || Unavailable(VideoUnavailable::RuntimeUnavailable);
+        assert!(probe(Available, Vec::new()).found_runtime());
+        assert!(probe(missing(), vec![Decoder::H264]).found_runtime());
+        assert!(!probe(missing(), Vec::new()).found_runtime());
+    }
+
     /// MEDIAX-02: settings can probe for many seconds, and a share or an offer has 15
     /// seconds to start.
     #[tokio::test]
