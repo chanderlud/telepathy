@@ -193,8 +193,9 @@ change ends an override. The override would also take the audio away from connec
 device. Apple's pages disagree about headphones: QA1754, the page on the override and the SDK
 header say that the option gives way to them, and
 [its own page](https://developer.apple.com/documentation/avfaudio/avaudiosession/categoryoptions-swift.struct/defaulttospeaker)
-says that it does not. A test on an iPhone should cover a call with and without a headset, and
-the echo that the other side hears from the speaker.
+says that it does not. Nobody has checked where the audio goes with headphones or a Bluetooth
+headset connected. A test on an iPhone should cover a call with and without each of them, and the
+echo that the other side hears from the speaker.
 
 ### MS-AUDIO-14: default device changes on Windows (open)
 
@@ -264,6 +265,10 @@ the CLI set only valid values. The calls area found this by reading.
 failed with NaN bits in the header.
 
 **Fix.** `a07964da`, in `types.rs`, which belongs to the video area.
+
+**Settings page.** For a stored value that is not a number, the page showed 8.0 while the core
+used 2.0, because `clamp` in Dart turns NaN into the upper limit. Kimi found this in its review
+with a widget test. The Flutter area fixes it in `lib/`, and the page is wrong until that fix is in.
 
 ## Candidates that are not findings
 
@@ -436,7 +441,7 @@ An earlier 50-times run failed seven times on a new test that assumed a volume c
 after `play` could not reach that sound. The test was wrong and was corrected.
 
 Encode time per frame, the lowest of 200 alternating rounds on one core at a load of 8, by a
-separate program that links both versions. The repository's Criterion benchmark was not run.
+separate program that links both versions.
 
 | Encoder at 5 bits | `a485f97b` | With the fixes |
 |---|---|---|
@@ -444,6 +449,29 @@ separate program that links both versions. The repository's Criterion benchmark 
 | VBR, effort 0 | 26.4 us | 26.3 us |
 | VBR, effort 2 | 127.6 us | 127.1 us |
 | VBR, effort 6 | 238.7 us | 235.7 us |
+
+The repository's throughput benchmark (`throughput_bench`), `a485f97b` against `c04f7026`, whose
+production code is the same as at the end. The values are medians of 15 short runs. The three
+series ran in turns, in random order, on four cores at a load of 12 to 20, and the base ran twice
+to show the noise.
+
+| Benchmark | Base | Base again | With the fixes | Against the mean of both |
+|---|---|---|---|---|
+| Input, pure | 6.42 ms | 6.40 ms | 6.32 ms | -1.4% |
+| Input, encode | 15.42 ms | 15.28 ms | 15.36 ms | +0.1% |
+| Input, resample | 8.90 ms | 9.06 ms | 9.11 ms | +1.5% |
+| Input, denoise | 27.89 ms | 27.81 ms | 27.61 ms | -0.9% |
+| Input, denoise+encode | 37.16 ms | 36.91 ms | 37.12 ms | +0.2% |
+| Input, resample+denoise | 28.79 ms | 29.38 ms | 28.98 ms | -0.4% |
+| Input, resample+denoise+encode | 38.99 ms | 38.48 ms | 38.63 ms | -0.3% |
+| Output, pure | 0.39 ms | 0.40 ms | 0.42 ms | +6.9% |
+| Output, resample | 3.17 ms | 3.05 ms | 3.23 ms | +3.8% |
+| Output, codec | 4.15 ms | 4.03 ms | 3.97 ms | -3.1% |
+| Output, codec_resample | 6.46 ms | 6.63 ms | 6.67 ms | +1.9% |
+
+The two series of the base differ by up to 4%. The largest difference, 0.03 ms for 1,000 frames
+on the bare output path, is in code that has not changed. Four full runs of the benchmark before that could not
+be used to compare the versions, because the load rose from 13 to 31 between them.
 
 ## Not covered
 
