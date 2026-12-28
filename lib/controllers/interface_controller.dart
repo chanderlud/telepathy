@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:telepathy/core/utils/console.dart';
+import 'package:telepathy/core/utils/turn_queue.dart';
 
 class InterfaceController with ChangeNotifier {
   final SharedPreferencesAsync options;
@@ -13,9 +15,19 @@ class InterfaceController with ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> setPrimaryColor(int color) async {
+  final TurnQueue _writes = TurnQueue();
+
+  /// The color is in use at once. Writes take turns, because a store may
+  /// finish two of them in either order, and one that fails is only logged.
+  Future<void> setPrimaryColor(int color) {
     primaryColor = color;
-    await options.setInt('primaryColor', color);
     notifyListeners();
+    return _writes.add(() async {
+      try {
+        await options.setInt('primaryColor', color);
+      } catch (error) {
+        DebugConsole.error('Failed to save the primary color: $error');
+      }
+    });
   }
 }
