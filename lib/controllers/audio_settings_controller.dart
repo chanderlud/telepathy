@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:telepathy/core/rust/lib.dart';
 import 'package:telepathy/core/utils/console.dart';
+import 'package:telepathy/core/utils/turn_queue.dart';
 
 class AudioSettingsController with ChangeNotifier {
   final SharedPreferencesAsync options;
@@ -144,15 +145,18 @@ class AudioSettingsController with ChangeNotifier {
     return null;
   }
 
+  final TurnQueue _writes = TurnQueue();
+
   /// A setting applies from the moment it is chosen. One that cannot be saved
-  /// is in use until the app quits, and the failure is only logged.
-  Future<void> _save(Future<void> Function() write) async {
-    try {
-      await write();
-    } catch (error) {
-      DebugConsole.error('Failed to save an audio setting: $error');
-    }
-  }
+  /// is in use until the app quits, and the failure is only logged. Writes
+  /// take turns, because a store may finish two of them in either order.
+  Future<void> _save(Future<void> Function() write) => _writes.add(() async {
+        try {
+          await write();
+        } catch (error) {
+          DebugConsole.error('Failed to save an audio setting: $error');
+        }
+      });
 
   Future<void> _setOptionalString(String key, String? value) {
     return value == null ? options.remove(key) : options.setString(key, value);

@@ -5,6 +5,8 @@ import 'package:shared_preferences_platform_interface/shared_preferences_async_p
 import 'package:telepathy/controllers/audio_settings_controller.dart';
 import 'package:telepathy/core/rust/lib.dart';
 
+import '../support/parked_preferences.dart';
+
 const _usbMic = AudioDevice(
   name: 'Yeti Stereo Microphone — Blue',
   id: 'alsa:hw:CARD=Microphones,DEV=0',
@@ -31,6 +33,40 @@ void main() {
     await controller.init();
     return controller;
   }
+
+  test('changes are saved one at a time, so the newest is the one that stays',
+      () async {
+    final ParkedPreferences store = ParkedPreferences();
+    SharedPreferencesAsyncPlatform.instance = store;
+    final controller = await load();
+    store.parking = true;
+
+    final Future<void> first = controller.updateOutputVolume(3);
+    final Future<void> second = controller.updateOutputVolume(9);
+    final Future<void> device =
+        controller.updateInputDevice(_usbMic.id, name: _usbMic.name);
+    await pumpEventQueue();
+    expect(controller.outputVolume, 9, reason: 'in use at once');
+    expect(store.waiting, <String>['outputVolume'],
+        reason: 'a store may finish two writes in either order');
+
+    store.finish('outputVolume');
+    await pumpEventQueue();
+    expect(store.waiting, <String>['outputVolume']);
+    store.finish('outputVolume');
+    await pumpEventQueue();
+    expect(store.waiting, <String>['inputDeviceId']);
+    store.finish('inputDeviceId');
+    await pumpEventQueue();
+    store.finish('inputDeviceName');
+    await Future.wait(<Future<void>>[first, second, device]);
+
+    store.parking = false;
+    final reloaded = await load();
+    expect(reloaded.outputVolume, 9);
+    expect(reloaded.inputDeviceId, _usbMic.id);
+    expect(reloaded.inputDeviceName, _usbMic.name);
+  });
 
   test('nothing stored means the defaults, and loading announces them',
       () async {
