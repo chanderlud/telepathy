@@ -47,7 +47,20 @@ impl ScriptedDevice {
     }
 
     pub(crate) fn host(&self) -> Arc<cpal::Host> {
-        Arc::new(CustomHost::from_host(ScriptedHost(self.clone())).into())
+        self.host_with_default(true)
+    }
+
+    /// A host that only offers the device by its ID.
+    pub(crate) fn host_without_default(&self) -> Arc<cpal::Host> {
+        self.host_with_default(false)
+    }
+
+    fn host_with_default(&self, is_default: bool) -> Arc<cpal::Host> {
+        let host = ScriptedHost {
+            device: self.clone(),
+            is_default,
+        };
+        Arc::new(CustomHost::from_host(host).into())
     }
 
     /// False once the stream was dropped, or before one was opened.
@@ -232,7 +245,10 @@ impl Drop for ScriptedStream {
     }
 }
 
-struct ScriptedHost(ScriptedDevice);
+struct ScriptedHost {
+    device: ScriptedDevice,
+    is_default: bool,
+}
 
 impl HostTrait for ScriptedHost {
     type Device = ScriptedDevice;
@@ -243,14 +259,14 @@ impl HostTrait for ScriptedHost {
     }
 
     fn devices(&self) -> Result<Self::Devices, Error> {
-        Ok(std::iter::once(self.0.clone()))
+        Ok(std::iter::once(self.device.clone()))
     }
 
     fn default_input_device(&self) -> Option<Self::Device> {
-        Some(self.0.clone())
+        self.is_default.then(|| self.device.clone())
     }
 
     fn default_output_device(&self) -> Option<Self::Device> {
-        Some(self.0.clone())
+        self.is_default.then(|| self.device.clone())
     }
 }

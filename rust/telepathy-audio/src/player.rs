@@ -1133,6 +1133,47 @@ mod tests {
         .is_ok()
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn a_sound_plays_on_the_selected_device_or_else_on_the_default() {
+        let selected: DeviceId = "custom:scripted".parse().unwrap();
+        let gone: DeviceId = "custom:unplugged".parse().unwrap();
+        let sound = make_i16_wav(1, 48_000, &[16_000; 480]);
+        for (has_default, device_id, plays) in [
+            (false, Some(selected), true),
+            (false, Some(gone.clone()), false),
+            (false, None, false),
+            (true, Some(gone), true),
+            (true, None, true),
+        ] {
+            let device = ScriptedDevice::new(2, 48_000, SampleFormat::F32);
+            let mut player = scripted_player(&device);
+            if !has_default {
+                player.host = CpalAudioHost::from(device.host_without_default());
+            }
+            player.set_output_device(device_id.clone()).await;
+
+            let started = player.play(sound.clone()).await;
+
+            assert_eq!(
+                device.is_open(),
+                plays,
+                "{device_id:?}, default: {has_default}"
+            );
+            match started {
+                Ok(handle) => {
+                    // Lets the playback task end before the runtime does.
+                    handle.cancel();
+                    device.report(cpal::ErrorKind::DeviceNotAvailable);
+                }
+                Err(error) => assert!(
+                    matches!(error, Error::Device(DeviceError::NoOutputDevice)),
+                    "{error}"
+                ),
+            }
+        }
+    }
+
     /// A device that is gone never runs the callback again, so nothing else can end
     /// the fade or make room in the ring.
     #[cfg(not(target_family = "wasm"))]
