@@ -1221,6 +1221,23 @@ Options 2 and 4 together would tell the user and keep the data, with the least c
 
 **Fix.** The page goes back to the model in use, or to Off, and shows the error. At startup the stored choice is kept for the next start, the page names the built-in model, and a dialog says so.
 
+### MS-FLUTTER-73. A stored number outside its range shows as another value than the one in use
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/controllers/audio_settings_controller.dart` and `lib/controllers/network_settings_controller.dart` |
+| Status | Fixed in `a64e22c4` |
+
+**Mechanism.** A slider stops at its end, while the backend was given the stored number. A stored volume of 100 dB showed as 15 and was used as 100. Codec bits that are not a number showed as 8.0, and the core used 2.0. An overlay place that is not finite ended the start, because `main` rounds it.
+
+**Trigger.** A value written by another program. The app itself stores only what its sliders give.
+
+**Reproduction.** `stored numbers no slider can reach are brought within its limits` in `audio_settings_controller_test.dart`, `stored bits that no peer accepts become the ones the core would use` and `stored overlay numbers that cannot be drawn become the default ones` in `network_settings_controller_test.dart`, and `stored codec bits show as what the backend receives` in `audio_settings_test.dart`. The codec case came from the review of the audio area.
+
+**Fix.** The numbers are brought within the limits when they are loaded, and the sliders use the same limits. The listen port, the volume of a contact and the screenshare options already agreed.
+
 ## What was not covered
 
 - **Web-only code.** `lib/core/utils/file_utils_web.dart`, `io_shim_stub.dart`, `shell_runner_web.dart` and `lib/core/rust_init_web.dart` compile only for the web. The three `*_web_test.dart` files find no tests on the Dart VM, so nothing here ran them. Every branch behind `kIsWeb` is in the same position, and so is every branch behind `Platform.isWindows`, `isMacOS`, `isAndroid` or `isIOS`. Their mutants are listed as unreachable on this platform.
