@@ -189,6 +189,25 @@ void main() {
         reason: 'eight digits carry their own opacity');
   });
 
+  testWidgets('the stored color is shown with all of its eight digits',
+      (WidgetTester tester) async {
+    for (final (int color, String text) in <(int, String)>[
+      (0xff1e88e5, '#ff1e88e5'),
+      (0x0a1e88e5, '#0a1e88e5'),
+      (0x00000012, '#00000012'),
+    ]) {
+      await SharedPreferencesAsync().setInt('primaryColor', color);
+      await _pumpGeneralSettings(tester);
+      expect(
+          tester
+              .widget<EditableText>(textFieldLabelled('Primary Color'))
+              .controller
+              .text,
+          text);
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
   testWidgets('reverting an invalid primary color clears its error',
       (WidgetTester tester) async {
     final interfaceController = await _pumpGeneralSettings(tester);

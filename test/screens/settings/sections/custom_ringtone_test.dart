@@ -10,6 +10,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/core/rust/frb_generated.dart';
+import 'package:telepathy/core/utils/console.dart';
 import 'package:telepathy/screens/settings/sections/audio_settings.dart';
 
 import '../../../support/control_finders.dart';
@@ -21,6 +22,9 @@ import '../../../support/ringtone_files.dart';
 /// which has no implementation in widget tests.
 class _Picker extends FilePickerPlatform {
   PlatformFile? picked;
+
+  /// Keeps the picker open until it is completed.
+  Completer<PlatformFile?>? held;
 
   @override
   Future<PlatformFile?> pickFile({
@@ -35,8 +39,8 @@ class _Picker extends FilePickerPlatform {
     WindowsOptions windowsOptions = const WindowsOptions(),
     LinuxOptions linuxOptions = const LinuxOptions(),
     WebOptions webOptions = const WebOptions(),
-  }) async =>
-      picked;
+  }) =>
+      held?.future ?? Future<PlatformFile?>.value(picked);
 }
 
 /// A picked file, the way the desktop pickers report one.
@@ -155,5 +159,40 @@ void main() {
     expect(app.telepathy.customRingtones.last, isNull);
     expect(find.text(good.path), findsNothing);
     expect(error, findsNothing);
+  });
+
+  testWidgets('one change at a time, and one that fails late is not reported',
+      (WidgetTester tester) async {
+    for (final bool leave in <bool>[false, true]) {
+      final MockApp app = await openAudioSettings(tester);
+      final File broken = File('${directory.path}/broken.wav')
+        ..writeAsStringSync('RIFF, but not really a sound');
+      final Completer<PlatformFile?> choosing =
+          picker.held = Completer<PlatformFile?>();
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pump();
+      expect(tester.getSemantics(button), isEnabledControl(false));
+
+      if (leave) await tester.pumpWidget(const SizedBox());
+      choosing.complete(_DiskFile(broken));
+      picker.held = null;
+      final int logged = console.logs.length;
+      for (int i = 0; i < 200 && console.logs.length == logged; i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump();
+      }
+      await tester.pump(const Duration(seconds: 1));
+
+      expect(tester.takeException(), isNull);
+      expect(app.preferences.customRingtoneFile, isNull);
+      expect(error, leave ? findsNothing : findsOneWidget);
+      if (!leave) {
+        await tester.tap(find.text('Close'));
+        await settle(tester);
+        expect(tester.getSemantics(button), isEnabledControl(true));
+      }
+    }
   });
 }

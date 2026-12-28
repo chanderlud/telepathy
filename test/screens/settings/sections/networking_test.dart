@@ -887,7 +887,10 @@ class _FakeTelepathy implements Telepathy {
   @override
   Future<AppliedNetworkSettings> applyNetworkSettings(
       {required NetworkSettings settings}) async {
-    if (refusal case final NetworkSettingsError error) throw error;
+    if (refusal case final NetworkSettingsError error) {
+      await restart;
+      throw error;
+    }
     for (final String address in settings.bindAddresses) {
       if (InternetAddress.tryParse(address) == null) {
         throw NetworkSettingsError(

@@ -285,6 +285,87 @@ void main() {
         reason: 'sound effects follow the calls');
   });
 
+  testWidgets('a device that is chosen or renamed elsewhere shows here',
+      (WidgetTester tester) async {
+    final audioDevices = _FakeAudioDevices(telepathy: _FakeTelepathy());
+    final settings = _FakeAudioSettingsController();
+    await _pumpAudioSettings(tester, audioDevices, settings);
+    audioDevices.publish(
+      inputDevices: const [AudioDevice(name: 'Desk Mic', id: 'input-1')],
+      outputDevices: const [AudioDevice(name: 'Headset', id: 'output-1')],
+      hasLoadedDevices: true,
+    );
+    await tester.pump();
+    expect(semanticsLabelled('Input Device'), isSemantics(value: 'Default'));
+
+    await settings.updateInputDevice('input-1', name: 'Desk Mic');
+    await tester.pump();
+    expect(semanticsLabelled('Input Device'), isSemantics(value: 'Desk Mic'));
+    await settings.updateOutputDevice('output-1', name: 'Headset');
+    await tester.pump();
+    expect(semanticsLabelled('Output Device'), isSemantics(value: 'Headset'));
+
+    // Only the name of a device that is unplugged comes from the settings.
+    audioDevices.publish(inputDevices: const [], outputDevices: const []);
+    await tester.pump();
+    await settings.updateInputDevice('input-1', name: 'Kitchen Mic');
+    await tester.pump();
+    expect(
+        semanticsLabelled('Input Device'), isSemantics(value: 'Kitchen Mic'));
+    await settings.updateOutputDevice('output-1', name: 'Old Headset');
+    await tester.pump();
+    expect(
+        semanticsLabelled('Output Device'), isSemantics(value: 'Old Headset'));
+  });
+
+  testWidgets('sliders end at the limits of what they set',
+      (WidgetTester tester) async {
+    final settings = _FakeAudioSettingsController();
+    final network = _FakeNetworkSettingsController();
+    await _pumpAudioSettings(
+      tester,
+      _FakeAudioDevices(telepathy: _FakeTelepathy()),
+      settings,
+      networkSettingsController: network,
+    );
+    Future<void> slideToEnds(String label) async {
+      final Finder slider = _sliderLabelled(label);
+      await tester.ensureVisible(slider);
+      await tester.pumpAndSettle();
+      final Rect box = tester.getRect(slider);
+      await tester.tapAt(box.centerRight - const Offset(0.1, 0));
+      await tester.pumpAndSettle();
+    }
+
+    await slideToEnds('Sound Effect Volume');
+    expect(settings.soundVolume, closeTo(20, 0.1));
+    await tester.tapAt(
+        tester.getRect(_sliderLabelled('Sound Effect Volume')).centerLeft);
+    await tester.pumpAndSettle();
+    expect(settings.soundVolume, closeTo(-20, 0.1));
+
+    // A value stored by another version is shown at the nearest end.
+    for (final (double stored, double shown) in <(double, double)>[
+      (1, 2),
+      (9, 8),
+    ]) {
+      network.codecConfig = CodecConfig(
+          enabled: true, vbr: true, residualBits: stored, vbrEffort: 0);
+      await tester.pumpWidget(const SizedBox());
+      await _pumpAudioSettings(
+        tester,
+        _FakeAudioDevices(telepathy: _FakeTelepathy()),
+        settings,
+        networkSettingsController: network,
+      );
+      expect(
+          tester
+              .widgetList<TpSlider>(find.byType(TpSlider))
+              .map((TpSlider slider) => slider.value),
+          contains(shown));
+    }
+  });
+
   testWidgets('devices are looked up only while the page shows',
       (WidgetTester tester) async {
     final audioDevices = _FakeAudioDevices(telepathy: _FakeTelepathy());
@@ -436,6 +517,20 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
 
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('that fails after the page closed says nothing',
+        (WidgetTester tester) async {
+      await open(tester);
+      await tester.tap(buttonOf(find.text('Sound Test')));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      telepathy.completeAudioTestError();
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(state.inAudioTest, isFalse);
     });
 
     testWidgets('that has ended leaves the call after it alone',

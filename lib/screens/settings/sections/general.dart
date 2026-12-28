@@ -26,7 +26,9 @@ class GeneralSettingsState extends State<GeneralSettings> {
   void initState() {
     super.initState();
     _controller = context.read<InterfaceController>();
-    _primaryColorInput.text = '#${_controller.primaryColor.toRadixString(16)}';
+    // Without its leading zeros, a color with little opacity is refused.
+    _primaryColorInput.text =
+        '#${_controller.primaryColor.toRadixString(16).padLeft(8, '0')}';
   }
 
   @override
