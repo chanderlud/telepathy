@@ -364,9 +364,12 @@ class TopologyManager:
         await self._client_tcp_reject(client_namespace, "-D")
 
     async def _client_tcp_reject(self, client_namespace: str, action: str) -> None:
+        # The resets this makes the kernel send pass the same chain. A rule for every TCP
+        # packet drops them, and the connections only stall.
         await self._run(
             "ip", "netns", "exec", client_namespace,
-            "iptables", action, "OUTPUT", "-p", "tcp", "-j", "REJECT", "--reject-with", "tcp-reset",
+            "iptables", action, "OUTPUT", "-p", "tcp", "!", "--tcp-flags", "RST", "RST",
+            "-j", "REJECT", "--reject-with", "tcp-reset",
         )  # fmt: skip
 
     async def _netem(self, client_namespace: str, action: str, *args: str) -> None:

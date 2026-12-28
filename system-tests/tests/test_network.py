@@ -195,6 +195,11 @@ def test_cut_drops_what_one_client_sends_until_it_is_restored(network: dict) -> 
     assert network["restored"] == 3
 
 
+def test_reset_tcp_refuses_connections_and_nothing_else(network: dict) -> None:
+    assert network["tcp"] == ["hello", "ConnectionRefusedError", "hello"]
+    assert network["ping while tcp is reset"] == 3
+
+
 def test_setup_replaces_what_a_killed_run_left_and_teardown_removes_all(network: dict) -> None:
     assert network["set up again"]["namespaces"] == network["created"]["namespaces"]
     assert network["set up again"]["links"] == network["created"]["links"]
