@@ -22,6 +22,7 @@ use iroh::PublicKey;
 use iroh::endpoint::{Connection, VarInt};
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::Ordering::Relaxed;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
@@ -98,15 +99,22 @@ where
             audio_session: None,
         };
         let stop_io = CancellationToken::new();
-        let outcome = self
-            .drive(
-                receiver,
-                ready_sender,
-                publication_receiver,
-                &stop_io,
-                &mut workers,
-            )
-            .await;
+        let driving = self.drive(
+            receiver,
+            ready_sender,
+            publication_receiver,
+            &stop_io,
+            &mut workers,
+        );
+        // An audio driver can panic while it opens a device. The room still has to release
+        // the call slot, and no other task does that for it.
+        let outcome = AssertUnwindSafe(driving)
+            .catch_unwind()
+            .await
+            .unwrap_or_else(|_| {
+                error!(event = "room_controller_panicked");
+                RoomControllerOutcome::generic_terminal()
+            });
         self.cleanup_room_controller(&stop_io, workers, outcome)
             .await;
         let _ = completion.send(());
@@ -746,9 +754,11 @@ pub(super) mod tests {
     /// Devices whose failures the test decides.
     #[derive(Clone, Default)]
     pub(in crate::internal::room) struct Studio {
+        microphone_panics: Arc<AtomicBool>,
         pub(in crate::internal::room) microphones_opened: Arc<AtomicUsize>,
         pub(in crate::internal::room) microphones_in_use: Arc<AtomicUsize>,
         speaker_missing: Arc<AtomicBool>,
+        speaker_panics: Arc<AtomicBool>,
         /// The error callbacks of all speakers, the oldest first.
         speakers: Arc<Mutex<Vec<StreamErrorCallback>>>,
         speakers_in_use: Arc<AtomicUsize>,
@@ -779,6 +789,7 @@ pub(super) mod tests {
             _: Option<StreamErrorCallback>,
         ) -> std::result::Result<(impl AudioInput + Send + 'static, u32, InUse), DeviceError>
         {
+            assert!(!self.microphone_panics.load(Relaxed), "the driver failed");
             self.microphones_opened.fetch_add(1, Relaxed);
             let stream = InUse::new(&self.microphones_in_use);
             Ok((MockAudioInput::default(), 48_000, stream))
@@ -790,6 +801,7 @@ pub(super) mod tests {
             on_error: Option<StreamErrorCallback>,
         ) -> std::result::Result<(impl AudioOutput + Send + 'static, u32, InUse), DeviceError>
         {
+            assert!(!self.speaker_panics.load(Relaxed), "the driver failed");
             if self.speaker_missing.load(Relaxed) {
                 return Err(DeviceError::NoOutputDevice);
             }
@@ -1206,5 +1218,44 @@ pub(super) mod tests {
             assert!(!room.heard().contains(&"Connected".to_string()));
             drop(selecting_a_speaker);
         }
+    }
+
+    #[tokio::test]
+    async fn a_driver_that_panics_on_a_speaker_ends_the_room() {
+        let studio = Studio::default();
+        let members = [Member::new().await, Member::new().await];
+        let room = Room::open(&studio, &members).await;
+        room.join(&members[0]).await.admitted().await;
+
+        studio.speaker_panics.store(true, Relaxed);
+        drop(room.join(&members[1]).await);
+
+        room.ended_with("The call ended unexpectedly").await;
+        assert_eq!(studio.speakers_in_use.load(Relaxed), 0);
+        assert_eq!(room.handle.current_room_generation().await, None);
+    }
+
+    #[tokio::test]
+    async fn a_driver_that_panics_on_the_microphone_ends_the_join() {
+        let studio = Studio::default();
+        studio.microphone_panics.store(true, Relaxed);
+        let states = Arc::default();
+        let handle = handle(&studio, &states, |_| {});
+        let operation = CancellationToken::new();
+        let heard = || states.lock().unwrap().clone();
+
+        let joined = handle.room_joins.join(vec![], &operation).await.unwrap();
+        assert!(joined.is_some());
+        assert_eq!(handle.call_slot.current(), CallSlotState::Idle);
+        handle.events.flush_invocations().await;
+        let ended = CallState::CallEnded("The call ended unexpectedly".into(), false);
+        assert_eq!(heard(), [format!("{ended:?}")]);
+
+        studio.microphone_panics.store(false, Relaxed);
+        let joined = handle.room_joins.join(vec![], &operation).await.unwrap();
+        assert!(joined.is_some());
+        wait_until("the next room to open", || heard().len() == 2).await;
+        assert_eq!(heard()[1], "Waiting");
+        handle.end_call().await;
     }
 }
