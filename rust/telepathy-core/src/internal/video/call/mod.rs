@@ -31,7 +31,7 @@ use tokio::{
         oneshot,
     },
 };
-use tracing::{debug, instrument};
+use tracing::{debug, instrument, warn};
 #[cfg(target_family = "wasm")]
 use wasmtimer::{std::Instant, tokio::sleep_until};
 
@@ -507,6 +507,7 @@ impl<'a> CallVideo<'a> {
                 let session_id = worker_launch.session_id();
                 let preamble = VideoPreamble::new(session_id, worker_launch.descriptor());
                 let cancellation = worker_launch.cancellation();
+                let is_sender = matches!(config, VideoWorkerConfig::Sender(_));
                 let worker = async {
                     match config {
                         VideoWorkerConfig::Sender(config) => {
@@ -536,6 +537,16 @@ impl<'a> CallVideo<'a> {
                     }
                 };
                 let (result, expired) = tokio::join!(worker, startup);
+                match &result {
+                    // The user starts these shares, so a peer cannot fill the trace with them.
+                    Err(error) if is_sender => {
+                        warn!(event = "video_capture_failed", video.session = ?session_id, %error);
+                    }
+                    Err(error) => {
+                        debug!(event = "video_playback_failed", video.session = ?session_id, %error);
+                    }
+                    Ok(()) => {}
+                }
                 let reason = match result {
                     _ if expired => VideoTerminalReason::Failed,
                     Ok(()) => VideoTerminalReason::Stopped,

@@ -4,6 +4,7 @@
 use super::*;
 use crate::types::{VideoMediaFormat, VideoRole};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
@@ -71,6 +72,39 @@ impl Programs {
         })
         .await
         .expect("the player receives the share");
+    }
+}
+
+/// What this process logs at the level of a release build.
+#[derive(Clone, Default)]
+struct ReleaseLog(Arc<Mutex<Vec<u8>>>);
+
+impl ReleaseLog {
+    fn capture() -> Self {
+        let log = Self::default();
+        let writer = log.clone();
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .init();
+        log
+    }
+
+    fn records(&self) -> Vec<String> {
+        let log = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
+        log.lines().map(str::to_string).collect()
+    }
+}
+
+impl std::io::Write for ReleaseLog {
+    fn write(&mut self, record: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(record);
+        Ok(record.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
@@ -337,6 +371,7 @@ fn a_capture_that_is_killed_fails_the_share_for_both_peers() {
     with_programs(
         "a_capture_that_is_killed_fails_the_share_for_both_peers",
         async |programs| {
+            let log = ReleaseLog::capture();
             let mut call = Call::connect().await;
             let session_id = call.bob.share(3_000_000).await;
             programs.played(3_000_000).await;
@@ -350,6 +385,11 @@ fn a_capture_that_is_killed_fails_the_share_for_both_peers() {
             let failed = Some(VideoTerminalReason::Failed);
             assert_eq!(call.bob.ends(session_id).await, failed);
             assert_eq!(call.alice.ends(session_id).await, failed);
+            let records = log.records();
+            let [record] = records.as_slice() else {
+                panic!("only the sharing user's FFmpeg failed: {records:?}");
+            };
+            assert!(record.contains("signal: 9"), "{record}");
             assert!(programs.running("player.").is_empty());
             let next = call.bob.share(3_500_000).await;
             call.alice.reaches(next, VideoPhase::Active).await;
