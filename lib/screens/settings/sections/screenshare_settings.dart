@@ -36,8 +36,7 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
 
     var capabilitiesFuture =
         networkSettingsController.screenshareConfig.capabilities();
-    var recordingConfigFuture =
-        networkSettingsController.screenshareConfig.recordingConfig();
+    var recordingConfigFuture = networkSettingsController.recordingConfig();
 
     unawaited(Future.wait([capabilitiesFuture, recordingConfigFuture])
         .then((List<dynamic> results) {
@@ -224,13 +223,8 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
                         context.read<NetworkSettingsController>();
 
                     try {
-                      await networkSettingsController.screenshareConfig
-                          .updateRecordingConfig(
-                              encoder: _temporaryConfig!.encoder,
-                              device: _temporaryConfig!.device,
-                              bitrate: _temporaryConfig!.bitrate,
-                              framerate: _temporaryConfig!.framerate,
-                              height: _temporaryConfig!.height);
+                      await networkSettingsController
+                          .updateRecordingConfig(_temporaryConfig!);
                     } on DartError catch (e) {
                       // The check can outlast the page.
                       if (!context.mounted) return;
@@ -244,13 +238,10 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
                       return;
                     }
 
-                    unawaited(
-                        networkSettingsController.saveScreenshareConfig());
                     // The form fills an edit from this copy, so an old one
                     // would undo this save with the next.
                     final RecordingConfig? stored =
-                        await networkSettingsController.screenshareConfig
-                            .recordingConfig();
+                        await networkSettingsController.recordingConfig();
                     if (!context.mounted) return;
                     setState(() {
                       _recordingConfig = stored;

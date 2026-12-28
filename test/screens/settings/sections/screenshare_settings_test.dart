@@ -251,19 +251,22 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    late NetworkSettingsController settings;
+
+    Future<void> showPage(WidgetTester tester) => pumpPageInShell(
+          tester,
+          const ScreenshareSettings(constraints: BoxConstraints(maxWidth: 650)),
+          providers: [ChangeNotifierProvider.value(value: settings)],
+        );
+
     Future<void> openPage(WidgetTester tester) async {
       SharedPreferencesAsyncPlatform.instance =
           InMemorySharedPreferencesAsync.empty();
       addTearDown(() => SharedPreferencesAsyncPlatform.instance = null);
       config = _SavingConfig();
-      final settings =
-          NetworkSettingsController(options: SharedPreferencesAsync())
-            ..screenshareConfig = config;
-      await pumpPageInShell(
-        tester,
-        const ScreenshareSettings(constraints: BoxConstraints(maxWidth: 650)),
-        providers: [ChangeNotifierProvider.value(value: settings)],
-      );
+      settings = NetworkSettingsController(options: SharedPreferencesAsync())
+        ..screenshareConfig = config;
+      await showPage(tester);
       await tester.pumpAndSettle();
     }
 
@@ -387,6 +390,29 @@ void main() {
       config.verifying!.complete();
       await tester.pumpAndSettle();
       expectLocked(false);
+    });
+
+    testWidgets('that still runs is waited for by a page opened meanwhile',
+        (tester) async {
+      await open(tester);
+      config.verifying = Completer<void>();
+      await tester.tap(save);
+      await tester.pump();
+      await tester.pumpWidget(const SizedBox.shrink());
+
+      await showPage(tester);
+      expect(semanticsLabelled('Framerate (FPS)'), isEnabledControl(false),
+          reason: 'the options in use are not known yet');
+      config.verifying!.complete();
+      await tester.pumpAndSettle();
+      expect(
+          semanticsLabelled('Framerate (FPS)'), isSemantics(value: '60 FPS'));
+
+      await pick(tester, 'h264', 'hevc');
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(config.saved.last, ('hevc', 'gdigrab', 2000000, 60, null),
+          reason: 'only the encoder was changed');
     });
 
     testWidgets('says why the backend refused, and can be pressed again',

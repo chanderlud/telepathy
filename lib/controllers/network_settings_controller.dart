@@ -173,6 +173,27 @@ class NetworkSettingsController with ChangeNotifier {
     return ScreenshareConfig.newInstance(buffer: buffer);
   }
 
+  /// Checking recording options takes a while. A read waits for the changes
+  /// before it, so that no form starts from options that are being replaced.
+  final TurnQueue _recordingChanges = TurnQueue();
+
+  /// The recording options in use, or null for the defaults.
+  Future<RecordingConfig?> recordingConfig() =>
+      _recordingChanges.add(() => screenshareConfig.recordingConfig());
+
+  /// Has the backend check the options, and stores them when it takes them.
+  /// Throws a [DartError] when it does not.
+  Future<void> updateRecordingConfig(TemporaryConfig options) =>
+      _recordingChanges.add(() async {
+        await screenshareConfig.updateRecordingConfig(
+            encoder: options.encoder,
+            device: options.device,
+            bitrate: options.bitrate,
+            framerate: options.framerate,
+            height: options.height);
+        unawaited(saveScreenshareConfig());
+      });
+
   Future<void> saveScreenshareConfig() => _save(
       'screenshare',
       () => options.setString('screenshareConfigBuffer',
