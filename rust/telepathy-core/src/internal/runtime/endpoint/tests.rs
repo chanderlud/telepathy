@@ -103,21 +103,16 @@ async fn relay_without_the_url_bound_handshake_is_refused_with_its_reason() {
         async move { wait_online(&endpoint).await }
     });
     let mut status = endpoint.home_relay_status();
-    let refused = async {
-        loop {
-            let relays = status.updated().await.expect("the endpoint is open");
-            assert!(
-                !relays.iter().any(|relay| relay.is_connected()),
-                "the endpoint accepted a handshake that does not name the relay"
-            );
-            if relays.iter().any(|relay| relay.is_protocol_incompatible()) {
-                return;
-            }
+    loop {
+        let relays = status.updated().await.expect("the endpoint is open");
+        assert!(
+            !relays.iter().any(|relay| relay.is_connected()),
+            "the endpoint accepted a handshake that does not name the relay"
+        );
+        if relays.iter().any(|relay| relay.is_protocol_incompatible()) {
+            break;
         }
-    };
-    timeout(Duration::from_secs(10), refused)
-        .await
-        .expect("the endpoint reports the relay as incompatible");
+    }
 
     // The relay has answered, so skip to the deadline. Another attempt on the
     // paused clock would time out and replace the reason.

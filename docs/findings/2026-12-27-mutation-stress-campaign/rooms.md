@@ -29,7 +29,7 @@ Base: `origin/master` a485f97b. Branch: `codex/msc-rooms`. Scope: `internal/room
 | MS-ROOMS-10 | Weak tests | Low | Improved | Mutants of the directory, the registry, the scheduler and the chat limits passed every test |
 | MS-ROOMS-11 | Weak test | Low | Fixed | The frame limit test built its own codec |
 | MS-ROOMS-12 | Flaky test | Low | Fixed | A room leg test waited for one of two events that race |
-| MS-ROOMS-13 | Flaky test | Low | Open | A relay test gives the relay ten seconds, which a starved machine can exceed |
+| MS-ROOMS-13 | Flaky test | Low | Fixed | A relay test gives the relay ten seconds, which a starved machine can exceed |
 | MS-ROOMS-14 | Growth | Medium | Fixed | A room member that joins and leaves again and again fills the memory while the frontend answers nothing |
 | MS-ROOMS-15 | Bug | Low | Fixed | A contact that is started right after its session ended is never dialed |
 | MS-ROOMS-16 | Bug | Low | Fixed | A room keeps a member whose session stops at the moment of its admission |
@@ -222,8 +222,9 @@ once in a run of the base code, and passed in the baseline. It now checks the ou
 
 `relay_without_the_url_bound_handshake_is_refused_with_its_reason` waits ten seconds for the relay's
 refusal. It failed once at a load of about 100 on 20 cores with a build beside it, and passed 12 of 12
-runs in about 0.5 seconds each at a load of 45 to 60. Counted as an environment failure. The limit is not
-what the test is about, so it could go, but a longer one alone would hide a real delay.
+runs in about 0.5 seconds each at a load of 45 to 60. The
+limit was not what the test is about, so it is gone. The test now waits for each status the endpoint
+reports, until the relay is shown as incompatible.
 
 ### MS-ROOMS-14: room events for a frontend that answers nothing
 
