@@ -55,9 +55,12 @@ for line in sys.stdin:
         sys.stderr.write("y" * (1024 * 1024 + 10) + "\\nafter the long line\\n")
         sys.stderr.flush()
         say({{"kind": "ack", "id": 7, "ok": True}})
+        say({{"kind": "ack", "id": ["a", "list"], "ok": True}})
         say({{"kind": "ack", "id": "someone-else", "ok": True}})
     elif command == "exit":
         os._exit(request["args"]["code"])
+    elif command == "close_stdout":
+        os.close(1)
     elif command == "echo":
         reply = {{"kind": "result", "id": request["id"], "data": request}}
     say(reply)
@@ -172,6 +175,35 @@ async def test_terminate_kills_a_cli_that_ignores_sigterm(make_actor) -> None:
     assert kill_leftover_cli_processes() == []
 
 
+async def test_cancelled_terminate_still_leaves_no_cli_running(make_actor) -> None:
+    """A teardown that runs into its timeout is cancelled while it waits for the CLI."""
+    cli = await make_actor().start()
+    await cli.send({"cmd": "ignore_sigterm"})
+
+    stop = asyncio.create_task(cli.terminate())
+    await asyncio.sleep(0.3)
+    stop.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await stop
+
+    assert not cli.is_running()
+    assert kill_leftover_cli_processes() == []
+
+
+async def test_cli_that_closes_its_output_and_runs_on_is_reported_and_stopped(make_actor) -> None:
+    cli = await make_actor().start()
+
+    # It has no exit code to report.
+    with pytest.raises(RuntimeError, match=r"CLI stdout closed$"):
+        await cli.send({"cmd": "close_stdout"})
+    with pytest.raises(RuntimeError, match=r"CLI stdout closed$"):
+        await cli.send({"cmd": "echo"})
+    assert cli.is_running()
+
+    await cli.terminate()
+    assert not cli.is_running()
+
+
 async def test_crash_gives_the_cli_no_chance_to_stop(make_actor) -> None:
     cli = await make_actor().start()
 
@@ -222,9 +254,10 @@ async def test_output_that_is_no_reply_does_not_stop_the_reader(make_actor) -> N
     assert "stdout JSON is not an object: [1, 2]" in noted
     assert any(line.startswith("stdout line exceeded stream limit") for line in noted)
     assert any(line.startswith("stderr line exceeded stream limit") for line in noted)
+    assert "invalid stdout json: " not in noted, "an empty line was taken for output"
     # Replies that nobody asked for are still part of the record.
     assert [line["id"] for line in cli.stdout_lines() if line["kind"] == "ack"] == [
-        7, "someone-else", "noise-1",
+        7, ["a", "list"], "someone-else", "noise-1",
     ]  # fmt: skip
     # Only events reach those who wait for one.
     assert (await cli.expect_event(lambda event: True, 5))["type"] == "statistics"
