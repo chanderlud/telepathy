@@ -861,10 +861,9 @@ fn processor<S: AudioFrameSource>(
     let sample_count = source.total_frame_count();
     let ratio = output_rate as f64 / input_rate as f64;
     // The number of audio samples which will be played
-    let audio_len = (sample_count as f64 * ratio) as f32;
-    let mut position = 0_f32;
+    let audio_len = sample_count as f64 * ratio;
 
-    let fade_basis = sample_count as f32 / 100_f32;
+    let fade_basis = sample_count as f64 / 100_f64;
     let fade_out = fade_basis;
     let fade_in = audio_len - fade_basis;
 
@@ -880,6 +879,10 @@ fn processor<S: AudioFrameSource>(
         .map(|r| r.output_frames_max() * channels_usize)
         .unwrap_or(FRAME_SIZE);
 
+    // The resampler puts silence before the sound, which is not played.
+    let mut delay = resampler.as_ref().map_or(0, |r| r.output_delay());
+    let mut position = 0_f64;
+
     // The input for the resampler
     let mut pre_buf = vec![0_f32; FRAME_SIZE];
     // The output for the resampler
@@ -893,8 +896,14 @@ fn processor<S: AudioFrameSource>(
             break;
         }
 
-        let Some(actual_frame_count) = source.next_frame(&mut pre_buf)? else {
-            break;
+        let actual_frame_count = match source.next_frame(&mut pre_buf)? {
+            Some(frame_count) => frame_count,
+            // The resampler still holds the end of the sound.
+            None if resampler.is_some() && position < audio_len => {
+                pre_buf.fill(0_f32);
+                0
+            }
+            None => break,
         };
 
         multiply(&mut pre_buf, output_volume);
@@ -914,7 +923,9 @@ fn processor<S: AudioFrameSource>(
             (&mut pre_buf, actual_frame_count)
         };
 
-        for i in 0..len {
+        let skipped = delay.min(len);
+        delay -= skipped;
+        for i in skipped..len {
             if processor_canceled.load(Relaxed) {
                 break;
             }
@@ -927,19 +938,19 @@ fn processor<S: AudioFrameSource>(
                 } else if delta > fade_in {
                     position / fade_basis
                 } else {
-                    1_f32
+                    1_f64
                 }
             } else {
-                0_f32 // The calculated audio_len is too short
+                0_f64 // The last chunk goes on after the end of the sound
             };
 
-            position += 1_f32;
+            position += 1_f64;
 
             for j in 0..output_channels {
                 // This handles when there are more output channels than input channels
                 let src_ch = if j >= channels_usize { 0 } else { j };
                 let sample = target_buffer[i * channels_usize + src_ch];
-                out_buf.push(sample * multiplier);
+                out_buf.push(sample * multiplier as f32);
             }
 
             output.write_samples_blocking(&out_buf)?;
@@ -2325,6 +2336,54 @@ mod tests {
                     (sample - expected).abs() < 0.01,
                     "{input_rate} Hz channel {index}: expected {expected}, got {sample}"
                 );
+            }
+        }
+    }
+
+    /// The shipped sounds have 44.1 kHz. The level is constant, so the fades are all that
+    /// changes it, and a late or missing one clicks.
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn a_resampled_sound_keeps_its_fades_and_its_end() {
+        for (input_rate, output_rate) in [(44_100, 48_000), (48_000, 44_100), (22_050, 96_000)] {
+            // Whole chunks, and a last one that is almost empty or almost full.
+            for frames in [9_600, 9_610, 10_070] {
+                let length = frames * output_rate / input_rate;
+                let (producer, mut consumer) = RingBuffer::<f32>::new(2 * length);
+                let output = BlockingRingBufferOutput::new(
+                    producer,
+                    Arc::new(Condvar::new()),
+                    Arc::new(AtomicBool::new(false)),
+                );
+                let sound = make_i16_wav(1, input_rate as u32, &vec![16_384; frames]);
+                processor(
+                    open_frame_source(sound).unwrap(),
+                    Arc::new(AtomicF32::new(1.0)),
+                    output,
+                    1,
+                    output_rate,
+                    Arc::new(AtomicBool::new(false)),
+                )
+                .unwrap();
+                let written = consumer.slots();
+                let played: Vec<f32> = consumer.read_chunk(written).unwrap().into_iter().collect();
+
+                let name = format!("{frames} frames from {input_rate} to {output_rate} Hz");
+                assert!(
+                    played.len() >= length,
+                    "{name}: {} of {length}",
+                    played.len()
+                );
+                let fade = frames as f32 / 100.0;
+                for (index, sample) in played.iter().enumerate() {
+                    let edge = index.min(length.saturating_sub(index)) as f32;
+                    let expected = 0.5 * (edge / fade).min(1.0);
+                    // The resampler rounds off the edges of the sound.
+                    assert!(
+                        (sample - expected).abs() < 0.06,
+                        "{name}: {sample} at {index} of {length}, not {expected}"
+                    );
+                }
             }
         }
     }
