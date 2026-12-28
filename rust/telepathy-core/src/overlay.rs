@@ -448,6 +448,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_disabled_overlay_forgets_that_it_was_shown() {
+        let overlay = Overlay::default();
+        overlay.enable().await;
+        overlay.show();
+        requests(&overlay);
+
+        overlay.disable();
+        overlay.show();
+        assert_eq!(requests(&overlay), (false, false));
+
+        overlay.disable();
+        overlay.hide();
+        overlay.enable().await;
+        overlay.show();
+        requests(&overlay);
+        overlay.disable();
+        overlay.enable().await;
+        assert_eq!(requests(&overlay), (false, false));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_platform_without_an_overlay_has_no_screen_to_place_it_on() {
+        assert_eq!(Overlay::default().screen_resolution(), (0, 0));
+    }
+
+    #[tokio::test]
     async fn moving_asks_for_a_move_only_when_something_changed() {
         let overlay = Overlay::default();
         for (x, y, width, height) in [
@@ -495,6 +522,38 @@ mod tests {
         assert!(is_visible());
         overlay.hide();
         assert!(!is_visible());
+        overlay.disable();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn the_window_moves_with_the_overlay_and_closes_when_it_is_disabled() {
+        use other_windows::Win32::Foundation::RECT;
+        use other_windows::Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, GetWindowRect, IsWindow, SM_CXSCREEN, SM_CYSCREEN,
+        };
+        let overlay = Overlay::new(true, 10, 10, 600, 38, 36, 0x8000_0000, 0xFFFF_FFFF).await;
+        let window = HWND(overlay._window.load(Relaxed) as *mut _);
+        let screen = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        assert_eq!(overlay.screen_resolution(), screen);
+        overlay.show();
+
+        overlay.move_overlay(30, 50, 500, 60);
+
+        let mut place = RECT::default();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while (place.left, place.top, place.right, place.bottom) != (30, 50, 530, 110) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                unsafe { GetWindowRect(window, &mut place) }.unwrap();
+            }
+        })
+        .await
+        .expect("the window moves");
+        overlay.disable();
+        assert!(!unsafe { IsWindow(Some(window)) }.as_bool());
+        overlay.enable().await;
+        let reopened = HWND(overlay._window.load(Relaxed) as *mut _);
+        assert!(unsafe { IsWindow(Some(reopened)) }.as_bool());
         overlay.disable();
     }
 }
