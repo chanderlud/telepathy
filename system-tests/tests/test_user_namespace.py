@@ -110,22 +110,33 @@ while True:
     dns.sendto(query[:2] + b"\\x81\\x80" + query[4:], sender)
 """
 
+# Reports the bridge as ready and serves nothing behind it.
+NO_SERVICES = """
+import os, time
+
+os.write(3, b"1")
+while True:
+    time.sleep(1)
+"""
+
 
 class Launcher:
-    def __init__(self, folder: Path, interface: str = "tp-slirp0") -> None:
+    def __init__(
+        self, folder: Path, interface: str = "tp-slirp0", services: str = SERVICES
+    ) -> None:
         self.folder = folder
         owner = os.environ.get("SUDO_UID") or SYSTEM_TEST_ROOT.stat().st_uid
         self.uid = uid = int(owner) if AS_ROOT else os.getuid()
         commands = folder / "commands"
         commands.mkdir()
-        services = folder / "services.py"
-        services.write_text(SERVICES, encoding="utf-8")
+        services_file = folder / "services.py"
+        services_file.write_text(services, encoding="utf-8")
         stand_ins = {
             "cargo": "#!/bin/sh\n",
             "docker": "#!/bin/sh\n",
             "slirp4netns": SLIRP.format(
                 python=sys.executable,
-                services=services,
+                services=services_file,
                 interface_name=interface,
                 # A user has rights over the network only inside the user namespace.
                 namespaces="--net" if AS_ROOT else "--user --preserve-credentials --net",
@@ -236,6 +247,11 @@ def test_launcher_runs_the_tests_in_a_network_of_their_own(folder: Path) -> None
     assert all((artifacts / name).is_file() for name in TOPOLOGY_SNAPSHOTS)
     assert "ns-left-behind" in (artifacts / "namespaces.txt").read_text()
     assert "tp-slirp0" in (artifacts / "links.txt").read_text()
+    assert "inet 192.0.2.100/24 scope global tp-slirp0" in (artifacts / "addresses.txt").read_text()
+    # The local table is part of the routes only when every table is asked for.
+    assert "local 192.0.2.2 dev tp-slirp0 table local" in (artifacts / "routes.txt").read_text()
+    assert (artifacts / "forwarding.txt").read_text().startswith("-P FORWARD ")
+    assert "dev tp-slirp0" in (artifacts / "qdiscs.txt").read_text()
     host_namespaces = subprocess.run(["ip", "netns", "list"], capture_output=True, text=True)
     assert "ns-left-behind" not in host_namespaces.stdout
 
@@ -261,6 +277,19 @@ def test_launcher_reports_a_missing_bridge_and_runs_no_tests(folder: Path) -> No
     log = (launcher.artifacts / "runner.log").read_text(encoding="utf-8")
     assert "namespace runner failed: unsupported native Linux: Slirp interface failed" in log
     assert f"namespace runner failed; artifacts: {launcher.artifacts}" in log
+    assert launcher.manifest()["pytest_exit_status"] is None
+
+
+def test_launcher_whose_services_do_not_answer_runs_no_tests(folder: Path) -> None:
+    """Takes the 30 seconds the runner waits for the services."""
+    launcher = Launcher(folder, services=NO_SERVICES)
+    ran = folder / "ran"
+
+    status, _, errors = launcher.run("touch", str(ran))
+
+    assert status == 2
+    assert not ran.exists()
+    assert "discovery readiness timed out after 30" in errors
     assert launcher.manifest()["pytest_exit_status"] is None
 
 

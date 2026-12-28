@@ -580,6 +580,35 @@ def test_given_direct_runner_execution_when_no_launcher_identity_then_imports_an
 
 
 @pytest.mark.parametrize(
+    ("given", "says"),
+    [
+        ({"TELEPATHY_HOST_UID": "zoë"}, "TELEPATHY_HOST_UID is not an integer: 'zoë'"),
+        ({}, "TELEPATHY_DISCOVERY_HOST and TELEPATHY_SLIRP_INTERFACE are required"),
+        ({"TELEPATHY_DISCOVERY_HOST": "192.0.2.2"}, "TELEPATHY_SLIRP_INTERFACE are required"),
+        ({"TELEPATHY_SLIRP_INTERFACE": "tp-slirp0"}, "TELEPATHY_DISCOVERY_HOST and"),
+    ],
+)
+def test_runner_without_what_the_launcher_gives_it_says_what_is_missing(
+    given: dict[str, str], says: str
+) -> None:
+    runner = Path(__file__).parents[1] / "harness" / "namespace_runner.py"
+    from_launcher = ("TELEPATHY_HOST_UID", "TELEPATHY_DISCOVERY_HOST", "TELEPATHY_SLIRP_INTERFACE")
+    environment = {key: value for key, value in os.environ.items() if key not in from_launcher}
+
+    result = subprocess.run(
+        ["python3", str(runner)],
+        env=environment | {"TELEPATHY_HOST_UID": "1000"} | given,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+
+    assert result.returncode == 2, result.stderr
+    assert says in result.stderr
+
+
+@pytest.mark.parametrize(
     "launcher", ["run-in-user-namespace.sh", "run-privileged.sh", "browser/run.sh"]
 )
 def test_launcher_that_finds_the_lock_held_creates_nothing(tmp_path: Path, launcher: str) -> None:
