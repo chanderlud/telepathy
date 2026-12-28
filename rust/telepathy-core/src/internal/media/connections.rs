@@ -461,6 +461,16 @@ mod tests {
     const FRAME: Duration = Duration::from_millis(10);
     const DELAY: Duration = Duration::from_millis(50);
 
+    /// Records what `audio_input` sends.
+    struct Uplink(kanal::Sender<Bytes>);
+
+    impl TelepathyConnection for Uplink {
+        fn send(&mut self, packet: &Bytes) -> usize {
+            self.0.send(packet.clone()).unwrap();
+            1
+        }
+    }
+
     /// Older versions of the app read these bytes.
     #[test]
     fn datagrams_keep_their_layout() {
@@ -707,16 +717,6 @@ mod tests {
         cancel.cancel();
         output.await.unwrap().unwrap();
     }
-    /// Records what `audio_input` sends.
-    struct Uplink(kanal::Sender<Bytes>);
-
-    impl TelepathyConnection for Uplink {
-        fn send(&mut self, packet: &Bytes) -> usize {
-            self.0.send(packet.clone()).unwrap();
-            1
-        }
-    }
-
     fn drain(sent: &kanal::Receiver<Bytes>) -> Vec<Bytes> {
         std::iter::from_fn(|| sent.try_recv().ok().flatten()).collect()
     }

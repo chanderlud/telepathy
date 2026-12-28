@@ -1157,6 +1157,7 @@ mod tests {
                 player.host = CpalAudioHost::from(device.host_without_default());
             }
             player.set_output_device(device_id.clone()).await;
+            assert!(Arc::ptr_eq(&player.host(), &player.host.clone_inner()));
 
             let started = player.play(sound.clone()).await;
 
@@ -2056,6 +2057,82 @@ mod tests {
             }
         }
     }
+    /// Two chunks and a part of a third. The rest of the last chunk must be silent, not what
+    /// the chunk before left behind.
+    #[tokio::test]
+    async fn a_converted_wav_holds_the_mean_of_its_channels_for_every_format() {
+        const FRAMES: usize = 1_100;
+        let left = |index: usize| (index as f64 * 0.06).sin() * 0.5;
+        let right = |index: usize| (index as f64 * 0.06).sin() * 0.1;
+        let samples = || (0..FRAMES).flat_map(|index| [left(index), right(index)]);
+        let i16_data: Vec<u8> = samples()
+            .flat_map(|sample| ((sample * 32_767.0) as i16).to_le_bytes())
+            .collect();
+        let i32_data: Vec<u8> = samples()
+            .flat_map(|sample| ((sample * 2_147_483_647.0) as i32).to_le_bytes())
+            .collect();
+
+        for (audio_format, bits, data) in [
+            (
+                1,
+                8,
+                samples()
+                    .map(|sample| (sample * 127.0 + 128.0) as u8)
+                    .collect(),
+            ),
+            (1, 16, i16_data),
+            (1, 32, i32_data),
+            (
+                3,
+                32,
+                samples()
+                    .flat_map(|sample| (sample as f32).to_le_bytes())
+                    .collect(),
+            ),
+            (3, 64, samples().flat_map(f64::to_le_bytes).collect()),
+        ] {
+            let header = make_wav_header(2, 48_000, audio_format, bits);
+            let format = riff_chunk(b"fmt ", &header[20..36]);
+            let wav = riff_file(&[format, riff_chunk(b"data", &data)]);
+
+            let sea = wav_to_sea(wav, 8.0).await.unwrap();
+
+            assert_eq!(sea[14], 2, "the chunks have a variable bit rate");
+            let mut source = open_frame_source(sea).unwrap();
+            assert_eq!(source.total_frame_count(), 3 * FRAME_SIZE);
+            let mut converted = Vec::new();
+            let mut frame = [0.0; FRAME_SIZE];
+            while source.next_frame(&mut frame).unwrap().is_some() {
+                converted.extend_from_slice(&frame);
+            }
+            for (index, &sample) in converted.iter().enumerate() {
+                let expected = if index < FRAMES {
+                    ((left(index) + right(index)) / 2.0) as f32
+                } else {
+                    0.0
+                };
+                assert!(
+                    (sample - expected).abs() < 0.02,
+                    "format {audio_format} with {bits} bits, sample {index}: {sample}, not {expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_sea_file_is_checked_as_a_whole() {
+        let file = make_sea(1, 48_000, 3);
+        assert!(check_sea_file(&file).is_ok());
+        assert!(matches!(
+            check_sea_file(&file[..14]),
+            Err(Error::AudioFile(AudioFileError::NoAudio))
+        ));
+        assert!(matches!(
+            check_sea_file(&file[..file.len() - 1]),
+            Err(Error::AudioFile(AudioFileError::Codec(_)))
+        ));
+    }
+
     #[tokio::test]
     async fn wav_files_without_a_usable_chunk_are_rejected() {
         let header = make_wav_header(1, 48_000, 1, 16);
