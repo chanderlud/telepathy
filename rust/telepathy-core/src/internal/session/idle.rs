@@ -136,7 +136,8 @@ where
         loop {
             let result = self.session_inner(contact, &mut io).await;
 
-            match (result, contact.is_room_only) {
+            // The user can save a room member as a contact during its session.
+            match (result, self.current_contact(contact).is_room_only) {
                 (Ok(step), room_only) if !step.keeps_session(room_only) => {
                     if step == SessionStep::LegFinished {
                         info!(event = "session_room_only_completed", peer.id = %contact.peer_id);
@@ -218,9 +219,11 @@ where
             },
             // A session that exists only for a room member has nothing left to wait for
             // once no room admits the member. Its keepalives would otherwise hold it.
-            _ = self.rooms.no_longer_admits(&contact.peer_id), if contact.is_room_only => {
+            _ = self.rooms.no_longer_admits(&contact.peer_id),
+                if self.current_contact(contact).is_room_only =>
+            {
                 info!(event = "session_room_only_room_ended");
-                Ok(SessionStep::Stop)
+                Ok(SessionStep::LegFinished)
             },
             result = io.recv.next() => {
                 info!(event = "session_message_received", ?result);
@@ -387,10 +390,10 @@ where
 pub(super) enum SessionStep {
     /// Routine traffic that neither started nor ended a call.
     Continue,
-    /// A negotiation ran to its end, with or without a call or a room leg.
+    /// A negotiation ran to its end, with or without a call or a room leg, or the room of
+    /// a member is over.
     LegFinished,
-    /// The session was stopped, its peer sent an offer no app sends, or the room it
-    /// existed for is over.
+    /// The session was stopped, or its peer sent an offer no app sends.
     Stop,
 }
 

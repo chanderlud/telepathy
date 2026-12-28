@@ -392,7 +392,7 @@ where
         }
 
         // avoid sending session statuses for dummy contacts
-        if still_current && !contact.is_room_only {
+        if still_current && !self.current_contact(&contact).is_room_only {
             self.emit_inactive(directory, peer, session_generation)
                 .await;
         }

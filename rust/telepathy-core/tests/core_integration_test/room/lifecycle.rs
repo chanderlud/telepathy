@@ -4465,3 +4465,61 @@ async fn a_room_that_ends_with_its_manager_lifetime_is_reported() {
         .count();
     assert_eq!(ended, 1, "the room is reported once");
 }
+/// The member's session began while it was no contact. It outlives the room and its end is
+/// reported, like that of any other contact.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_saved_during_the_room_keeps_its_session_and_shows_its_end() {
+    init_test_tracing();
+    let mut keys = [SecretKey::generate(), SecretKey::generate()];
+    // The member dials, so that no redial of the user reports a status.
+    keys.sort_by_key(SecretKey::public);
+    let members = keys.each_ref().map(|key| key.public().to_string());
+    let member = Contact::new("Yusuf Demir".to_string(), members[0].clone()).unwrap();
+    let me = Contact::new("Ingrid Solberg".to_string(), members[1].clone()).unwrap();
+    let mut clients = Vec::new();
+    for key in keys {
+        let client = build_client(
+            shared_relay_map(),
+            key,
+            vec![],
+            &CodecConfig::new(true, true, 5.0),
+            MockAudioHost::new(
+                MockAudioInput::default(),
+                DEFAULT_SAMPLE_RATE,
+                MockAudioOutput,
+                DEFAULT_SAMPLE_RATE,
+            ),
+            Arc::new(Mutex::new(Vec::new())),
+        )
+        .await;
+        client.telepathy.join_room(members.to_vec()).await.unwrap();
+        clients.push(client);
+    }
+    let [other, user] = &clients[..] else {
+        unreachable!()
+    };
+    let statuses = &user.session_status_probe;
+    let peer = member.get_peer_id();
+    let connected = SessionStatus::Connected {
+        relayed: false,
+        remote_address: String::new(),
+    };
+    statuses.wait_for(peer.as_bytes(), connected).await;
+    let session = user.telepathy.session_id(&peer).await;
+    assert!(session.is_some());
+
+    user.telepathy.update_contact(&member);
+    other.telepathy.update_contact(&me);
+    user.telepathy.end_call().await;
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(user.telepathy.session_id(&peer).await, session);
+
+    other.telepathy.shutdown().await;
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        statuses.wait_for(peer.as_bytes(), SessionStatus::Inactive),
+    )
+    .await
+    .expect("the contact still shows as connected");
+    user.telepathy.shutdown().await;
+}
