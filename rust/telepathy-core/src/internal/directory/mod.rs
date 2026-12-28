@@ -279,6 +279,13 @@ impl DirectoryHandle {
         })
     }
 
+    /// See [`DirectoryState::begin_dial`]. A closed directory has no attempts.
+    pub(crate) async fn begin_dial(&self, peer: PublicKey, attempt_id: u64) -> InFlightDial {
+        self.turn(move |state| state.begin_dial(peer, attempt_id))
+            .await
+            .unwrap_or_else(|DirectoryClosed| self.dials.begin(peer, oneshot::channel().0))
+    }
+
     pub(crate) async fn complete_direct_attempt(&self, peer: PublicKey, attempt_id: u64) {
         _ = self
             .turn(move |state| state.complete_direct_attempt(peer, attempt_id))

@@ -592,6 +592,7 @@ mod prepared_switch_tests {
     use crate::internal::call::slot::CallSlotState;
     use crate::internal::error::ErrorKind;
     use crate::types::Contact;
+    use futures_util::FutureExt;
     use iroh::SecretKey;
     use std::sync::Arc;
     use std::time::Duration;
@@ -682,6 +683,13 @@ mod prepared_switch_tests {
             _ = std::future::ready(()) => {}
         }
         state.withdraw();
+        assert!(
+            state
+                .wait_for_runtime_applied(first)
+                .now_or_never()
+                .is_none(),
+            "a retired iteration is not ready any more"
+        );
         let (retry, _receiver) = tokio::sync::mpsc::channel(8);
         assert!(
             state

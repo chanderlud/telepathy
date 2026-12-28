@@ -338,6 +338,29 @@ mod tests {
         ));
     }
 
+    /// A candidate that owes a call's end closes the peer's ringing call when it gives up.
+    #[test]
+    fn a_newer_candidate_owes_an_end_only_if_the_same_session_left_a_call_to_the_older() {
+        let registry = PendingSessionCandidateRegistry::default();
+        let peer = SecretKey::generate().public();
+        let (predecessor, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let owes_an_end = |behind| {
+            let newer = registry.install(peer, behind);
+            let resolution = registry.resolution_for(peer, behind).unwrap();
+            drop(newer);
+            resolution.aborted_with_terminal()
+        };
+
+        let _older = registry.install(peer, predecessor);
+        assert!(!owes_an_end(predecessor), "no call was left to the older");
+
+        let _older = registry.install(peer, predecessor);
+        registry
+            .claim_terminal_resolution(peer, predecessor)
+            .unwrap();
+        assert!(!owes_an_end(other), "the call belongs to another session");
+    }
+
     #[tokio::test]
     async fn stale_aborted_resolution_waits_for_viable_successor() {
         let registry = PendingSessionCandidateRegistry::default();

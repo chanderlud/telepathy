@@ -5,7 +5,7 @@ pub mod error;
 mod frontend_events;
 pub(crate) mod media;
 pub(crate) mod messages;
-mod room;
+pub(crate) mod room;
 pub mod runtime;
 pub mod session;
 pub(crate) mod video;
@@ -448,6 +448,8 @@ where
         self.runtime.stop_manager.cancel();
         self.rooms.cancel_unpublished();
         self.wait_for_manager_exit().await;
+        // A room published after the last iteration drained has not been told to end.
+        self.rooms.reset_active().await;
         self.room_joins.join_controllers().await;
         // Room controllers emit their terminal state after cleanup, so this runs last.
         self.events.flush_invocations().await;
@@ -708,18 +710,94 @@ fn validate_identity_switch_contacts(contacts: &[Contact]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::SESSION_MAX_FRAME_LENGTH;
+    use super::*;
+    use crate::internal::session::control_codec;
+    use atomic_float::AtomicF32;
     use bytes::BytesMut;
-    use tokio_util::codec::{Decoder, LengthDelimitedCodec};
+    use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
+    use telepathy_audio::internal::utils::db_to_multiplier;
+    use tokio_util::codec::Decoder;
+
+    /// The largest frame that released apps send.
+    const LARGEST_FRAME: usize = 8_388_608;
+
+    /// Calls, rooms and audio tests read these controls when they start or while they run.
+    #[tokio::test]
+    async fn what_the_user_sets_reaches_the_audio_controls() {
+        let host = MockAudioHost::new(MockAudioInput::default(), 48_000, MockAudioOutput, 48_000);
+        let devices = host.list_all_devices().unwrap();
+        let handle = TelepathyHandle::new(
+            host,
+            &NetworkConfig::default(),
+            &ScreenshareConfig::default(),
+            &Overlay::default(),
+            &CodecConfig::new(false, false, 1.0),
+            Arc::new(|_| Box::pin(async { Ok(()) })),
+        );
+        let audio = &handle.audio;
+
+        for on in [true, false] {
+            handle.set_deafened(on);
+            handle.set_muted(on);
+            handle.set_denoise(on);
+            handle.set_play_custom_ringtones(on);
+            handle.set_efficiency_mode(on);
+            if on {
+                handle.pause_statistics();
+            } else {
+                handle.resume_statistics();
+            }
+            for control in [
+                &*audio.deafened,
+                &*audio.muted,
+                &audio.denoise,
+                &audio.play_custom_ringtones,
+                &audio.efficiency_mode,
+                &*audio.statistics_paused,
+            ] {
+                assert_eq!(control.load(Relaxed), on);
+            }
+        }
+
+        let codec = CodecConfig::new(true, true, 5.0);
+        handle.set_codec_config(codec);
+        assert_eq!(audio.codec_config().residual_bits, codec.residual_bits);
+        assert!(audio.codec_config().enabled && audio.codec_config().vbr);
+
+        let is = |control: &AtomicF32, decibel: f32| {
+            (control.load(Relaxed) - db_to_multiplier(decibel)).abs() < 1e-6
+        };
+        handle.set_rms_threshold(-40.0);
+        handle.set_input_volume(6.0);
+        assert!(is(audio.get_rms_threshold(), -40.0));
+        assert!(is(audio.get_input_volume(), 6.0));
+        let peer = SecretKey::generate().public();
+        let mut contact = Contact::new("Noor Haddad".into(), peer.to_string()).unwrap();
+        contact.output_volume = 3.0;
+        handle.set_output_volume(-6.0).unwrap();
+        handle.set_contact_output_volume(&contact).unwrap();
+        assert!(is(&audio.output_volume_for_peer(peer).unwrap(), -3.0));
+
+        let (inputs, outputs) = handle.list_devices().unwrap();
+        let ids = |devices: Vec<AudioDevice>| devices.into_iter().map(|device| device.id);
+        assert!(!inputs.is_empty() && !outputs.is_empty());
+        assert!(ids(inputs).eq(devices.input_devices.into_iter().map(|device| device.id)));
+        assert!(ids(outputs).eq(devices.output_devices.into_iter().map(|device| device.id)));
+
+        let refused = handle.set_model(Some(b"not a model".to_vec())).await;
+        assert!(matches!(refused.unwrap_err().kind, ErrorKind::InvalidModel));
+        handle.set_model(None).await.unwrap();
+    }
 
     #[test]
-    fn session_codec_rejects_oversized_length_prefix_before_payload_allocation() {
-        let mut codec = LengthDelimitedCodec::builder()
-            .max_frame_length(SESSION_MAX_FRAME_LENGTH)
-            .length_field_type::<u64>()
-            .new_codec();
-        let mut input = BytesMut::from(&(SESSION_MAX_FRAME_LENGTH as u64 + 1).to_be_bytes()[..]);
+    fn session_codec_takes_the_largest_frame_and_refuses_a_longer_one_at_its_length() {
+        let frame = |length: usize| BytesMut::from(&(length as u64).to_be_bytes()[..]);
+        let mut largest = frame(LARGEST_FRAME);
+        largest.resize(size_of::<u64>() + LARGEST_FRAME, 7);
+        let decoded = control_codec().decode(&mut largest).unwrap().unwrap();
+        assert_eq!(decoded.len(), LARGEST_FRAME);
 
-        assert!(codec.decode(&mut input).is_err());
+        let mut longer = frame(LARGEST_FRAME + 1);
+        assert!(control_codec().decode(&mut longer).is_err());
     }
 }

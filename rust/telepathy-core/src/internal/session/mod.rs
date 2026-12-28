@@ -294,6 +294,17 @@ impl SessionState {
         }
     }
 
+    /// Drops a request to offer the room `ended` that arrived while this session was in it.
+    /// The idle loop would otherwise negotiate again with a peer that has moved on, and both
+    /// sessions would time out in a loop. Returns whether there was one.
+    /// One for a newer room is kept, because the user can join it before this session has
+    /// left the last one.
+    pub(crate) fn discard_room_reconcile(&self, ended: u64) -> bool {
+        self.reconcile_room_generation
+            .compare_exchange(ended, 0, Relaxed, Relaxed)
+            .is_ok()
+    }
+
     /// Hands the user's own call, just started or re-driven, to this session.
     pub(crate) fn request_start_call(&self, call: CallId) {
         self.started_call.store(call.0, Release);
@@ -493,7 +504,7 @@ mod tests {
     use crate::internal::video::VideoControl;
     use crate::internal::video::call::tests::iroh_pair;
     use crate::types::VideoSessionId;
-    use futures_util::poll;
+    use futures_util::{FutureExt, poll};
     use iroh::RelayUrl;
     use iroh::SecretKey;
     use std::pin::pin;
@@ -669,6 +680,26 @@ mod tests {
             .expect("valid local relay URL");
 
         assert_eq!(relay_identifier(&local), "127.0.0.1:3340");
+    }
+
+    #[test]
+    fn a_room_that_ends_discards_only_a_request_to_offer_itself() {
+        let session = session();
+        session.notify_room_reconcile(7);
+        assert!(session.discard_room_reconcile(7));
+        assert_eq!(session.take_room_reconcile_generation(), None);
+        assert!(!session.discard_room_reconcile(7));
+
+        session.notify_room_reconcile(8);
+        assert!(!session.discard_room_reconcile(7));
+        assert!(
+            session
+                .reconcile_room_call
+                .notified()
+                .now_or_never()
+                .is_some()
+        );
+        assert_eq!(session.take_room_reconcile_generation(), Some(8));
     }
 
     #[tokio::test]

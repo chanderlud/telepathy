@@ -6,7 +6,7 @@ use iroh::PublicKey;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, oneshot};
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -261,11 +261,12 @@ pub(crate) struct InFlightDials {
 }
 
 impl InFlightDials {
-    pub(crate) fn begin(&self, peer: PublicKey) -> InFlightDial {
+    pub(super) fn begin(&self, peer: PublicKey, attempt: oneshot::Sender<()>) -> InFlightDial {
         *self.inner.0.lock().unwrap().entry(peer).or_default() += 1;
         InFlightDial {
             dials: self.clone(),
             peer,
+            _attempt: attempt,
         }
     }
 
@@ -290,6 +291,8 @@ impl InFlightDials {
 pub(crate) struct InFlightDial {
     dials: InFlightDials,
     peer: PublicKey,
+    /// The directory ends the dial's attempt when this drops.
+    _attempt: oneshot::Sender<()>,
 }
 
 impl Drop for InFlightDial {
@@ -371,5 +374,86 @@ mod tests {
 
         tokio::time::advance(REDRIVE_WINDOW).await;
         assert!(withdrawn.take_unsent(peer, Uuid::new_v4()).is_empty());
+    }
+
+    #[test]
+    fn a_withdrawal_leaves_those_of_other_offers_and_peers_alone() {
+        let withdrawn = WithdrawnOffers::default();
+        let [peer, other_peer] = [(); 2].map(|()| SecretKey::generate().public());
+        let later = OFFER + 1;
+        withdrawn.record(peer, OFFER);
+        withdrawn.record(peer, later);
+        withdrawn.record(other_peer, OFFER);
+        assert_eq!(withdrawn.take_unsent(peer, Uuid::new_v4()), [OFFER, later]);
+
+        let told = Uuid::new_v4();
+        withdrawn.mark_sent(peer, OFFER, told);
+        assert_eq!(withdrawn.take_unsent(peer, told), [later]);
+
+        withdrawn.record(peer, OFFER);
+        assert_eq!(
+            withdrawn.take_unsent(peer, Uuid::new_v4()),
+            [later, OFFER],
+            "a repeated hang-up is sent once"
+        );
+
+        withdrawn.clear_peer(peer);
+        assert!(withdrawn.take_unsent(peer, Uuid::new_v4()).is_empty());
+        assert_eq!(withdrawn.take_unsent(other_peer, Uuid::new_v4()), [OFFER]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_offer_is_remembered_while_its_caller_can_still_send_it_again() {
+        let offers = IncomingOffers::default();
+        let peer = SecretKey::generate().public();
+        let first = offers.receive(peer, OFFER);
+        // One received now would expire later.
+        tokio::time::advance(Duration::from_millis(1)).await;
+        for other in 1..INCOMING_OFFERS_PER_PEER as u64 {
+            offers.receive(peer, OFFER + other);
+        }
+        assert_eq!(offers.receive(peer, OFFER), first, "all of them are kept");
+
+        tokio::time::advance(INCOMING_OFFER_RETENTION - Duration::from_millis(2)).await;
+        assert_eq!(offers.receive(peer, OFFER), first);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert_ne!(offers.receive(peer, OFFER), first, "it starts afresh");
+    }
+
+    #[test]
+    fn a_peer_is_being_dialed_until_its_last_dial_lands() {
+        let dials = InFlightDials::default();
+        let [peer, other_peer] = [(); 2].map(|()| SecretKey::generate().public());
+        assert!(!dials.in_flight(peer));
+        let first = dials.begin(peer, oneshot::channel().0);
+        let second = dials.begin(peer, oneshot::channel().0);
+        assert!(dials.in_flight(peer) && !dials.in_flight(other_peer));
+        let mut landed = std::pin::pin!(dials.wait_landed(peer));
+        assert!(landed.as_mut().now_or_never().is_none());
+
+        drop(first);
+        assert!(dials.in_flight(peer));
+        assert!(landed.as_mut().now_or_never().is_none());
+        drop(second);
+
+        assert!(!dials.in_flight(peer));
+        assert!(landed.now_or_never().is_some());
+        assert!(dials.wait_landed(other_peer).now_or_never().is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswered_prompt_pauses_the_peer_until_the_user_accepts_or_calls_it() {
+        let offers = IncomingOffers::default();
+        let peer = SecretKey::generate().public();
+        assert!(offers.may_prompt(peer));
+        offers.unanswered(peer);
+        assert!(!offers.may_prompt(peer));
+        offers.accepted(peer);
+        assert!(offers.may_prompt(peer));
+
+        let first = offers.receive(peer, OFFER);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        offers.clear_all();
+        assert_ne!(offers.receive(peer, OFFER), first);
     }
 }

@@ -6,7 +6,6 @@ use super::{
 use crate::internal::Result;
 use crate::internal::call::slot::EndNotice;
 use crate::internal::error::{CALL_END_GENERIC, CallEndMessage, Error};
-use crate::internal::frontend_events::Observation;
 use crate::internal::media::connections::{
     DynamicConnection, SharedConnections, audio_input, audio_output,
 };
@@ -589,7 +588,7 @@ where
     /// stops so that it is never delivered late.
     fn observe(&self, state: CallState, stop_io: &CancellationToken) {
         self.events
-            .emit_until(Observation::Call(self.room_owner, state), stop_io.clone());
+            .room_state(self.room_owner, state, stop_io.clone());
     }
 
     async fn cleanup_room_controller(

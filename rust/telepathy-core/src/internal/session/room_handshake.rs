@@ -9,16 +9,11 @@ use crate::internal::session::Sessions;
 use crate::internal::session::{ControlReader, ControlWriter, SessionState};
 use iroh::endpoint::Connection;
 use std::sync::Arc;
-use std::time::Duration;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::sync::oneshot;
-#[cfg(not(target_family = "wasm"))]
-use tokio::time::timeout;
 use tracing::{debug, info, instrument, warn};
-#[cfg(target_family = "wasm")]
-use wasmtimer::tokio::timeout;
 
 impl<H> Sessions<H>
 where
@@ -49,7 +44,7 @@ where
             return Ok(());
         };
         let (terminal_sender, mut terminal_receiver) = unbounded_channel();
-        let (admission_sender, admission_receiver) = oneshot::channel();
+        let (admission_sender, mut admission_receiver) = oneshot::channel();
         let mut terminal_controls_open = true;
 
         let join_sent = select! {
@@ -73,9 +68,18 @@ where
             biased;
             _ = session.stop_session.cancelled() => false,
             _ = cancel.cancelled() => false,
-            result = admission_receiver => matches!(result, Ok(RoomJoinAdmission::Admitted)),
+            result = &mut admission_receiver => matches!(result, Ok(RoomJoinAdmission::Admitted)),
+        };
+        let leave = RoomMessage::Leave {
+            peer: peer_id,
+            connection_id,
         };
         if !admitted {
+            // The controller can have admitted the leg just before the session stopped.
+            admission_receiver.close();
+            if let Ok(RoomJoinAdmission::Admitted) = admission_receiver.try_recv() {
+                _ = sender.send(leave).await;
+            }
             self.abandon_room_handshake(send);
             return Ok(());
         }
@@ -136,30 +140,17 @@ where
             }
         }
 
-        // Discard a reconcile permit latched during the handshake. Otherwise the idle
-        // loop negotiates again with a peer that has moved on, and both sessions time out
-        // in a loop. The generation is cleared only with an actual permit, so that a
-        // fresh reconcile is not dropped.
-        if timeout(Duration::ZERO, session.reconcile_room_call.notified())
-            .await
-            .is_ok()
-        {
+        if session.discard_room_reconcile(room_generation) {
             debug!(
                 event = "room_handshake_discarded_stale_reconcile",
                 peer.id = %peer_id
             );
-            session.take_room_reconcile_generation();
         }
         session.leave_room(room_generation);
         self.rooms.request_reconcile();
 
         // sender may already be closed at this point
-        _ = sender
-            .send(RoomMessage::Leave {
-                peer: peer_id,
-                connection_id,
-            })
-            .await;
+        _ = sender.send(leave).await;
         Ok(())
     }
 
@@ -168,5 +159,172 @@ where
     pub(super) fn abandon_room_handshake(&self, send: &mut ControlWriter) {
         _ = send.enqueue(&ProtocolMessage::goodbye());
         self.rooms.request_reconcile();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::internal::TelepathyHandle;
+    use crate::internal::media::CapturePlan;
+    use crate::internal::video::VideoSessions;
+    use crate::internal::video::call::tests::iroh_pair;
+    use crate::overlay::Overlay;
+    use crate::types::{CodecConfig, NetworkConfig, ScreenshareConfig};
+    use iroh::{Endpoint, PublicKey};
+    use std::time::{Duration, Instant};
+    use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
+    use tokio::sync::Notify;
+    use tokio::sync::mpsc::{Receiver, channel};
+    use tokio_util::sync::CancellationToken;
+    /// A published room whose controller is the test.
+    struct PublishedRoom {
+        handle: TelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>>,
+        identity: RoomIdentity,
+        controller: Receiver<RoomMessage>,
+        capture: Arc<CapturePlan>,
+        member: PublicKey,
+        connection: Connection,
+        _peer: (Endpoint, Endpoint, Connection),
+    }
+
+    impl PublishedRoom {
+        async fn new() -> Self {
+            let (client, server, outbound, connection) = iroh_pair().await;
+            let handle = TelepathyHandle::new(
+                MockAudioHost::new(MockAudioInput::default(), 48_000, MockAudioOutput, 48_000),
+                &NetworkConfig::default(),
+                &ScreenshareConfig::default(),
+                &Overlay::default(),
+                &CodecConfig::new(false, false, 5.0),
+                Arc::new(|_| Box::pin(async { Ok(()) })),
+            );
+            let member = client.id();
+            let members = [member, server.id()];
+            let mut join = handle
+                .rooms
+                .begin_join(&members, &CancellationToken::new())
+                .unwrap();
+            let identity = join.identity();
+            let capture = handle
+                .devices
+                .plan_room_capture(join.owner())
+                .await
+                .unwrap();
+            let (sender, controller) = channel(32);
+            join.controller_spawned();
+            join.publish(
+                sender,
+                CancellationToken::new(),
+                Arc::new(Notify::new()),
+                capture.clone(),
+            )
+            .await
+            .unwrap()
+            .stop_previous();
+            Self {
+                handle,
+                identity,
+                controller,
+                capture,
+                member,
+                connection,
+                _peer: (client, server, outbound),
+            }
+        }
+    }
+
+    fn session() -> Arc<SessionState> {
+        Arc::new(SessionState::new(VideoSessions::new(
+            String::new(),
+            unbounded_channel().0,
+        )))
+    }
+
+    /// The controller has admitted the member and tells the frontend, while the handshake
+    /// sees its session stop first.
+    #[tokio::test]
+    async fn a_member_whose_session_stops_at_its_admission_leaves_the_room() {
+        let mut room = PublishedRoom::new().await;
+        let session = session();
+        let (send, recv) = room.connection.open_bi().await.unwrap();
+        let mut send = ControlWriter::new(room.connection.clone(), send);
+        let mut recv = ControlReader::new(recv);
+
+        let handshake = room.handle.sessions.room_handshake(
+            &mut send,
+            &mut recv,
+            &room.connection,
+            EarlyCallState::new(room.member, room.capture.clone()),
+            &session,
+            room.identity,
+        );
+        let admit = async {
+            let Some(RoomMessage::Join {
+                admission_sender, ..
+            }) = room.controller.recv().await
+            else {
+                panic!("the member joins first");
+            };
+            session.stop_session.cancel();
+            admission_sender.send(RoomJoinAdmission::Admitted).unwrap();
+        };
+        let (ended, ()) = tokio::join!(handshake, admit);
+        ended.unwrap();
+
+        assert!(
+            matches!(
+                room.controller.try_recv(),
+                Ok(RoomMessage::Leave { peer, connection_id })
+                    if peer == room.member && connection_id == room.connection.stable_id()
+            ),
+            "the room keeps a member whose session is over"
+        );
+    }
+    /// The controller admits the member while the handshake gives up. Whatever the order,
+    /// a member that was admitted leaves again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_admission_that_races_with_the_end_of_a_session_is_refused_or_undone() {
+        let mut room = PublishedRoom::new().await;
+        let (send, recv) = room.connection.open_bi().await.unwrap();
+        let mut send = ControlWriter::new(room.connection.clone(), send);
+        let mut recv = ControlReader::new(recv);
+        for attempt in 0..1_000 {
+            let session = session();
+            let stop = session.stop_session.clone();
+            let mut controller = room.controller;
+            let controller = tokio::spawn(async move {
+                let Some(RoomMessage::Join {
+                    admission_sender, ..
+                }) = controller.recv().await
+                else {
+                    panic!("the member joins first");
+                };
+                stop.cancel();
+                let admit_at = Instant::now() + Duration::from_nanos(200 * (attempt % 200));
+                while Instant::now() < admit_at {
+                    std::hint::spin_loop();
+                }
+                let admitted = admission_sender.send(RoomJoinAdmission::Admitted).is_ok();
+                (controller, admitted)
+            });
+            room.handle
+                .sessions
+                .room_handshake(
+                    &mut send,
+                    &mut recv,
+                    &room.connection,
+                    EarlyCallState::new(room.member, room.capture.clone()),
+                    &session,
+                    room.identity,
+                )
+                .await
+                .unwrap();
+            let admitted;
+            (room.controller, admitted) = controller.await.unwrap();
+
+            let left = matches!(room.controller.try_recv(), Ok(RoomMessage::Leave { .. }));
+            assert_eq!(left, admitted, "attempt {attempt}");
+        }
     }
 }

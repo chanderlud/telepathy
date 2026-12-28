@@ -203,6 +203,12 @@ impl ScriptedPeer {
         send_scripted_control(&mut self.send, ScriptedControl::hello_ack(offer_id)).await;
     }
 
+    /// Answers the last offer read with `Busy`.
+    pub(super) async fn refuse_offer_as_busy(&mut self) {
+        let offer_id = self.last_offer.expect("an offer was read");
+        self.send(ScriptedControl::Busy { offer_id }).await;
+    }
+
     /// Withdraws an offer it never made, which a real peer only logs.
     pub(super) async fn withdraw_unknown_offer(&mut self, offer_id: u64) {
         self.send(ScriptedControl::Withdraw { offer_id }).await;

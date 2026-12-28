@@ -732,6 +732,10 @@ async fn stale_output_device_ends_room_call_and_allows_retry() {
             .wait_for(DeviceSelectionOperation::OpenOutput, MOCK_DEVICE_ID, 1)
             .await;
         client_a.telepathy.end_call().await;
+        assert_call_slot_idle(
+            &client_a,
+            "ending a test waits until its devices are closed",
+        );
     });
     retry.expect("valid audio test should acquire ownership released by failed room call");
     assert_call_slot_idle(

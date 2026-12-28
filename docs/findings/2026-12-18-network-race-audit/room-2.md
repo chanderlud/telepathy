@@ -8,8 +8,8 @@ room-media scope did not force. No reproduction is kept on this branch: the one 
 
 | ID | Status | Where | Mechanism (one line) | Test | Attempts failed |
 |---|---|---|---|---|---|
-| room-2-1 | Suspected | `room/controller.rs` `RoomController::drive`, the `RoomMessage::Join` arm's `setup_output` `select!` | while a member's output device opens, the controller polls only the open, `end_sessions` and `operation`, so an input stream error (and a local hang-up) reported in that window is handled only after the open returns | none: the first attempt timed out before its assertion and is not kept | not reproduced |
-| room-2-2 | Suspected | `room/join.rs` `RoomJoins::join` after `publish`; `internal.rs` `shutdown`; `runtime/manager/iteration.rs` `drain` | a join that publishes between the manager drain's `reset_active()` and `shutdown()`'s `cancel_unpublished()` is reachable by neither, so `join_controllers` waits for a controller nothing stops | — | not forced in the time box |
+| room-2-1 | Confirmed, left as it is (2026-12-27) | `room/controller.rs` `RoomController::drive`, the `RoomMessage::Join` arm's `setup_output` `select!` | while a member's output device opens, the controller polls only the open, `end_sessions` and `operation`, so an input stream error (and a local hang-up) reported in that window is handled only after the open returns | none: the first attempt timed out before its assertion and is not kept | not reproduced |
+| room-2-2 | Fixed 2026-12-27 | `room/join.rs` `RoomJoins::join` after `publish`; `internal.rs` `shutdown`; `runtime/manager/iteration.rs` `drain` | a join that publishes between the manager drain's `reset_active()` and `shutdown()`'s `cancel_unpublished()` is reachable by neither, so `join_controllers` waits for a controller nothing stops | — | not forced in the time box |
 
 ## room-2-1: an input stream error waits behind a member's output open
 
@@ -71,7 +71,14 @@ awaits a device call.
 **Validated against a candidate fix.** Not validated: the reproduction did
 not fail on its assertion, so no candidate fix was applied.
 
-## room-2-2 (suspected): a room published between `reset_active` and `cancel_unpublished` pins `shutdown()`
+**Reassessment (2026-12-27).** A hang-up no longer waits, because it cancels `end_sessions` at
+once. The microphone error does. The first fix direction would not help: the driver opens the
+speaker inside one poll, so no other arm of that `select!` can run. The error is kept and ends the
+room as soon as the driver returns, which
+`room::lifecycle::a_microphone_that_fails_while_a_speaker_opens_still_ends_the_room` checks. Moving
+every device open to its own thread would be needed for more.
+
+## room-2-2 (fixed): a room published between `reset_active` and `cancel_unpublished` pins `shutdown()`
 
 **Where.** `internal.rs` `shutdown` (`stop_manager.cancel()` →
 `wait_for_manager_exit()` → `cancel_unpublished()` → `join_controllers()`);
@@ -92,7 +99,12 @@ teardown finds no room, `cancel_unpublished` finds no pending entry, and
 triggers after shutdown. The first hunt's room_controller-3 fix covers the
 pre-publication half of this window only.
 
-**Why no test.** The window is the manager's worker join and directory close,
+**Resolution (2026-12-27).** Shutdown ends the live room after the manager has exited. The window
+is wider than described here, because a join can also publish after an earlier lifetime of the
+manager has drained, and that has a deterministic test. See
+[the write-up](../../solutions/runtime-errors/room-published-between-managers-holds-shutdown-2026-12-27.md).
+
+**Why the audit had no test.** The window is the manager's worker join and directory close,
 a few hundred microseconds on an idle client, and nothing observable to the
 test changes between `reset_active()` and the manager exit. Stretching it needs
 a session worker parked in a frontend callback (the session-3 shape), which

@@ -7,9 +7,9 @@ use crate::common::{
     CallbackCapturingAudioHost, CallbackSpec, ClientHarness, DeviceSelectionOperation,
     DeviceSelectionProbe, InputSampleRateGate, MOCK_DEVICE_ID, ManagerLifecycle, OutputOpenGate,
     PendingAcceptProbe, STALE_INPUT_DEVICE_ID, StreamErrorProbe, build_client_with,
-    call_state_snapshot, init_test_tracing, log_lines_containing, observe, shared_relay_map,
-    simulated_stream_error, wait_for_log_line, wait_for_log_line_count, wait_for_room_join_count,
-    wait_for_room_leave_count,
+    call_state_snapshot, init_test_tracing, log_lines_containing, observe, room_leave_count,
+    shared_relay_map, simulated_stream_error, wait_for_log_line, wait_for_log_line_count,
+    wait_for_room_join_count, wait_for_room_leave_count,
 };
 use crate::scripted_peer::{
     ScriptedControl, ScriptedRecv, ScriptedRejectReason, ScriptedSend, bind_scripted_peer,
@@ -2618,10 +2618,10 @@ async fn a_second_restart_repeats_a_hang_up_of_the_second_iteration() {
     call.shut_down().await;
 }
 
-/// A member that left and rejoined on its session has a later leg, and that leg's own output
-/// task must still be retired when it ends.
+/// A member that left and rejoined on its session has a later leg. When its connection
+/// goes away, the session's leave and the end of the output task race to retire that leg.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_later_leg_of_a_rejoined_member_is_retired_when_its_output_ends() {
+async fn the_later_leg_of_a_rejoined_member_is_retired_once_with_its_connection() {
     let mut call = ScriptedCall::connected_sorting_last().await;
     let (_, own_offer) = offer_room(&mut call).await;
     call.send(ScriptedControl::hello_ack(own_offer)).await;
@@ -2634,16 +2634,18 @@ async fn the_later_leg_of_a_rejoined_member_is_retired_when_its_output_ends() {
     call.send(ScriptedControl::hello_ack(offer)).await;
     wait_for_room_join_count(&call.states, &peer, 2).await;
 
-    // The member's connection goes away, so its output task ends and reports that.
-    let completed = || log_lines_containing(&["room_output_completed"]).len();
-    let before = completed();
     call.connection.close(0_u32.into(), b"the member went");
-    wait_for_log_line_count(
-        &["room_output_completed"],
-        before + 1,
-        "the rejoined member's leg is retired by its own completion",
-    )
-    .await;
+    wait_for_room_leave_count(&call.states, &peer, 2).await;
+
+    (call.connection, call.send, call.recv) =
+        open_scripted_session(&call.endpoint, call.callee_id).await;
+    let offer = call.read_offer().await;
+    call.send(ScriptedControl::hello_ack(offer)).await;
+    wait_for_room_join_count(&call.states, &peer, 3).await;
+    assert_eq!(
+        room_leave_count(&call_state_snapshot(&call.states), &peer),
+        2
+    );
     call.shut_down().await;
 }
 

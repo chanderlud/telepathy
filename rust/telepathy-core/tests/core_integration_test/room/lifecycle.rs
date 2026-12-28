@@ -1,21 +1,23 @@
 use crate::common::{
     CallbackCapturingAudioHost, CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE,
     DeviceSelectionOperation, DeviceSelectionProbe, InputSampleRateGate, MOCK_DEVICE_ID,
-    OutputOpenGate, PendingAcceptProbe, RoomEventKind, StreamErrorProbe, TwoClientShutdownGuard,
-    assert_call_slot_idle, assert_room_event_sequence, assert_room_rejoin_sequence,
-    assert_slot_remains_outside_direct_call_states, build_client, build_client_with,
-    build_client_with_accept_probe, call_state_snapshot, init_test_tracing, log_lines_containing,
-    room_join_count, room_leave_count, shared_relay_map, sorted_room_members,
-    wait_for_call_ended_contains, wait_for_connected, wait_for_initial_sessions, wait_for_log_line,
-    wait_for_log_line_count, wait_for_no_extra_room_leave, wait_for_room_join_count,
-    wait_for_room_leave_count, wait_for_sessions, wait_for_slot_idle, wait_for_slot_room_call,
-    wait_for_stable_session_pair,
+    ManagerLifecycle, OutputOpenGate, PendingAcceptProbe, RoomEventKind, StreamErrorProbe,
+    TwoClientShutdownGuard, assert_call_slot_idle, assert_room_event_sequence,
+    assert_room_rejoin_sequence, assert_slot_remains_outside_direct_call_states, build_client,
+    build_client_with, build_client_with_accept_probe, call_state_snapshot, init_test_tracing,
+    log_lines_containing, room_join_count, room_leave_count, shared_address_lookup,
+    shared_relay_map, simulated_stream_error, sorted_room_members, wait_for_call_ended_contains,
+    wait_for_connected, wait_for_initial_sessions, wait_for_log_line, wait_for_log_line_count,
+    wait_for_no_extra_room_leave, wait_for_room_join_count, wait_for_room_leave_count,
+    wait_for_sessions, wait_for_slot_idle, wait_for_slot_room_call, wait_for_stable_session_pair,
 };
 use crate::signals::Gate;
 
-use crate::scripted_peer::{ScriptedControl, bind_scripted_peer, open_scripted_session_with};
+use crate::scripted_peer::{
+    ScriptedControl, ScriptedFrame, ScriptedPeer, bind_scripted_peer, open_scripted_session_with,
+};
 use futures_util::{SinkExt, StreamExt};
-use iroh::{PublicKey, SecretKey};
+use iroh::{EndpointAddr, PublicKey, SecretKey};
 use speedy::{Readable, Writable};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::AtomicBool;
@@ -782,6 +784,64 @@ async fn cancelled_room_interrupts_gated_peer_output_setup() {
         "A's room_state must be cleared after cancelling gated peer output setup"
     );
 
+    client_a.telepathy.shutdown().await;
+    client_b.telepathy.shutdown().await;
+}
+
+/// The room cannot act while the driver opens a speaker for a member. A microphone that
+/// fails meanwhile ends the room afterwards. See `room-2-1` in
+/// docs/findings/2026-12-18-network-race-audit/room-2.md.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_microphone_that_fails_while_a_speaker_opens_still_ends_the_room() {
+    init_test_tracing();
+    let codec_config = CodecConfig::new(true, true, 5.0);
+    let (key_a, key_b) = (SecretKey::generate(), SecretKey::generate());
+    let contact = |name: &str, key: &SecretKey| {
+        Contact::new(name.to_string(), key.public().to_string()).unwrap()
+    };
+    let (contact_a, contact_b) = (contact("Amara Okafor", &key_a), contact("Björn", &key_b));
+    let members = sorted_room_members(&contact_a, &contact_b);
+    let microphone = StreamErrorProbe::new();
+    let speaker = OutputOpenGate::default();
+    let call_states = Arc::new(Mutex::new(Vec::new()));
+    let client_a = build_client(
+        shared_relay_map(),
+        key_a,
+        vec![contact_b.clone()],
+        &codec_config,
+        CallbackCapturingAudioHost::new(microphone.clone(), StreamErrorProbe::new())
+            .with_output_open_gate(speaker.clone()),
+        call_states.clone(),
+    )
+    .await;
+    let client_b = build_client(
+        shared_relay_map(),
+        key_b,
+        vec![contact_a.clone()],
+        &codec_config,
+        MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        ),
+        Arc::default(),
+    )
+    .await;
+    client_a.telepathy.start_session(&contact_b).await;
+    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    client_a.telepathy.join_room(members.clone()).await.unwrap();
+    client_b.telepathy.join_room(members).await.unwrap();
+    let opening = speaker.clone();
+    tokio::task::spawn_blocking(move || opening.wait_until_entered())
+        .await
+        .unwrap();
+
+    microphone.trigger(simulated_stream_error("microphone unplugged"));
+    speaker.release();
+
+    wait_for_call_ended_contains(&call_states, "Microphone", false, "the room").await;
+    wait_for_slot_idle(&client_a, &contact_a.get_peer_id().to_string()).await;
     client_a.telepathy.shutdown().await;
     client_b.telepathy.shutdown().await;
 }
@@ -3117,6 +3177,162 @@ async fn room_teardown_cancels_a_pending_canonical_reconnect() {
     client_b.telepathy.shutdown().await;
 }
 
+/// Only some dials run at once, so a member that never answers must not keep its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_room_member_is_given_up_before_its_connection_times_out() {
+    // iroh gives a connection up after this long.
+    const CONNECTION_TIMEOUT: Duration = Duration::from_secs(30);
+    let (client, mut members) = client_and_room_of(1).await;
+    let own_key: PublicKey = members[0].parse().unwrap();
+    let silent = loop {
+        let key = SecretKey::generate().public();
+        // The member with the lower key dials.
+        if key > own_key {
+            break key;
+        }
+    };
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    shared_address_lookup()
+        .add_endpoint_info(EndpointAddr::new(silent).with_ip_addr(socket.local_addr().unwrap()));
+    members.push(silent.to_string());
+    client.telepathy.join_room(members).await.unwrap();
+    let status = &client.session_status_probe;
+    let connecting = async {
+        while status.connecting_count(silent.as_bytes()) == 0 {
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), connecting)
+        .await
+        .expect("the member is dialed");
+    let given_up = tokio::time::timeout(
+        CONNECTION_TIMEOUT - Duration::from_secs(5),
+        status.wait_for(silent.as_bytes(), SessionStatus::Inactive),
+    )
+    .await;
+
+    client.telepathy.shutdown().await;
+    given_up.expect("another member could have had this dial's place");
+}
+
+/// The contact row offers no way to connect while it shows a dial.
+#[tokio::test(flavor = "multi_thread")]
+async fn leaving_a_room_ends_the_connecting_status_of_a_member_still_being_dialed() {
+    init_test_tracing();
+    let codec_config = CodecConfig::new(true, true, 5.0);
+    let mut keys = [SecretKey::generate(), SecretKey::generate()];
+    keys.sort_by_key(SecretKey::public);
+    let [key_a, key_b] = keys;
+    let contact = |name: &str, key: &SecretKey| {
+        Contact::new(name.to_string(), key.public().to_string()).unwrap()
+    };
+    let (contact_a, contact_b) = (contact("Amara Okafor", &key_a), contact("Björn", &key_b));
+    let peer_b = contact_b.get_peer_id();
+    let client = async |key, contacts| {
+        let host = MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        );
+        build_client(
+            shared_relay_map(),
+            key,
+            contacts,
+            &codec_config,
+            host,
+            Arc::default(),
+        )
+        .await
+    };
+    let client_a = client(key_a, vec![contact_b.clone()]).await;
+    let client_b = client(key_b, vec![contact_a.clone()]).await;
+    client_b.telepathy.start_session(&contact_a).await;
+    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    // Its address stays known, so a dial waits for an answer that never comes.
+    client_b.telepathy.shutdown().await;
+    let status = &client_a.session_status_probe;
+    status
+        .wait_for(peer_b.as_bytes(), SessionStatus::Inactive)
+        .await;
+    client_a
+        .telepathy
+        .join_room(sorted_room_members(&contact_a, &contact_b))
+        .await
+        .unwrap();
+    status
+        .wait_for(peer_b.as_bytes(), SessionStatus::Connecting)
+        .await;
+
+    client_a.telepathy.end_call().await;
+
+    let over = tokio::time::timeout(
+        Duration::from_secs(10),
+        status.wait_for(peer_b.as_bytes(), SessionStatus::Inactive),
+    )
+    .await;
+    client_a.telepathy.shutdown().await;
+    over.expect("nothing dials the contact any more, and it still shows as connecting");
+}
+
+/// The member answers after the user has left, while the room still closes the microphone
+/// and the manager has not cancelled the dial yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_that_answers_after_the_user_left_ends_its_connecting_status() {
+    init_test_tracing();
+    let mut keys = [SecretKey::generate(), SecretKey::generate()];
+    keys.sort_by_key(SecretKey::public);
+    let [key, member_key] = keys;
+    let (me, member) = (key.public(), member_key.public());
+    let microphone = OutputOpenGate::default();
+    let client = Arc::new(
+        build_client(
+            shared_relay_map(),
+            key,
+            vec![],
+            &CodecConfig::new(true, true, 5.0),
+            CallbackCapturingAudioHost::new(StreamErrorProbe::new(), StreamErrorProbe::new())
+                .with_input_close_gate(microphone.clone()),
+            Arc::default(),
+        )
+        .await,
+    );
+    let endpoint = bind_scripted_peer(shared_relay_map(), member_key).await;
+    shared_address_lookup().add_endpoint_info(endpoint.addr());
+    client
+        .telepathy
+        .join_room(vec![me.to_string(), member.to_string()])
+        .await
+        .unwrap();
+    let dial = tokio::time::timeout(Duration::from_secs(10), endpoint.accept())
+        .await
+        .expect("the member is dialed")
+        .unwrap();
+
+    let leaving = tokio::spawn({
+        let client = Arc::clone(&client);
+        async move { client.telepathy.end_call().await }
+    });
+    let closing = microphone.clone();
+    tokio::task::spawn_blocking(move || closing.wait_until_entered())
+        .await
+        .unwrap();
+    let _ = dial.accept().unwrap().await;
+
+    let over = tokio::time::timeout(
+        Duration::from_secs(5),
+        client
+            .session_status_probe
+            .wait_for(member.as_bytes(), SessionStatus::Inactive),
+    )
+    .await;
+    microphone.release();
+    leaving.await.unwrap();
+    client.telepathy.shutdown().await;
+    endpoint.close().await;
+    over.expect("the dial is over, and the member still shows as connecting");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn direct_start_terminalizes_while_room_dial_is_in_flight() {
     init_test_tracing();
@@ -3985,6 +4201,22 @@ async fn a_room_over_the_member_limit_is_refused() {
     client.telepathy.shutdown().await;
 }
 
+/// Without the member, this client would wait in a room that nobody else computes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_with_a_member_id_that_cannot_be_read_is_refused() {
+    let (client, members) = client_and_room_of(3).await;
+    for unreadable in ["", "Björn", &members[1][1..]] {
+        let mut members = members.clone();
+        members[2] = unreadable.to_string();
+
+        let joined = client.telepathy.join_room(members).await;
+
+        assert!(joined.is_err(), "{unreadable:?} was left out: {joined:?}");
+        assert_call_slot_idle(&client, "a refused room leaves the call slot free");
+    }
+    client.telepathy.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_room_at_the_member_limit_joins() {
     let (client, members) = client_and_room_of(MAX_ROOM_MEMBERS).await;
@@ -4001,7 +4233,7 @@ async fn a_room_at_the_member_limit_joins() {
     client.telepathy.shutdown().await;
 }
 
-/// The room hash the app sends for `members` (`room_hash_for_peers` in
+/// The room hash the app sends for `members` (`room_hash` in
 /// `room/registry.rs`).
 fn room_hash(members: &[PublicKey]) -> u64 {
     members.iter().fold(0, |hash, member| {
@@ -4128,4 +4360,229 @@ async fn sess_09_a_withdrawn_offer_keeps_an_unsaved_members_session() {
         answer.starts_with("HelloAck"),
         "the member's session ended on a withdrawn offer: {answer:?}, connection open {open}"
     );
+}
+/// The member has a session but is not in the room yet. Only this client's offers bring it
+/// in if its own one gets lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_that_refuses_the_room_is_offered_it_again_with_a_growing_pause() {
+    init_test_tracing();
+    let mut keys = [SecretKey::generate(), SecretKey::generate()];
+    keys.sort_by_key(SecretKey::public);
+    let [user_key, member_key] = keys;
+    let (user, member) = (user_key.public(), member_key.public());
+    let contact = Contact::new("Amélie Dubois".to_string(), member.to_string()).unwrap();
+    let stranger = SecretKey::generate().public();
+    let stranger = Contact::new("Diego Ruiz".to_string(), stranger.to_string()).unwrap();
+    let client = build_client(
+        shared_relay_map(),
+        user_key,
+        vec![contact.clone()],
+        &CodecConfig::new(true, true, 5.0),
+        MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        ),
+        Arc::new(Mutex::new(Vec::new())),
+    )
+    .await;
+    let mut peer = ScriptedPeer::dial(shared_relay_map(), member_key, user).await;
+    client
+        .telepathy
+        .join_room(vec![user.to_string(), member.to_string()])
+        .await
+        .unwrap();
+
+    let mut offers = 0;
+    let refuse_all = async {
+        loop {
+            if peer.next_frame().await == ScriptedFrame::Hello {
+                offers += 1;
+                peer.refuse_offer_as_busy().await;
+            }
+        }
+    };
+    // Removing any contact makes the manager look at the room again.
+    let reconcile = async {
+        loop {
+            client.remove_contact(&stranger).await;
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(refuse_all, reconcile)
+    })
+    .await;
+
+    // The pauses double from 100 ms.
+    assert!((3..=9).contains(&offers), "{offers} offers in 3 seconds");
+    client.telepathy.shutdown().await;
+}
+/// The frontend shows a room until it hears that it has ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_that_ends_with_its_manager_lifetime_is_reported() {
+    init_test_tracing();
+    let states = Arc::new(Mutex::new(Vec::new()));
+    let key = SecretKey::generate();
+    let members = [key.public(), SecretKey::generate().public()];
+    let client = build_client_with(
+        shared_relay_map(),
+        key,
+        vec![],
+        &CodecConfig::new(true, true, 5.0),
+        MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        ),
+        states.clone(),
+        CallbackSpec {
+            lifecycle: ManagerLifecycle::Restartable,
+            ..Default::default()
+        },
+    )
+    .await;
+    client
+        .telepathy
+        .join_room(members.map(|member| member.to_string()).to_vec())
+        .await
+        .unwrap();
+    wait_for_slot_room_call(&client, "the room is joined").await;
+
+    client
+        .telepathy
+        .set_identity(&SecretKey::generate().to_bytes(), vec![])
+        .await
+        .unwrap();
+
+    wait_for_slot_idle(&client, "the room ends with the lifetime").await;
+    client.telepathy.shutdown().await;
+    let ended = call_state_snapshot(&states)
+        .iter()
+        .filter(|state| matches!(state, CallState::CallEnded(..)))
+        .count();
+    assert_eq!(ended, 1, "the room is reported once");
+}
+/// The member's session began while it was no contact. It outlives the room and its end is
+/// reported, like that of any other contact.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_saved_during_the_room_keeps_its_session_and_shows_its_end() {
+    init_test_tracing();
+    let mut keys = [SecretKey::generate(), SecretKey::generate()];
+    // The member dials, so that no redial of the user reports a status.
+    keys.sort_by_key(SecretKey::public);
+    let members = keys.each_ref().map(|key| key.public().to_string());
+    let member = Contact::new("Yusuf Demir".to_string(), members[0].clone()).unwrap();
+    let me = Contact::new("Ingrid Solberg".to_string(), members[1].clone()).unwrap();
+    let mut clients = Vec::new();
+    for key in keys {
+        let client = build_client(
+            shared_relay_map(),
+            key,
+            vec![],
+            &CodecConfig::new(true, true, 5.0),
+            MockAudioHost::new(
+                MockAudioInput::default(),
+                DEFAULT_SAMPLE_RATE,
+                MockAudioOutput,
+                DEFAULT_SAMPLE_RATE,
+            ),
+            Arc::new(Mutex::new(Vec::new())),
+        )
+        .await;
+        client.telepathy.join_room(members.to_vec()).await.unwrap();
+        clients.push(client);
+    }
+    let [other, user] = &clients[..] else {
+        unreachable!()
+    };
+    let statuses = &user.session_status_probe;
+    let peer = member.get_peer_id();
+    let connected = SessionStatus::Connected {
+        relayed: false,
+        remote_address: String::new(),
+    };
+    statuses.wait_for(peer.as_bytes(), connected).await;
+    let session = user.telepathy.session_id(&peer).await;
+    assert!(session.is_some());
+
+    user.telepathy.update_contact(&member);
+    other.telepathy.update_contact(&me);
+    user.telepathy.end_call().await;
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(user.telepathy.session_id(&peer).await, session);
+    let ended = log_lines_containing(&["session_room_only_room_ended", &peer.to_string()]);
+    assert!(ended.len() <= 1, "the session keeps ending with the room");
+
+    other.telepathy.shutdown().await;
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        statuses.wait_for(peer.as_bytes(), SessionStatus::Inactive),
+    )
+    .await
+    .expect("the contact still shows as connected");
+    user.telepathy.shutdown().await;
+}
+/// The room's controller still closes the microphone while the manager lifetime that ended
+/// it, the next one and the shutdown each end the room.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_that_closes_slowly_reports_its_end_once_at_shutdown() {
+    init_test_tracing();
+    let states = Arc::new(Mutex::new(Vec::new()));
+    let key = SecretKey::generate();
+    let members = [key.public(), SecretKey::generate().public()];
+    let microphone = OutputOpenGate::default();
+    let client = Arc::new(
+        build_client_with(
+            shared_relay_map(),
+            key,
+            vec![],
+            &CodecConfig::new(true, true, 5.0),
+            CallbackCapturingAudioHost::new(StreamErrorProbe::new(), StreamErrorProbe::new())
+                .with_input_close_gate(microphone.clone()),
+            states.clone(),
+            CallbackSpec {
+                lifecycle: ManagerLifecycle::Restartable,
+                ..Default::default()
+            },
+        )
+        .await,
+    );
+    client
+        .telepathy
+        .join_room(members.map(|member| member.to_string()).to_vec())
+        .await
+        .unwrap();
+
+    client
+        .telepathy
+        .set_identity(&SecretKey::generate().to_bytes(), vec![])
+        .await
+        .unwrap();
+    let closing = microphone.clone();
+    tokio::task::spawn_blocking(move || closing.wait_until_entered())
+        .await
+        .unwrap();
+    let shutdown = tokio::spawn({
+        let client = Arc::clone(&client);
+        async move { client.telepathy.shutdown().await }
+    });
+    wait_for_log_line(
+        &["shutdown_joining_room_controllers"],
+        "the shutdown waits for the room",
+    )
+    .await;
+    let ended = |state: &CallState| matches!(state, CallState::CallEnded(..));
+    let early = call_state_snapshot(&states).iter().any(ended);
+    microphone.release();
+    shutdown.await.unwrap();
+
+    assert!(!early, "the room still closes its microphone");
+    let reports = call_state_snapshot(&states)
+        .into_iter()
+        .filter(ended)
+        .count();
+    assert_eq!(reports, 1);
 }

@@ -385,6 +385,12 @@ impl InputSampleRateGate {
         self.release();
     }
 
+    /// Makes the next query panic. The core runs it on the task that needs the rate.
+    pub(super) fn release_panicking_one(&self) {
+        self.state.0.lock().unwrap().panic_next = true;
+        self.release();
+    }
+
     /// Waits for the release and returns whether this query fails.
     fn wait(&self) -> bool {
         let (state, wake) = &*self.state;
@@ -392,7 +398,12 @@ impl InputSampleRateGate {
         while !state.released {
             state = wake.wait(state).unwrap();
         }
-        std::mem::take(&mut state.fail_next)
+        let panics = std::mem::take(&mut state.panic_next);
+        let fails = std::mem::take(&mut state.fail_next);
+        // The panic must not poison the gate.
+        drop(state);
+        assert!(!panics, "the audio driver failed");
+        fails
     }
 }
 
@@ -400,6 +411,7 @@ impl InputSampleRateGate {
 struct InputSampleRateGateState {
     released: bool,
     fail_next: bool,
+    panic_next: bool,
 }
 
 /// Blocks `open_output` after recording its device selection.

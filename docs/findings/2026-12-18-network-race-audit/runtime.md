@@ -224,8 +224,11 @@ ID once. The old worker's exit is stale. A later drop schedules the existing
 session backoff without charging the failure budget. The corrected
 `keeps_redialing_a_member_whose_every_dial_published_a_session` and
 `resets_retries_once_per_live_session_transition` cover retry exhaustion and
-the admission edge (C19). `stops_redialing_a_peer_after_the_retry_bound`
-continues to guard the failure cap.
+the admission edge (C19).
+
+Since 2026-12-27 there is no failure cap. Its recovery needed the peer to dial back, and in a
+room the other side never dials. See
+[the write-up](../../solutions/runtime-errors/room-member-that-joins-late-is-never-dialed-2026-12-27.md).
 
 ## Investigated and ruled out
 

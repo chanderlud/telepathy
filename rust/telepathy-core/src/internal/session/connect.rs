@@ -3,7 +3,8 @@
 
 use crate::internal::ALPN;
 use crate::internal::directory::{DirectoryHandle, StatusDecision};
-use crate::internal::runtime::{PeerScope, room_dials::RoomDialLaunch};
+use crate::internal::runtime::PeerScope;
+use crate::internal::runtime::room_dials::{ROOM_DIAL_TIMEOUT, RoomDialLaunch};
 use crate::internal::session::Sessions;
 use crate::types::SessionStatus;
 use iroh::endpoint::{
@@ -161,10 +162,18 @@ where
         )
         .await;
 
+        let connect = async {
+            match timeout(ROOM_DIAL_TIMEOUT, endpoint.connect(peer, ALPN)).await {
+                Ok(connected) => connected.map_err(|error| error.to_string()),
+                Err(_) => Err("the member did not answer in time".to_string()),
+            }
+        };
         select! {
             biased;
             _ = launch.cancel.cancelled() => {
                 debug!(event = "room_outbound_connection_canceled", peer.id = %peer);
+                self.emit_outbound_status(&directory, peer, outbound_generation, SessionStatus::Inactive, None)
+                    .await;
             }
             _ = iteration_scope.cancelled() => {
                 debug!(event = "room_outbound_connection_manager_canceled", peer.id = %peer);
@@ -172,7 +181,7 @@ where
             _ = peer_scope.cancelled() => {
                 debug!(event = "room_outbound_connection_peer_retired", peer.id = %peer);
             }
-            result = endpoint.connect(peer, ALPN) => {
+            result = connect => {
                 match result {
                     Ok(connection) => {
                         info!(event = "room_connect_succeeded", peer.id = %peer);
@@ -180,6 +189,8 @@ where
                             || !self.rooms.is_current_dial(&peer, launch.room_generation).await
                         {
                             connection.close(VarInt::from_u32(0), b"room dial canceled");
+                            self.emit_outbound_status(&directory, peer, outbound_generation, SessionStatus::Inactive, None)
+                                .await;
                         } else if let Err(error) = self
                             .initialize_session(
                                 peer,
@@ -214,13 +225,14 @@ where
     pub(in crate::internal) async fn open_session(
         &self,
         peer: PublicKey,
+        attempt_id: u64,
         endpoint: Endpoint,
         iteration_scope: CancellationToken,
         peer_scope: PeerScope,
         directory: DirectoryHandle,
     ) {
         // Held until the dial fails or its session has resolved any collision.
-        let in_flight = directory.dials().begin(peer);
+        let in_flight = directory.begin_dial(peer, attempt_id).await;
         let generation = directory.begin_outbound_attempt(peer).await;
         // The frontend must hear Connecting before it learns of a session. The wait ends
         // with the iteration, so it can delay a dial but never a drain.
@@ -296,6 +308,7 @@ where
                     }
                 } else {
                     warn!(event = "connect_abandoned", peer.id = %peer);
+                    drop(in_flight);
                     self.emit_outbound_status(
                         &directory, peer,
                         generation,

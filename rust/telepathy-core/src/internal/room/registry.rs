@@ -1,6 +1,7 @@
 //! Per-handle room admission, publication and teardown. The manager and
 //! controller share snapshots and signals, never the storage locks.
 use crate::internal::Result;
+use crate::internal::call::session_stopped_notice;
 use crate::internal::call::slot::{CallId, CallSlot, EndNotice, Exclusive};
 use crate::internal::error::ErrorKind;
 use crate::internal::media::CapturePlan;
@@ -45,8 +46,8 @@ impl RoomRegistry {
         members: &'a [PublicKey],
         operation: &CancellationToken,
     ) -> Result<PendingRoomJoin<'a>> {
-        let hash = room_hash_for_peers(members);
-        let authorized = members.iter().copied().collect();
+        let authorized: HashSet<_> = members.iter().copied().collect();
+        let hash = room_hash(&authorized);
         let cancel = operation.child_token();
         // Lock before taking the slot. Observers that see RoomCall must also
         // find the exact admission and cancellation handle in this same turn.
@@ -217,34 +218,37 @@ impl RoomRegistry {
         self.reconcile.notified().await;
     }
 
+    /// Ends the room with the manager lifetime that served it. The frontend hears of it from
+    /// the controller, unless the user hung up before.
     pub(crate) async fn reset_active(&self) {
-        if let Some(state) = self.active.write().await.take() {
+        if let Some(state) = self.active.write().await.as_mut() {
+            state.stopped_with_manager |= !state.cancel.is_cancelled();
             state.end_call.notify_one();
             state.cancel.cancel();
         }
     }
 
     pub(super) async fn finish(&self, generation: u64, owner: CallId, notice: Option<EndNotice>) {
-        self.clear_generation(generation).await;
+        let stopped_with_manager = self.clear_generation(generation).await;
+        let notice = notice.or_else(|| stopped_with_manager.then(session_stopped_notice));
         self.slot.end(owner, notice);
     }
 
-    async fn clear_generation(&self, room_generation: u64) {
-        {
-            let mut room_guard = self.active.write().await;
-            if room_guard
-                .as_ref()
-                .is_some_and(|state| state.identity.generation == room_generation)
-            {
-                let _ = room_guard.take();
-            } else {
-                info!(
-                    event = "room_state_take_skipped_stale_generation",
-                    room.generation = room_generation
-                );
-            }
+    /// Returns whether the room had ended with its manager lifetime.
+    async fn clear_generation(&self, room_generation: u64) -> bool {
+        let cleared = self
+            .active
+            .write()
+            .await
+            .take_if(|state| state.identity.generation == room_generation);
+        if cleared.is_none() {
+            info!(
+                event = "room_state_take_skipped_stale_generation",
+                room.generation = room_generation
+            );
         }
         self.request_reconcile();
+        cleared.is_some_and(|state| state.stopped_with_manager)
     }
 
     pub(crate) async fn dial_targets(
@@ -380,6 +384,8 @@ struct RoomState {
     capture: Arc<CapturePlan>,
 
     identity: RoomIdentity,
+
+    stopped_with_manager: bool,
 }
 
 impl RoomState {
@@ -410,7 +416,7 @@ pub(crate) struct PendingRoomJoin<'a> {
 }
 
 impl PendingRoomJoin<'_> {
-    pub(super) fn identity(&self) -> RoomIdentity {
+    pub(crate) fn identity(&self) -> RoomIdentity {
         self.identity
     }
 
@@ -464,6 +470,7 @@ impl PendingRoomJoin<'_> {
             end_call,
             capture,
             identity: self.identity,
+            stopped_with_manager: false,
         });
         self.published = true;
         pending.take();
@@ -505,8 +512,11 @@ impl RoomPublication {
     }
 }
 
-fn room_hash_for_peers(peers: &[PublicKey]) -> u64 {
-    peers.iter().fold(0u64, |acc, peer| {
+/// Identifies the room of `members`. Every member computes it, and offers carry it, so its
+/// value must not change. It takes a set, because a member listed twice would cancel itself
+/// out.
+pub(crate) fn room_hash(members: &HashSet<PublicKey>) -> u64 {
+    members.iter().fold(0u64, |acc, peer| {
         let mut hasher = DefaultHasher::new();
         peer.hash(&mut hasher);
         acc ^ hasher.finish()
@@ -521,6 +531,7 @@ fn live_room(active: &Option<RoomState>) -> Option<&RoomState> {
 mod tests {
     use super::*;
     use crate::internal::call::slot::CallSlotState;
+    use crate::internal::frontend_events::FrontendEvents;
     use crate::internal::messages::AudioHeader;
     use futures_util::FutureExt;
     use iroh::SecretKey;
@@ -558,7 +569,7 @@ mod tests {
         let operation = CancellationToken::new();
         let join = rooms.begin_join(&peers, &operation).unwrap();
         let identity = join.identity();
-        assert_eq!(identity.hash, room_hash_for_peers(&[peers[1], peers[0]]));
+        assert_eq!(identity.hash, room_hash(&HashSet::from(peers)));
         assert_eq!(slot.snapshot().id(), join.owner());
         assert_eq!(rooms.pending_identity(&peers[0]).unwrap(), Some(identity));
         assert!(rooms.admits(&peers[1]).await.unwrap());
@@ -598,6 +609,33 @@ mod tests {
         assert!(!rooms.cancel_if_match(owner));
         assert!(!rooms.admits(&peers[1]).await.unwrap());
         assert_eq!(slot.current(), CallSlotState::Idle);
+    }
+
+    /// Released apps compute these.
+    #[test]
+    fn the_hash_of_a_room_stays_what_other_versions_compute() {
+        let member = |seed| SecretKey::from_bytes(&[seed; 32]).public();
+        let hash_of = |seeds: &[u8]| room_hash(&seeds.iter().copied().map(member).collect());
+        assert_eq!(hash_of(&[]), 0);
+        assert_eq!(hash_of(&[1]), 0xfa2a_3642_cc9d_f5df);
+        assert_eq!(hash_of(&[1, 2]), 0xf6f6_3a73_ae55_70c1);
+        assert_eq!(hash_of(&[1, 2, 3]), 0xeec9_f0c6_c337_4e2e);
+    }
+
+    /// The other members compute the hash from their own copy of the list.
+    #[test]
+    fn a_member_listed_twice_does_not_change_the_room() {
+        let rooms = RoomRegistry::new(&CallSlot::default());
+        let [amara, bjorn] = members();
+        let operation = CancellationToken::new();
+        let hash_of =
+            |list: &[PublicKey]| rooms.begin_join(list, &operation).unwrap().identity().hash;
+
+        let once = hash_of(&[amara, bjorn]);
+
+        assert_eq!(hash_of(&[amara, bjorn, bjorn]), once);
+        assert_eq!(hash_of(&[bjorn, amara, bjorn, bjorn]), once);
+        assert_ne!(hash_of(&[amara]), once);
     }
 
     #[tokio::test]
@@ -644,6 +682,110 @@ mod tests {
         };
         let stale = rooms.await_capture_plan(&operation, &peers[1], stale);
         assert!(stale.await.unwrap().is_none());
+    }
+
+    /// Two members never dial each other, so the one with the lower key has to.
+    #[tokio::test]
+    async fn a_member_dials_the_members_with_higher_keys_while_the_room_is_live() {
+        let slot = CallSlot::default();
+        let rooms = RoomRegistry::new(&slot);
+        let mut peers = [(); 4].map(|()| SecretKey::generate().public());
+        peers.sort_unstable();
+        let [lowest, me, higher, highest] = peers;
+        let operation = CancellationToken::new();
+        let mut join = rooms.begin_join(&peers, &operation).unwrap();
+        let (owner, generation) = (join.owner(), join.identity().generation);
+        assert!(rooms.dial_targets(&me).await.is_none(), "not published yet");
+        let (sender, _receiver) = mpsc::channel(32);
+        join.controller_spawned();
+        join.publish(
+            sender,
+            CancellationToken::new(),
+            Arc::new(Notify::new()),
+            capture_plan(),
+        )
+        .await
+        .unwrap()
+        .stop_previous();
+        assert_eq!(rooms.current_generation().await, Some(generation));
+        assert!(
+            rooms.reconcile_requested().now_or_never().is_some(),
+            "the manager is told to dial"
+        );
+
+        for (local, targets) in [
+            (me, vec![higher, highest]),
+            (lowest, vec![me, higher, highest]),
+            (highest, vec![]),
+        ] {
+            let targets = targets.into_iter().collect();
+            assert_eq!(
+                rooms.dial_targets(&local).await,
+                Some((generation, targets))
+            );
+        }
+
+        // Its sessions are still a member's until the controller has cleaned up.
+        assert!(rooms.end_call(owner).await);
+        assert!(rooms.contains(&higher).await);
+        assert!(!rooms.contains(&SecretKey::generate().public()).await);
+        assert!(rooms.reconcile_requested().now_or_never().is_none());
+        rooms.finish(generation, owner, None).await;
+        assert!(!rooms.contains(&higher).await);
+        assert!(
+            rooms.reconcile_requested().now_or_never().is_some(),
+            "the manager is told to stop dialing"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_leg_that_is_not_the_pending_rooms_does_not_wait_for_its_plan() {
+        let rooms = RoomRegistry::new(&CallSlot::default());
+        let peers = members();
+        let operation = CancellationToken::new();
+        let join = rooms.begin_join(&peers, &operation).unwrap();
+        let identity = join.identity();
+        let earlier = RoomIdentity {
+            generation: identity.generation - 1,
+            ..identity
+        };
+        let outsider = SecretKey::generate().public();
+        for (peer, expected) in [(outsider, identity), (peers[0], earlier)] {
+            let plan = rooms.await_capture_plan(&operation, &peer, expected);
+            assert!(matches!(plan.now_or_never(), Some(Ok(None))));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_join_that_was_cancelled_or_lost_the_slot_is_never_published() {
+        let slot = CallSlot::default();
+        let rooms = RoomRegistry::new(&slot);
+        let peers = members();
+        let operation = CancellationToken::new();
+        // Publication picks at random between a free lock and the cancellation.
+        for round in 0..40 {
+            let mut join = rooms.begin_join(&peers, &operation).unwrap();
+            let owner = join.owner();
+            join.controller_spawned();
+            if round % 2 == 0 {
+                join.cancellation().cancel();
+            } else {
+                assert!(slot.end(owner, None));
+            }
+            let (sender, _receiver) = mpsc::channel(32);
+
+            let published = join.publish(
+                sender,
+                CancellationToken::new(),
+                Arc::new(Notify::new()),
+                capture_plan(),
+            );
+
+            assert!(published.await.is_none());
+            assert_eq!(rooms.current_generation().await, None);
+            assert!(!rooms.admits(&peers[0]).await.unwrap());
+            slot.end(owner, None);
+        }
     }
 
     // A manager teardown can run between shutdown cancelling the manager
@@ -755,6 +897,10 @@ mod tests {
         assert!(pin!(end_call.notified()).as_mut().poll(&mut cx).is_ready());
         rooms.reset_active().await;
         assert!(stop.is_cancelled());
+        assert!(
+            !rooms.clear_generation(generation).await,
+            "the user had hung up before the manager stopped"
+        );
         assert_eq!(rooms.current_generation().await, None);
     }
 
@@ -949,5 +1095,52 @@ mod tests {
         assert_ne!(owner, retry.owner());
         assert!(!rooms.cancel_if_match(owner));
         assert!(!retry.cancellation().is_cancelled());
+    }
+    /// The drain of a manager lifetime and the shutdown both end the room, and its
+    /// controller can take long to clean up.
+    #[tokio::test]
+    async fn a_room_reports_its_end_once_unless_the_user_hung_up_first() {
+        const HANG_UP: bool = true;
+        const MANAGER: bool = false;
+        for (order, reports) in [
+            (&[MANAGER][..], 1),
+            (&[MANAGER, MANAGER], 1),
+            (&[MANAGER, MANAGER, MANAGER], 1),
+            (&[MANAGER, HANG_UP, MANAGER], 1),
+            (&[HANG_UP], 0),
+            (&[HANG_UP, MANAGER, MANAGER], 0),
+        ] {
+            let (events, mut heard) = FrontendEvents::recorded();
+            let slot = CallSlot::new(events);
+            let rooms = RoomRegistry::new(&slot);
+            let peers = members();
+            let mut join = rooms.begin_join(&peers, &CancellationToken::new()).unwrap();
+            let (owner, generation) = (join.owner(), join.identity().generation);
+            join.controller_spawned();
+            let (sender, _receiver) = mpsc::channel(32);
+            join.publish(
+                sender,
+                CancellationToken::new(),
+                Arc::new(Notify::new()),
+                capture_plan(),
+            )
+            .await
+            .unwrap()
+            .stop_previous();
+
+            for hang_up in order {
+                if *hang_up {
+                    assert!(rooms.end_call(owner).await);
+                } else {
+                    rooms.reset_active().await;
+                }
+            }
+            assert!(heard.call_states().is_empty(), "the room is not over yet");
+            rooms.finish(generation, owner, None).await;
+            rooms.reset_active().await;
+
+            assert_eq!(heard.call_states().len(), reports, "{order:?}");
+            assert_eq!(slot.current(), CallSlotState::Idle);
+        }
     }
 }

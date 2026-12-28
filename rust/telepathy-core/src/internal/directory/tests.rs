@@ -3,6 +3,7 @@ use super::*;
 use crate::internal::call::slot::{CallSlotState, IncomingClaim};
 use crate::internal::media::audio::StagedCallInput;
 use crate::internal::video::VideoSessions;
+use crate::types::CoreEvent;
 use iroh::SecretKey;
 use std::future::{Future, poll_fn};
 use std::pin::pin;
@@ -518,4 +519,153 @@ async fn a_restart_keeps_the_hang_ups_of_its_identity_only() {
     let switched = restart_as(work_profile);
     let session = uuid::Uuid::new_v4();
     assert!(switched.withdrawn().take_unsent(peer, session).is_empty());
+}
+
+#[tokio::test]
+async fn a_handle_answers_from_its_own_directory() {
+    let slot = CallSlot::default();
+    let directory = spawn_directory(&slot);
+    let [peer, stranger] = [(); 2].map(|()| SecretKey::generate().public());
+    let replaced = publish(&directory, peer).await;
+    let current = publish(&directory, peer).await;
+
+    assert!(directory.is_current(peer, current.id).await);
+    assert!(!directory.is_current(peer, replaced.id).await);
+    assert!(directory.report_session_again(peer).await);
+    assert!(!directory.report_session_again(stranger).await);
+    directory.notify_members(vec![peer], 7).await;
+    assert_eq!(current.take_room_reconcile_generation(), Some(7));
+
+    directory.begin_outbound_attempt(peer).await;
+    let latest = directory.begin_outbound_attempt(peer).await;
+    assert_eq!(directory.outbound_generation(peer).await, latest);
+    assert_eq!(directory.outbound_generation(stranger).await, 0);
+    let _dial = directory.begin_dial(peer, 0).await;
+    assert!(directory.dials().in_flight(peer) && !directory.dials().in_flight(stranger));
+
+    let CallStart::Started(call) = start(&directory, peer).await else {
+        panic!("the current session can place a call");
+    };
+    assert!(directory.may_place(peer, current.id, call).await);
+    assert!(!directory.may_place(peer, replaced.id, call).await);
+    directory
+        .end_call_on_session_error(peer, current.id, notice())
+        .await;
+    assert_eq!(slot.current(), CallSlotState::Idle);
+
+    let ringing = incoming(&directory, peer, current.id).await;
+    directory.end_ringing(peer, replaced.id, ringing).await;
+    assert_eq!(slot.current(), CallSlotState::PendingIncoming);
+    directory.end_ringing(peer, current.id, ringing).await;
+    assert_eq!(slot.current(), CallSlotState::Idle);
+
+    // An offer the caller withdrew does not ask the user any more.
+    directory.incoming_offers().receive(peer, OFFER + 1);
+    directory.withdraw_incoming(peer, OFFER + 1);
+    let offer = PromptOffer {
+        offer_id: OFFER + 1,
+        deadline: tokio::time::Instant::now() + crate::internal::HELLO_TIMEOUT,
+    };
+    let withdrawn = directory
+        .reserve_incoming(peer, current.id, offer, None)
+        .await;
+    assert!(!matches!(
+        withdrawn,
+        IncomingReservation::Claimed(IncomingClaim::Prompting { .. })
+    ));
+    assert_eq!(slot.current(), CallSlotState::Idle);
+}
+
+#[tokio::test]
+async fn a_status_is_told_exactly_when_the_directory_decides_so() {
+    let told = Arc::new(StdMutex::new(Vec::new()));
+    let events = {
+        let told = Arc::clone(&told);
+        FrontendEvents::new(Arc::new(move |event| {
+            if let CoreEvent::Session { status, .. } = event {
+                told.lock().unwrap().push(format!("{status:?}"));
+            }
+            Box::pin(async { Ok(()) })
+        }))
+    };
+    let slot = CallSlot::default();
+    let directory = spawn_directory(&slot);
+    let peer = SecretKey::generate().public();
+    let older = directory.begin_outbound_attempt(peer).await;
+    let dial = directory.begin_outbound_attempt(peer).await;
+    let connected = SessionStatus::Connected {
+        relayed: false,
+        remote_address: "203.0.113.7".into(),
+    };
+    let emit = |generation, status, wait| {
+        directory.emit_outbound_status(peer, generation, status, events.clone(), wait)
+    };
+
+    let (decision, answered) = emit(dial, SessionStatus::Connecting, true).await;
+    assert_eq!(decision, StatusDecision::Emit);
+    answered
+        .expect("the dial waits for the answer")
+        .await
+        .unwrap();
+    let (decision, answered) = emit(older, SessionStatus::Inactive, true).await;
+    assert_eq!(decision, StatusDecision::Stale);
+    assert!(answered.is_none());
+
+    let session = publish(&directory, peer).await;
+    for id in [Uuid::new_v4(), session.id] {
+        directory
+            .report_connected(peer, id, connected.clone(), events.clone())
+            .await;
+    }
+    let ended = directory.emit_inactive(peer, dial, events.clone()).await;
+    assert_eq!(ended, StatusDecision::SuppressedActiveSession);
+    directory
+        .retire(peer, session.id, None, notice())
+        .await
+        .unwrap();
+    let ended = directory.emit_inactive(peer, dial, events.clone()).await;
+    assert_eq!(ended, StatusDecision::Emit);
+
+    events.flush_invocations().await;
+    let expected = [
+        SessionStatus::Connecting,
+        connected,
+        SessionStatus::Inactive,
+    ];
+    assert_eq!(
+        *told.lock().unwrap(),
+        expected.map(|status| format!("{status:?}"))
+    );
+}
+
+/// A room can outlive a manager iteration, so it asks whichever directory is live.
+#[tokio::test]
+async fn only_the_live_directory_answers_for_rooms_and_public_operations() {
+    let slot = CallSlot::default();
+    let identity = SecretKey::generate().public();
+    let peer = SecretKey::generate().public();
+    let directories = Arc::new(CurrentDirectory::default());
+    let rooms = RoomSessions::new(Arc::clone(&directories));
+    assert!(!rooms.is_current(peer, Uuid::new_v4()).await);
+
+    let ended = spawn_directory(&slot);
+    let old_session = publish(&ended, peer).await;
+    directories.install(&ended, identity);
+    assert!(rooms.is_current(peer, old_session.id).await);
+    let live = spawn_directory(&slot);
+    let session = publish(&live, peer).await;
+    directories.install(&live, identity);
+
+    directories.withdraw(&ended);
+
+    assert_eq!(directories.session(&peer).await.unwrap().id, session.id);
+    assert!(rooms.is_current(peer, session.id).await);
+    assert!(!rooms.is_current(peer, old_session.id).await);
+    rooms.notify_members(&[peer], 3).await;
+    assert_eq!(session.take_room_reconcile_generation(), Some(3));
+    assert_eq!(old_session.take_room_reconcile_generation(), None);
+
+    directories.withdraw(&live);
+    assert!(directories.get().is_none());
+    assert!(!rooms.is_current(peer, session.id).await);
 }
