@@ -82,6 +82,10 @@ pub enum Command {
     SetPlayCustomRingtones {
         value: bool,
     },
+    /// The SEA file sent to a contact with each call, or none.
+    SetCustomRingtone {
+        data_b64: Option<String>,
+    },
     SetInputDevice {
         id: Option<String>,
     },

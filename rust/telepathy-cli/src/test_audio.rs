@@ -4,14 +4,73 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 use telepathy_audio::Error;
-use telepathy_audio::devices::MockAudioHost;
+use telepathy_audio::devices::{
+    AudioDeviceList, AudioHost, DeviceDirection, DeviceError, MockAudioHost,
+};
 use telepathy_audio::internal::traits::{AudioInput, AudioOutput};
+use telepathy_audio::io::StreamErrorCallback;
 
 const SAMPLE_RATE: u32 = 48_000;
 const FRAME_STEP: f32 = 1.0 / 4096.0;
 const CAPTURE_CAPACITY: usize = 512;
 
-pub(super) type TestAudioHost = MockAudioHost<SequencedInput, CapturingOutput>;
+/// Opens the devices it lists and no other, as a host with real devices does, so that
+/// the device a command chose shows.
+#[derive(Debug, Clone)]
+pub(super) struct TestAudioHost(MockAudioHost<SequencedInput, CapturingOutput>);
+
+impl TestAudioHost {
+    fn listed(&self, direction: DeviceDirection, id: Option<&str>) -> Result<(), DeviceError> {
+        let Some(id) = id else {
+            return Ok(());
+        };
+        let devices = self.0.list_all_devices()?;
+        let listed = match direction {
+            DeviceDirection::Input => devices.input_devices,
+            DeviceDirection::Output => devices.output_devices,
+        };
+        if listed.iter().any(|device| device.id == id) {
+            Ok(())
+        } else {
+            Err(DeviceError::DeviceNotFound {
+                direction,
+                id: id.to_string(),
+            })
+        }
+    }
+}
+
+impl AudioHost for TestAudioHost {
+    type InputStream = ();
+    type OutputStream = ();
+
+    fn list_all_devices(&self) -> Result<AudioDeviceList, DeviceError> {
+        self.0.list_all_devices()
+    }
+
+    fn input_sample_rate(&self, device_id: Option<&str>) -> Result<u32, DeviceError> {
+        self.listed(DeviceDirection::Input, device_id)?;
+        self.0.input_sample_rate(device_id)
+    }
+
+    fn open_input(
+        &self,
+        device_id: Option<&str>,
+        error_callback: Option<StreamErrorCallback>,
+    ) -> Result<(impl AudioInput + Send + 'static, u32, Self::InputStream), DeviceError> {
+        self.listed(DeviceDirection::Input, device_id)?;
+        self.0.open_input(device_id, error_callback)
+    }
+
+    fn open_output(
+        &self,
+        device_id: Option<&str>,
+        error_callback: Option<StreamErrorCallback>,
+    ) -> Result<(impl AudioOutput + Send + 'static, u32, Self::OutputStream), DeviceError> {
+        self.listed(DeviceDirection::Output, device_id)?;
+        self.0.open_output(device_id, error_callback)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct FrameCapture {
@@ -90,12 +149,12 @@ impl AudioOutput for CapturingOutput {
 
 pub(super) fn host() -> (TestAudioHost, FrameCapture) {
     let capture = FrameCapture::default();
-    let host = MockAudioHost::new(
+    let host = TestAudioHost(MockAudioHost::new(
         SequencedInput::new(),
         SAMPLE_RATE,
         CapturingOutput::new(capture.clone()),
         SAMPLE_RATE,
-    );
+    ));
     (host, capture)
 }
 

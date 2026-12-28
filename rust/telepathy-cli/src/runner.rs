@@ -657,6 +657,24 @@ where
             telepathy.set_play_custom_ringtones(value);
             CommandOutcome::AckOk
         }
+        Command::SetCustomRingtone { data_b64 } => {
+            let ringtone = match data_b64
+                .map(|data| base64::engine::general_purpose::STANDARD.decode(data))
+                .transpose()
+            {
+                Ok(ringtone) => ringtone,
+                Err(err) => {
+                    return CommandOutcome::AckErr(format!("invalid base64 ringtone: {err}"));
+                }
+            };
+            match telepathy
+                .set_custom_ringtone(ringtone)
+                .map_err(|error| error.to_string())
+            {
+                Ok(()) => CommandOutcome::AckOk,
+                Err(err) => CommandOutcome::AckErr(err),
+            }
+        }
         Command::SetInputDevice { id } => {
             telepathy.set_input_device(id).await;
             CommandOutcome::AckOk

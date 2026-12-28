@@ -1167,6 +1167,112 @@ async def test_room_member_that_rejoined_while_muted_hears_the_unmute(
     stats = await _collect_statistics_window(bob, duration=4.0)
     assert _max_stat_value(stats, "output_level") > 0.0, f"bob hears nothing: {stats}"
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+async def test_call_prompt_has_the_ringtone_only_for_a_callee_that_plays_custom_ones(
+    topology: TopologyManager,
+    cli_pair: dict[str, CliProcess],
+    profile: NetworkProfile,
+) -> None:
+    """Three calls, because a callee shows no fourth prompt of a caller that gave up three
+    times in a row."""
+    _ = topology, profile
+    alice = cli_pair["alice"]
+    bob = cli_pair["bob"]
+    await _connect_pair_sessions(alice, bob)
+    sound = SCENARIOS_ROOT.parents[1] / "assets" / "sounds" / "mute.sea"
+    ringtone = base64.b64encode(sound.read_bytes()).decode("ascii")
+
+    async def bob_is_shown_a_ringtone() -> bool:
+        since = len(bob.stdout_lines())
+        await _send_ok(alice, "alice", {"cmd": "start_call", "args": {"contact_id": "bob"}})
+        prompt = await _wait_for_message_since(
+            bob,
+            since,
+            lambda message: message.get("type") == "accept_call_prompt",
+            timeout=20.0,
+            description="bob's prompt",
+        )
+        await _send_ok(alice, "alice", {"cmd": "end_call", "args": {}})
+        await _wait_for_message_since(
+            bob,
+            since,
+            lambda message: message.get("type") == "accept_call_canceled",
+            timeout=20.0,
+            description="the end of bob's prompt",
+        )
+        return prompt["has_ringtone"]
+
+    async def alice_sends(data: str | None) -> None:
+        await _send_ok(alice, "alice", {"cmd": "set_custom_ringtone", "args": {"data_b64": data}})
+
+    async def bob_plays_custom_ringtones(value: bool) -> None:
+        command = {"cmd": "set_play_custom_ringtones", "args": {"value": value}}
+        await _send_ok(bob, "bob", command)
+
+    await alice_sends(ringtone)
+    await bob_plays_custom_ringtones(True)
+    assert await bob_is_shown_a_ringtone() is True
+    await bob_plays_custom_ringtones(False)
+    assert await bob_is_shown_a_ringtone() is False, "bob has turned custom ringtones off"
+    await bob_plays_custom_ringtones(True)
+    await alice_sends(None)
+    assert await bob_is_shown_a_ringtone() is False, "alice sends none any more"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+async def test_session_stopped_by_one_side_takes_no_call_until_it_is_started_again(
+    topology: TopologyManager,
+    cli_pair: dict[str, CliProcess],
+    profile: NetworkProfile,
+) -> None:
+    _ = topology, profile
+    alice = cli_pair["alice"]
+    bob = cli_pair["bob"]
+    alice_peer_id = alice.identity_peer_id
+    bob_peer_id = bob.identity_peer_id
+    await _connect_pair_sessions(alice, bob)
+
+    stopped_at = len(bob.stdout_lines())
+    await _send_ok(alice, "alice", {"cmd": "stop_session", "args": {"contact_id": "bob"}})
+    await _wait_for_message_since(
+        bob,
+        stopped_at,
+        lambda message: _is_session_status(message, alice_peer_id, "Inactive"),
+        timeout=20.0,
+        description="bob's session to alice Inactive",
+    )
+    refused = await alice.send({"cmd": "start_call", "args": {"contact_id": "bob"}})
+    _assert_ack_error_contains(refused, "No session found for contact")
+
+    started_at = (len(alice.stdout_lines()), len(bob.stdout_lines()))
+    await _send_ok(alice, "alice", {"cmd": "start_session", "args": {"contact_id": "bob"}})
+    await asyncio.gather(
+        _wait_for_message_since(
+            alice,
+            started_at[0],
+            lambda message: _is_session_status(message, bob_peer_id, "Connected"),
+            timeout=45.0,
+            description="alice's session to bob Connected again",
+        ),
+        _wait_for_message_since(
+            bob,
+            started_at[1],
+            lambda message: _is_session_status(message, alice_peer_id, "Connected"),
+            timeout=45.0,
+            description="bob's session to alice Connected again",
+        ),
+    )
+    await _send_ok(alice, "alice", {"cmd": "start_call", "args": {"contact_id": "bob"}})
+    await _wait_for_message_since(
+        bob,
+        started_at[1],
+        lambda message: message.get("type") == "accept_call_prompt",
+        timeout=20.0,
+        description="bob's prompt after the new session",
+    )
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)

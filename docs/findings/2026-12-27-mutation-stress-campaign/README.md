@@ -13,7 +13,7 @@ It found 141 bugs, of which 140 are fixed. [MS-AUDIO-14](audio.md) waits for a r
 | audio | `telepathy-audio`, and `media/` in `telepathy-core` | 2 | 5 | 9 | 1 | [audio.md](audio.md) |
 | video | `telepathy-core`: `video/`, `overlay`, `flutter`, `types.rs`, `lib.rs` | 1 | 3 | 7 | 2 | [video.md](video.md) |
 | flutter | `lib/` and `test/` | 0 | 21 | 34 | 18 | [flutter.md](flutter.md) |
-| tooling | `telepathy-cli`, `system-tests/`, `.github/scripts/`, `scripts/`, `web/`, `rust_builder/` and the platform runners | 1 | 11 | 23 | 18 | [tooling.md](tooling.md) |
+| tooling | `telepathy-cli`, `system-tests/`, `.github/scripts/`, `scripts/`, `web/`, `rust_builder/` and the platform runners | 1 | 11 | 23 | 19 | [tooling.md](tooling.md) |
 
 Eight flaky tests were found as well. Seven are fixed, and MS-VIDEO-11 is explained in its record.
 
