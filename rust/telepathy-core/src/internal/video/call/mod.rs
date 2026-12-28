@@ -573,8 +573,11 @@ pub(in crate::internal) fn session_video(
 ) -> VideoSessions {
     let (events, mut video_events) = unbounded_channel();
     let dispatcher = frontend.clone();
-    let sessions = VideoSessions::new(peer.to_string(), events);
-    let waiting_events = sessions.waiting_events();
+    let waiting_events = frontend.waiting_video_events();
+    let sessions = VideoSessions {
+        waiting_events: Arc::clone(&waiting_events),
+        ..VideoSessions::new(peer.to_string(), events)
+    };
     spawn_task(async move {
         while let Some(event) = video_events.recv().await {
             dispatcher.video(event).await;

@@ -2,11 +2,24 @@
 //! capture device of this platform is supported.
 
 use super::*;
-use crate::types::{VideoCapabilityAvailability, VideoMediaFormat, VideoRole};
+use crate::internal::call::slot::CallId;
+use crate::internal::callbacks::{EventAnswer, EventHandler};
+use crate::internal::directory::DirectoryHandle;
+use crate::internal::messages::AudioHeader;
+use crate::internal::session::ControlReader;
+use crate::internal::video::MAX_WAITING_EVENTS;
+use crate::internal::{ALPN, TelepathyHandle};
+use crate::overlay::Overlay;
+use crate::types::{
+    CodecConfig, Contact, CoreEvent, NetworkConfig, VideoCapabilityAvailability, VideoMediaFormat,
+    VideoRole,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 const PROGRAMS: &str = "TELEPATHY_TEST_VIDEO_PROGRAMS";
 
@@ -258,6 +271,180 @@ impl Call {
     }
 }
 
+/// A caller that moves its accepted call from one session to the next, over the wire.
+struct MovingCaller {
+    endpoints: [iroh::Endpoint; 2],
+    handle: TelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>>,
+    directory: DirectoryHandle,
+    /// The callee answers no video event until this gets permits.
+    awake: Arc<Semaphore>,
+    told: Arc<Mutex<Vec<VideoLifecycleEvent>>>,
+    replaced: Vec<(Connection, ControlWriter, ControlReader)>,
+}
+
+impl MovingCaller {
+    async fn new() -> Self {
+        let (client, server) = loop {
+            let (client, server, ..) = iroh_pair().await;
+            // A new connection of the peer that sorts first replaces its session.
+            if client.id() < server.id() {
+                break (client, server);
+            }
+        };
+        let awake = Arc::new(Semaphore::new(0));
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let (prompts, mut opened) = unbounded_channel();
+        let on_event: EventHandler = {
+            let (awake, told) = (Arc::clone(&awake), Arc::clone(&told));
+            Arc::new(move |event| match event {
+                CoreEvent::IncomingCall(call) => {
+                    prompts.send(CallId(call.prompt_id)).unwrap();
+                    Box::pin(async { Ok(()) })
+                }
+                CoreEvent::Video(event) => {
+                    told.lock().unwrap().push(event);
+                    let awake = Arc::clone(&awake);
+                    Box::pin(async move {
+                        awake.acquire().await?.forget();
+                        Ok(())
+                    })
+                }
+                _ => Box::pin(async { Ok(()) }) as EventAnswer,
+            })
+        };
+        let handle = TelepathyHandle::new(
+            MockAudioHost::default(),
+            &NetworkConfig::default(),
+            &ScreenshareConfig::default(),
+            &Overlay::default(),
+            &CodecConfig::default(),
+            on_event,
+        );
+        let contact = Contact::new("Søren Ødegård".into(), client.id().to_string()).unwrap();
+        handle
+            .set_identity(&server.secret_key().to_bytes(), vec![contact])
+            .await
+            .unwrap();
+        let slot = handle.call_slot.clone();
+        tokio::spawn(async move {
+            while let Some(call) = opened.recv().await {
+                slot.answer(call, true);
+            }
+        });
+        let (directory, task) =
+            DirectoryHandle::new(handle.call_slot.clone(), Arc::clone(&handle.audio));
+        tokio::spawn(task.run());
+        handle.directories.install(&directory, server.id());
+        Self {
+            endpoints: [client, server],
+            handle,
+            directory,
+            awake,
+            told,
+            replaced: Vec::new(),
+        }
+    }
+
+    /// Opens a session that replaces the one before and sends the offer of the call on it.
+    /// Returns whether the callee is in the call there.
+    async fn move_call(&mut self) -> bool {
+        let [client, server] = &self.endpoints;
+        let (connection, inbound) = tokio::join!(
+            async { client.connect(server.addr(), ALPN).await.unwrap() },
+            async { server.accept().await.unwrap().await.unwrap() },
+        );
+        let (sessions, directory) = (self.handle.sessions.clone(), self.directory.clone());
+        let peer = client.id();
+        tokio::spawn(async move {
+            let scope = CancellationToken::new();
+            sessions
+                .initialize_session(peer, inbound, None, None, None, &scope, &scope, &directory)
+                .await
+        });
+        let (send, recv) = connection.open_bi().await.unwrap();
+        let writer = ControlWriter::new(connection.clone(), send);
+        self.replaced
+            .push((connection, writer, ControlReader::new(recv)));
+        self.send(ProtocolMessage::Hello {
+            ringtone: None,
+            audio_header: AudioHeader {
+                sample_rate: 48_000,
+                codec_enabled: true,
+                vbr: true,
+                residual_bits: 5.0,
+            },
+            room_hash: None,
+            offer_id: 0x5ea5_0000_0000_0001,
+        });
+        self.receives(|message| match message {
+            ProtocolMessage::HelloAck { .. } => Some(true),
+            ProtocolMessage::Reject { .. } | ProtocolMessage::Busy { .. } => Some(false),
+            _ => None,
+        })
+        .await
+    }
+
+    fn send(&mut self, message: ProtocolMessage) {
+        let (_, writer, _) = self.replaced.last_mut().unwrap();
+        writer.enqueue(&message).unwrap();
+    }
+
+    async fn receives<T>(&mut self, mut matches: impl FnMut(ProtocolMessage) -> Option<T>) -> T {
+        let (_, _, reader) = self.replaced.last_mut().unwrap();
+        timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(found) = matches(reader.next().await.expect("the session stays open")) {
+                    return found;
+                }
+            }
+        })
+        .await
+        .expect("the callee answers")
+    }
+
+    /// Waits until the frontend was told that `share` started and then ended.
+    async fn hears_the_end_of(&self, share: VideoSessionId) {
+        let phases = || {
+            let told = self.told.lock().unwrap();
+            let events = told
+                .iter()
+                .filter(|event| event.identity.session_id == share);
+            events.map(|event| event.phase).collect::<Vec<_>>()
+        };
+        timeout(Duration::from_secs(10), async {
+            while phases().last() != Some(&VideoPhase::Terminal) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the frontend hears the end of every share");
+        assert_eq!(phases(), [VideoPhase::Starting, VideoPhase::Terminal]);
+    }
+
+    /// Returns the ID of the offered share if the callee took it.
+    async fn offer(&mut self) -> Option<VideoSessionId> {
+        let session_id = VideoSessionId::new();
+        self.send(ProtocolMessage::video(VideoControl::offer(
+            session_id,
+            display(1280, 720),
+        )));
+        let taken = self
+            .receives(|message| {
+                let ProtocolMessage::Video { envelope } = message else {
+                    return None;
+                };
+                let control = envelope.open().unwrap();
+                (control.session_id() == session_id).then(|| match control.message() {
+                    VideoMessage::Ready => true,
+                    VideoMessage::Reject(VideoRejectReason::SessionUnavailable) => false,
+                    other => panic!("the callee answers {other:?}"),
+                })
+            })
+            .await;
+        taken.then_some(session_id)
+    }
+}
+
 /// Runs `share` in a second process of the test `name`, which finds the scripts first in its
 /// `PATH`. Other tests use the real programs, and a process has only one `PATH`.
 fn with_programs(name: &str, share: impl AsyncFnOnce(Programs)) {
@@ -490,6 +677,42 @@ fn a_session_replaced_during_a_share_ends_it_and_the_next_one_can_share() {
             new.end().await;
             assert_eq!(programs.running("capture."), [""; 0]);
             assert_eq!(programs.running("player."), [""; 0]);
+        },
+    );
+}
+
+/// Every session starts with no shares, and the frontend has not answered the events of the
+/// ones before.
+#[test]
+fn the_sessions_a_call_moves_through_share_one_limit_of_waiting_events() {
+    with_programs(
+        "the_sessions_a_call_moves_through_share_one_limit_of_waiting_events",
+        async |_| {
+            let mut caller = MovingCaller::new().await;
+            let mut shares = Vec::new();
+            for session in 0..8 {
+                assert!(caller.move_call().await, "session {session} takes the call");
+                while let Some(share) = caller.offer().await {
+                    let stop = VideoControl::stop(share, VideoTerminalReason::Stopped);
+                    caller.send(ProtocolMessage::video(stop));
+                    shares.push(share);
+                }
+            }
+
+            caller.awake.add_permits(Semaphore::MAX_PERMITS);
+            for share in &shares {
+                caller.hears_the_end_of(*share).await;
+            }
+            assert_eq!(
+                caller.told.lock().unwrap().len(),
+                MAX_WAITING_EVENTS,
+                "events waited for the frontend"
+            );
+
+            // Awake, it gets shares again. One that still runs ends with its session.
+            let running = caller.offer().await.expect("the callee takes the share");
+            assert!(caller.move_call().await);
+            caller.hears_the_end_of(running).await;
         },
     );
 }

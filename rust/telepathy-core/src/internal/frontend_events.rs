@@ -121,6 +121,7 @@ impl FrontendEvents {
             inner: Arc::new(Inner {
                 sender,
                 unstarted: Mutex::new(Some(dispatcher)),
+                waiting_video_events: Arc::default(),
             }),
         }
     }
@@ -179,6 +180,11 @@ impl FrontendEvents {
     /// so a stalled frontend holds one event of the session's forwarder.
     pub(crate) async fn video(&self, event: VideoLifecycleEvent) {
         let _ = self.emit_and_wait(Observation::Video(event)).await;
+    }
+
+    /// The video events of every session, old and new, that the frontend has not answered.
+    pub(crate) fn waiting_video_events(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.inner.waiting_video_events)
     }
 
     /// Delivers a statistics sample and waits for the frontend to answer, so
@@ -298,6 +304,7 @@ impl FrontendEvents {
         let inner = Arc::new(Inner {
             sender,
             unstarted: Mutex::new(None),
+            waiting_video_events: Arc::default(),
         });
         let heard = Heard {
             receiver,
@@ -322,6 +329,7 @@ struct Inner {
     /// The dispatcher until its first use. The Flutter constructor is synchronous and can
     /// run without an async runtime, so the first emission spawns the task.
     unstarted: Mutex<Option<Dispatcher>>,
+    waiting_video_events: Arc<AtomicUsize>,
 }
 
 enum Dispatch {

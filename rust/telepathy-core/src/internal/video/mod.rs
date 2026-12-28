@@ -135,6 +135,9 @@ enum Claim {
 pub(crate) struct VideoSessions {
     peer_id: String,
     events: UnboundedSender<VideoLifecycleEvent>,
+    /// The events that wait for the frontend. The sessions before and after this one count
+    /// too, because a peer can replace its session at any time. Whoever receives an event
+    /// subtracts it once the frontend has answered.
     waiting_events: Arc<AtomicUsize>,
     sessions: Mutex<HashMap<VideoSessionId, VideoSession>>,
 }
@@ -147,12 +150,6 @@ impl VideoSessions {
             waiting_events: Arc::default(),
             sessions: Mutex::new(HashMap::new()),
         }
-    }
-
-    /// The number of published events. Whoever receives them subtracts the ones it has
-    /// delivered.
-    pub(crate) fn waiting_events(&self) -> Arc<AtomicUsize> {
-        Arc::clone(&self.waiting_events)
     }
 
     fn event(
