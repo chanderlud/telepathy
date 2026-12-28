@@ -535,26 +535,27 @@ fn configure_audio_session() {
     use objc2::{class, msg_send};
     use objc2_foundation::ns_string;
 
+    /// `AVAudioSessionCategoryOptionDefaultToSpeaker`, which plays through the speaker
+    /// where iOS would use the earpiece.
+    const DEFAULT_TO_SPEAKER: u64 = 0x8;
+
     unsafe {
         let av_audio_session: *mut AnyObject = msg_send![class!(AVAudioSession), sharedInstance];
 
         let category = ns_string!("AVAudioSessionCategoryPlayAndRecord");
         let mode = ns_string!("AVAudioSessionModeDefault");
-        let error: *mut AnyObject = std::ptr::null_mut();
+        let mut error: *mut AnyObject = std::ptr::null_mut();
 
         let success: Bool = msg_send![av_audio_session, setCategory: category,
             mode: mode,
-            options: 0_u64,
-            error: &error];
+            options: DEFAULT_TO_SPEAKER,
+            error: &mut error];
 
         if success == Bool::NO {
             tracing::error!("Failed to set AVAudioSession category.");
         }
 
-        let override_output: *mut AnyObject = msg_send![class!(AVAudioSession), sharedInstance];
-        let _: Bool = msg_send![override_output, overrideOutputAudioPort: 1_u64, error: &error];
-
-        let success: Bool = msg_send![av_audio_session, setActive: Bool::YES, error: &error];
+        let success: Bool = msg_send![av_audio_session, setActive: Bool::YES, error: &mut error];
 
         if success == Bool::NO {
             tracing::error!("Failed to activate AVAudioSession.");
@@ -570,8 +571,8 @@ fn deactivate_audio_session() {
     unsafe {
         let av_audio_session: *mut AnyObject = msg_send![class!(AVAudioSession), sharedInstance];
 
-        let error: *mut AnyObject = std::ptr::null_mut();
-        let success: Bool = msg_send![av_audio_session, setActive: Bool::NO, error: &error];
+        let mut error: *mut AnyObject = std::ptr::null_mut();
+        let success: Bool = msg_send![av_audio_session, setActive: Bool::NO, error: &mut error];
 
         if success == Bool::NO {
             tracing::error!("Failed to deactivate AVAudioSession.");
