@@ -312,12 +312,16 @@ class StateController extends ChangeNotifier {
 
   void setInAudioTest(bool active) {
     inAudioTest = active;
-    status = inAudioTest ? 'In Audio Test' : 'Inactive';
+    // The backend takes calls again before the end of the test gets here.
+    if (!hasLiveCall) status = inAudioTest ? 'In Audio Test' : 'Inactive';
 
     notifyListeners();
   }
 
+  /// Runs [audioTest], unless a call started while the microphone was asked
+  /// for. The backend takes calls again once the future completes.
   Future<void> runAudioTest(Future<void> Function() audioTest) async {
+    if (hasLiveCall) return;
     setInAudioTest(true);
 
     try {

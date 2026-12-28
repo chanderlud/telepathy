@@ -21,6 +21,7 @@ import 'package:telepathy/screens/settings/sections/audio_settings.dart';
 import 'package:telepathy/ui/ui.dart';
 
 import '../../../support/control_finders.dart';
+import '../../../support/fake_contact.dart';
 import '../../../support/microphone_permission.dart';
 import '../../../support/test_page.dart';
 
@@ -394,6 +395,46 @@ void main() {
 
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('that has ended leaves the call after it alone',
+        (WidgetTester tester) async {
+      await open(tester);
+      await tester.tap(buttonOf(find.text('Sound Test')));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // The backend can take a call as soon as the test let go of the audio,
+      // before its answer to End Test arrives.
+      final Completer<void> answer = Completer<void>();
+      telepathy.endCallAnswer = answer.future;
+      await tester.tap(buttonOf(find.text('End Test')));
+      await tester.pump();
+      state.setAcceptedCall(
+          FakeContact(id: 'zoe', contactNickname: 'Zoë Müller'), 7);
+      answer.complete();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(state.status, 'Connecting');
+      expect(state.hasLiveCall, isTrue);
+      expect(state.inAudioTest, isFalse);
+    });
+
+    testWidgets('gives way to a call that starts during the microphone prompt',
+        (WidgetTester tester) async {
+      final Completer<PermissionStatus> prompt = Completer<PermissionStatus>();
+      microphone.answer = prompt.future;
+      await open(tester);
+
+      await tester.tap(buttonOf(find.text('Sound Test')));
+      await tester.pump();
+      state.setAcceptedCall(
+          FakeContact(id: 'zoe', contactNickname: 'Zoë Müller'), 7);
+      prompt.complete(PermissionStatus.granted);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(telepathy.audioTests, 0);
+      expect(state.status, 'Connecting');
+      expect(state.inAudioTest, isFalse);
+    }, variant: mobileApps);
   });
 
   testWidgets('a noise suppression model is loaded and handed to the backend',
@@ -764,7 +805,12 @@ class _FakeTelepathy implements Telepathy {
   bool answerCall({required int promptId, required bool accept}) => false;
 
   @override
-  Future<void> audioTest() => _audioTestCompleter.future;
+  Future<void> audioTest() {
+    audioTests++;
+    return _audioTestCompleter.future;
+  }
+
+  int audioTests = 0;
 
   void completeAudioTestError() {
     _audioTestCompleter.completeError(
@@ -783,8 +829,17 @@ class _FakeTelepathy implements Telepathy {
 
   int endedCalls = 0;
 
+  /// Holds the answer to [endCall] after the audio test it ended is over.
+  Future<void>? endCallAnswer;
+
   @override
-  Future<void> endCall({int? callId}) async => endedCalls++;
+  Future<void> endCall({int? callId}) async {
+    endedCalls++;
+    if (audioTests > 0 && !_audioTestCompleter.isCompleted) {
+      _audioTestCompleter.complete();
+    }
+    await endCallAnswer;
+  }
 
   @override
   Future<int?> joinRoom({

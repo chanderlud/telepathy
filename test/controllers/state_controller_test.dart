@@ -81,6 +81,20 @@ void main() {
       expect(controller.inAudioTest, isFalse);
       expect(controller.status, 'Inactive');
     });
+
+    test('leaves a call alone that was accepted as the test ended', () async {
+      final controller = StateController();
+      final completer = Completer<void>();
+      final audioTest = controller.runAudioTest(() => completer.future);
+
+      controller.setAcceptedCall(
+          FakeContact(id: 'peer-a', contactNickname: 'Alice Ng'), 4);
+      completer.complete();
+      await audioTest;
+
+      expect(controller.inAudioTest, isFalse);
+      expect(controller.status, 'Connecting');
+    });
   });
 
   group('StateController call lifecycle', () {

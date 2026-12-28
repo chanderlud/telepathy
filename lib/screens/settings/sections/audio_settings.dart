@@ -274,8 +274,8 @@ class _AudioSettingsState extends State<AudioSettings> {
                         }
 
                         if (inAudioTest) {
+                          // The running test reports its own end.
                           await telepathy.endCall();
-                          stateController.setInAudioTest(false);
                         } else {
                           try {
                             await requireMicrophonePermission();
