@@ -83,10 +83,10 @@ pub struct TelepathyHandle<H>
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    runtime: Arc<RuntimeIntent>,
+    pub(crate) runtime: Arc<RuntimeIntent>,
     /// Authoritative global call-slot guard covering negotiation and active calls.
     call_slot: CallSlot,
-    audio: Arc<AudioControls>,
+    pub(crate) audio: Arc<AudioControls>,
     devices: AudioDevices<H>,
     rooms: Arc<RoomRegistry>,
     room_joins: RoomJoins<H>,

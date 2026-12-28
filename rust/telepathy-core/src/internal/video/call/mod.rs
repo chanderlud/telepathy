@@ -21,6 +21,7 @@ use iroh::{
     endpoint::{Connection, RecvStream},
 };
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::{Instant, sleep_until};
 use tokio::{
@@ -30,7 +31,7 @@ use tokio::{
         oneshot,
     },
 };
-use tracing::{debug, instrument};
+use tracing::{debug, instrument, warn};
 #[cfg(target_family = "wasm")]
 use wasmtimer::{std::Instant, tokio::sleep_until};
 
@@ -334,11 +335,13 @@ impl<'a> CallVideo<'a> {
                 // Only this session is affected; the call and other sessions carry on.
                 let session_id = unreadable.session_id();
                 self.offers.take_if(|offer| offer.session_id == session_id);
-                if self
-                    .sessions
-                    .begin_stop(session_id, VideoTerminalReason::Failed)
-                    .await
-                    .is_some_and(|stopping| stopping.is_first())
+                let preparing = self.abandon_admission(session_id);
+                if preparing
+                    || self
+                        .sessions
+                        .begin_stop(session_id, VideoTerminalReason::Failed)
+                        .await
+                        .is_some_and(|stopping| stopping.is_first())
                 {
                     return Some(VideoControl::stop(session_id, VideoTerminalReason::Failed));
                 }
@@ -374,18 +377,19 @@ impl<'a> CallVideo<'a> {
                 None
             }
             VideoMessage::Stop(reason) => {
-                if self
-                    .admission
-                    .as_ref()
-                    .is_some_and(|admission| admission.session_id == session_id)
-                {
-                    self.admission = None;
-                }
+                self.abandon_admission(session_id);
                 self.offers.take_if(|offer| offer.session_id == session_id);
                 self.sessions.begin_stop(session_id, reason).await;
                 None
             }
         }
+    }
+
+    /// Drops the preparation of a remote offer. Returns false if it is for another session.
+    fn abandon_admission(&mut self, session_id: VideoSessionId) -> bool {
+        self.admission
+            .take_if(|admission| admission.session_id == session_id)
+            .is_some()
     }
 
     async fn receive_offer(
@@ -503,6 +507,7 @@ impl<'a> CallVideo<'a> {
                 let session_id = worker_launch.session_id();
                 let preamble = VideoPreamble::new(session_id, worker_launch.descriptor());
                 let cancellation = worker_launch.cancellation();
+                let is_sender = matches!(config, VideoWorkerConfig::Sender(_));
                 let worker = async {
                     match config {
                         VideoWorkerConfig::Sender(config) => {
@@ -532,6 +537,16 @@ impl<'a> CallVideo<'a> {
                     }
                 };
                 let (result, expired) = tokio::join!(worker, startup);
+                match &result {
+                    // The user starts these shares, so a peer cannot fill the trace with them.
+                    Err(error) if is_sender => {
+                        warn!(event = "video_capture_failed", video.session = ?session_id, %error);
+                    }
+                    Err(error) => {
+                        debug!(event = "video_playback_failed", video.session = ?session_id, %error);
+                    }
+                    Ok(()) => {}
+                }
                 let reason = match result {
                     _ if expired => VideoTerminalReason::Failed,
                     Ok(()) => VideoTerminalReason::Stopped,
@@ -558,12 +573,15 @@ pub(in crate::internal) fn session_video(
 ) -> VideoSessions {
     let (events, mut video_events) = unbounded_channel();
     let dispatcher = frontend.clone();
+    let sessions = VideoSessions::new(peer.to_string(), events);
+    let waiting_events = sessions.waiting_events();
     spawn_task(async move {
         while let Some(event) = video_events.recv().await {
             dispatcher.video(event).await;
+            waiting_events.fetch_sub(1, Relaxed);
         }
     });
-    VideoSessions::new(peer.to_string(), events)
+    sessions
 }
 
 pub(in crate::internal) async fn prepare_video_start(

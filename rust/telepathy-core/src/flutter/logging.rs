@@ -268,9 +268,8 @@ pub fn rust_set_up() {
 #[cfg(not(target_family = "wasm"))]
 mod tests {
     use super::{
-        FrontendLogLevel, MAX_FRONTEND_MESSAGE_LENGTH, MAX_TRACE_FILE_LENGTH, MAX_TRACE_FILES,
-        RELEASE_FILTER, TRACE_DIRECTORY, TRACE_FILE_PREFIX, log_frontend, rolling_file_appender,
-        trace_file_layer,
+        FrontendLogLevel, MAX_TRACE_FILES, RELEASE_FILTER, TRACE_DIRECTORY, TRACE_FILE_PREFIX,
+        log_frontend, rolling_file_appender, trace_file_layer,
     };
     use std::io::Write;
     use std::path::PathBuf;
@@ -278,6 +277,9 @@ mod tests {
     use tracing_subscriber::EnvFilter;
     use tracing_subscriber::fmt::MakeWriter;
     use tracing_subscriber::prelude::__tracing_subscriber_SubscriberExt;
+
+    /// 64 MiB.
+    const LARGEST_TRACE_FILE: u64 = 67_108_864;
 
     /// Collects what a layer writes, standing in for the trace file.
     #[derive(Clone, Default)]
@@ -408,7 +410,7 @@ mod tests {
     fn an_oversized_frontend_message_is_cut_between_characters() {
         let trace = CapturedTrace::default();
         let subscriber = tracing_subscriber::registry().with(trace_file_layer(trace.clone()));
-        let kept = "x".repeat(MAX_FRONTEND_MESSAGE_LENGTH - 1);
+        let kept = "x".repeat(16_383);
 
         tracing::subscriber::with_default(subscriber, || {
             log_frontend(
@@ -470,20 +472,20 @@ mod tests {
             .write(true)
             .open(&today)
             .unwrap()
-            .set_len(MAX_TRACE_FILE_LENGTH - line.len() as u64)
+            .set_len(LARGEST_TRACE_FILE - line.len() as u64)
             .unwrap();
 
         let mut appender = rolling_file_appender(dir.path()).expect("trace file");
         appender.write_all(line).unwrap();
         assert_eq!(
             std::fs::metadata(&today).unwrap().len(),
-            MAX_TRACE_FILE_LENGTH,
+            LARGEST_TRACE_FILE,
             "a record that fits is written"
         );
         appender.write_all(line).unwrap();
         assert_eq!(
             std::fs::metadata(&today).unwrap().len(),
-            MAX_TRACE_FILE_LENGTH,
+            LARGEST_TRACE_FILE,
             "a record past the limit is dropped"
         );
     }

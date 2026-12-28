@@ -608,6 +608,88 @@ mod tests {
         assert!(result.unwrap_err().to_string().contains("23"));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_capture_that_ends_by_itself_or_is_stopped_is_no_failure() {
+        use crate::internal::video::VideoWorkerStartup::{Failed, Ready};
+        let running = tokio_util::sync::CancellationToken::new();
+        let stopped = tokio_util::sync::CancellationToken::new();
+        stopped.cancel();
+        for (stop, reported) in [(running, Ready), (stopped, Failed)] {
+            let mut command = super::command("sh");
+            command.args(["-c", "printf encoded-media"]);
+            let (startup, event) = tokio::sync::oneshot::channel();
+            let mut sink = futures_util::sink::drain();
+
+            let result = super::capture(Ok(command), &mut sink, &stop, startup).await;
+
+            assert_eq!(event.await.unwrap(), reported);
+            result.unwrap();
+        }
+    }
+
+    /// The transfer fails because the process has gone, so the process knows the reason.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_process_explains_a_failed_transfer_unless_it_was_stopped() {
+        let mut child = super::command("sh")
+            .args(["-c", "exit 23"])
+            .spawn()
+            .unwrap();
+        child.wait().await.unwrap();
+        let broken_pipe = Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into());
+
+        let failed = super::finish(&mut child, broken_pipe, false).await;
+
+        assert!(failed.unwrap_err().to_string().contains("23"));
+        super::finish(&mut child, Ok(()), true).await.unwrap();
+    }
+
+    /// A process that closes its output but keeps running must not outlive its share.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_capture_that_does_not_exit_after_its_media_is_killed() {
+        let pid_file = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let mut command = super::command("sh");
+        let script = format!(
+            "echo $$ > '{}'; printf encoded-media; exec >&-; exec sleep 600",
+            pid_file.display()
+        );
+        command.args(["-c", &script]);
+        let (startup, event) = tokio::sync::oneshot::channel();
+        let mut sink = futures_util::sink::drain();
+
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            super::capture(Ok(command), &mut sink, &Default::default(), startup),
+        )
+        .await
+        .expect("the wait for the process is bounded");
+
+        assert!(result.is_err());
+        assert_eq!(
+            event.await.unwrap(),
+            crate::internal::video::VideoWorkerStartup::Ready
+        );
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        std::fs::remove_file(&pid_file).unwrap();
+        assert!(!std::path::Path::new("/proc").join(pid.trim()).exists());
+    }
+
+    #[test]
+    fn only_video_lines_of_a_listing_name_codecs() {
+        let listing = " V....D libx264              libx264 H.264\n \
+             VF...D h264_nvenc           NVIDIA NVENC\n \
+             A....D libx265              not a video line\n \
+             V..... libvpx-vp9           not supported here\n \
+             V.... hevc_nvenc            five flags\n \
+             V......\n\n V..... av1_qsv\n";
+        assert_eq!(
+            super::video_codecs::<Encoder>(listing),
+            [Encoder::Libx264, Encoder::H264Nvenc, Encoder::Av1Qsv]
+        );
+    }
+
     /// Plays `media` through `script` as `ffplay` would be. Returns how playback ended and
     /// what it reported about its start.
     #[cfg(unix)]
@@ -930,6 +1012,31 @@ mod tests {
         assert!(args.iter().any(|arg| arg == "ddagrab=framerate=60:video_size=1920x1080,hwdownload,format=bgra,scale=trunc(oh*a/2)*2:720"));
         assert!(!args.iter().any(|arg| arg == "-vf"));
         assert_eq!(config.media_dimensions(), (1280, 720));
+    }
+
+    /// Only the hardware encoders take the frames from where the GPU keeps them.
+    #[test]
+    fn desktop_duplication_downloads_frames_for_a_software_encoder() {
+        for (encoder, filter) in [
+            (
+                Encoder::Libx264,
+                "ddagrab=framerate=60,hwdownload,format=bgra",
+            ),
+            (Encoder::HevcNvenc, "ddagrab=framerate=60"),
+            (
+                Encoder::H264Nvenc,
+                "ddagrab=framerate=60:video_size=1920x1080",
+            ),
+        ] {
+            let config = RecordingConfig {
+                encoder,
+                device: Device::DesktopDuplication,
+                height: None,
+                ..recording_config()
+            };
+            let (_, args) = command_parts(&config.make_command(false).unwrap());
+            assert!(args.iter().any(|arg| arg == filter), "{args:?}");
+        }
     }
 
     #[test]

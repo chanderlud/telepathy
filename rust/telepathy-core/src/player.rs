@@ -70,7 +70,10 @@ impl FlutterSoundHandle {
 pub async fn load_ringtone(path: String) -> Result<Vec<u8>, DartError> {
     let path = Path::new(&path);
 
-    if path.extension().and_then(|extension| extension.to_str()) != Some("wav") {
+    let is_wav = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("wav"));
+    if !is_wav {
         return Err("Unsupported file type".to_string().into());
     }
 
@@ -117,6 +120,77 @@ mod tests {
     use tokio::fs::File;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::time::sleep;
+
+    fn scratch_file(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("{}-{name}", uuid::Uuid::new_v4()))
+    }
+
+    async fn load_error(path: &Path) -> String {
+        load_ringtone(path.to_str().unwrap().into())
+            .await
+            .expect_err("the file holds no audio")
+            .message
+    }
+
+    /// The Windows file picker offers these files too.
+    #[tokio::test]
+    async fn a_ringtone_can_have_an_upper_case_extension() {
+        for (name, is_wav) in [
+            ("KLINGELN.WAV", true),
+            ("Klingeln.Wav", true),
+            ("klingeln.wav", true),
+            ("klingeln.wave", false),
+            ("wav", false),
+        ] {
+            let path = scratch_file(name);
+            std::fs::write(&path, b"RIFF").unwrap();
+            let error = load_error(&path).await;
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(error != "Unsupported file type", is_wav, "{name}: {error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_file_above_the_limit_is_too_large() {
+        let path = scratch_file("silence.wav");
+        let file = std::fs::File::create(&path).unwrap();
+        for (length, too_large) in [
+            (MAX_RINGTONE_WAV_LENGTH, false),
+            (MAX_RINGTONE_WAV_LENGTH + 1, true),
+        ] {
+            file.set_len(length).unwrap();
+            let error = load_error(&path).await;
+            assert_eq!(error == "Ringtone file is too large", too_large, "{error}");
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(MAX_RINGTONE_WAV_LENGTH, 33_554_432);
+    }
+
+    /// The size of a pipe is reported as zero, so only the bytes that were read count.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_that_grows_while_it_is_read_is_bounded_too() {
+        for (length, too_large) in [
+            (MAX_RINGTONE_WAV_LENGTH, false),
+            (MAX_RINGTONE_WAV_LENGTH + 2, true),
+        ] {
+            let path = scratch_file("pipe.wav");
+            let made = std::process::Command::new("mkfifo").arg(&path).status();
+            assert!(made.unwrap().success());
+            let writer = std::thread::spawn({
+                let path = path.clone();
+                move || {
+                    use std::io::Write;
+                    let mut pipe = std::fs::File::options().write(true).open(path).unwrap();
+                    let _ = pipe.write_all(&vec![0; length as usize]);
+                }
+            });
+            let error = load_error(&path).await;
+            writer.join().unwrap();
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(error == "Ringtone file is too large", too_large, "{error}");
+        }
+    }
 
     #[ignore]
     #[tokio::test]

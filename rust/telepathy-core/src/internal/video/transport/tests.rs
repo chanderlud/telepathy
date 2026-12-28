@@ -6,8 +6,8 @@ use crate::internal::ALPN;
 use crate::internal::error::{Error as CoreError, ErrorKind as CoreErrorKind};
 use crate::internal::video::platform::{Decoder, Device, Encoder, PlaybackConfig};
 use crate::internal::video::{
-    VIDEO_MEDIA_MAX_FRAME_LENGTH, VIDEO_PREAMBLE_MAX_LENGTH, VideoCodec, VideoMediaDescriptor,
-    VideoPreamble, VideoSessionId, VideoWorkerStartup,
+    VIDEO_NEGOTIATION_TIMEOUT, VIDEO_PREAMBLE_MAX_LENGTH, VideoCodec, VideoMediaDescriptor,
+    VideoPreamble, VideoSessionId, VideoWorkerStartup, encode_preamble,
 };
 use crate::types::RecordingConfig;
 use bytes::Bytes;
@@ -19,6 +19,9 @@ use tokio::sync::oneshot;
 use tokio::time::timeout;
 use tokio_util::codec::{FramedRead, FramedWrite};
 use tokio_util::sync::CancellationToken;
+
+/// The largest media frame that released apps accept.
+const LARGEST_FRAME: usize = 65_536;
 
 struct IrohPair {
     client: iroh::Endpoint,
@@ -98,6 +101,13 @@ async fn preamble_round_trips_and_partial_preamble_is_unexpected_eof() {
     write_preamble(&mut sender, sent).await.unwrap();
     assert_eq!(read_preamble(&mut receiver).await.unwrap(), sent);
 
+    // Bytes after the last field are ignored.
+    let mut longest = encode_preamble(&sent).unwrap();
+    longest.resize(VIDEO_PREAMBLE_MAX_LENGTH, 0);
+    sender.write_u16(longest.len() as u16).await.unwrap();
+    sender.write_all(&longest).await.unwrap();
+    assert_eq!(read_preamble(&mut receiver).await.unwrap(), sent);
+
     sender.write_all(&[0, 4, 1]).await.unwrap();
     drop(sender);
     assert_eq!(
@@ -125,10 +135,7 @@ async fn oversized_preamble_and_media_frames_fail_on_real_streams() {
     );
 
     let mut media = pair.outbound.open_uni().await.unwrap();
-    media
-        .write_u32((VIDEO_MEDIA_MAX_FRAME_LENGTH + 1) as u32)
-        .await
-        .unwrap();
+    media.write_u32((LARGEST_FRAME + 1) as u32).await.unwrap();
     media.finish().unwrap();
     let mut frames = FramedRead::new(pair.inbound.accept_uni().await.unwrap(), media_codec());
     assert!(frames.next().await.expect("frame header arrives").is_err());
@@ -137,16 +144,13 @@ async fn oversized_preamble_and_media_frames_fail_on_real_streams() {
     let writer = tokio::spawn(async move {
         let mut frames = FramedWrite::new(full.open_uni().await.unwrap(), media_codec());
         frames
-            .send(Bytes::from(vec![0x5A; VIDEO_MEDIA_MAX_FRAME_LENGTH]))
+            .send(Bytes::from(vec![0x5A; LARGEST_FRAME]))
             .await
             .unwrap();
         frames.into_inner().finish().unwrap();
     });
     let mut frames = FramedRead::new(pair.inbound.accept_uni().await.unwrap(), media_codec());
-    assert_eq!(
-        frames.next().await.unwrap().unwrap().len(),
-        VIDEO_MEDIA_MAX_FRAME_LENGTH
-    );
+    assert_eq!(frames.next().await.unwrap().unwrap().len(), LARGEST_FRAME);
     writer.await.unwrap();
     pair.close().await;
 }
@@ -361,4 +365,115 @@ async fn receiver_closing_cleanly_is_a_clean_end_for_the_sender() {
             .await
             .is_err()
     );
+}
+
+/// A reset makes the receiver drop media that has not arrived yet, and report a failure.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_that_is_over_or_stopped_finishes_its_stream() {
+    let pair = IrohPair::connect().await;
+    let interrupted = || Err(CoreErrorKind::Io(std::io::ErrorKind::Interrupted.into()).into());
+    let stopped = CancellationToken::new();
+    stopped.cancel();
+    for (result, cancellation) in [(Ok(()), CancellationToken::new()), (interrupted(), stopped)] {
+        let mut stream = pair.outbound.open_uni().await.unwrap();
+        stream.write_all(b"the last frame").await.unwrap();
+        let mut received = pair.inbound.accept_uni().await.unwrap();
+
+        let was_ok = result.is_ok();
+        assert_eq!(close_sender(stream, result, &cancellation).is_ok(), was_ok);
+
+        let media = timeout(Duration::from_secs(5), received.read_to_end(64)).await;
+        assert_eq!(media.unwrap().unwrap(), b"the last frame");
+    }
+    pair.close().await;
+}
+
+/// A silent stream costs a slot until it is refused, so a peer that opens many holds up only
+/// its own shares.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_occupies_only_a_few_slots_with_unfinished_preambles() {
+    let pair = IrohPair::connect().await;
+    let mut router = InboundStreams::new();
+    let mut unfinished = Vec::new();
+    for _ in 0..6 {
+        let mut stream = pair.outbound.open_uni().await.unwrap();
+        // The length of a preamble, and then only its first byte.
+        stream.write_all(&[0, 37, 1]).await.unwrap();
+        unfinished.push(stream);
+    }
+    for slot in 0..4 {
+        assert!(router.can_read_more(), "slot {slot}");
+        router.read(pair.inbound.accept_uni().await.unwrap());
+    }
+    assert!(!router.can_read_more());
+    assert!(router.is_reading());
+
+    unfinished[0].reset(VIDEO_STREAM_FAILED).unwrap();
+    let identified = router.next_identified();
+    assert!(
+        timeout(Duration::from_millis(500), identified)
+            .await
+            .is_err(),
+        "a stream that was reset names no session"
+    );
+
+    assert!(router.can_read_more(), "the reset stream freed its slot");
+    pair.close().await;
+}
+
+#[tokio::test]
+async fn a_stream_that_never_sends_its_preamble_is_refused() {
+    let pair = IrohPair::connect().await;
+    let mut router = InboundStreams::new();
+    let mut silent = pair.outbound.open_uni().await.unwrap();
+    silent.write_all(&[0]).await.unwrap();
+    router.read(pair.inbound.accept_uni().await.unwrap());
+
+    // Time only advances while every task waits, so this takes no real time.
+    tokio::time::pause();
+    let started = tokio::time::Instant::now();
+    assert!(router.next_identified().await.is_none());
+    let waited = started.elapsed();
+    tokio::time::resume();
+
+    assert!(waited >= VIDEO_NEGOTIATION_TIMEOUT, "{waited:?}");
+    assert!(!router.is_reading());
+    assert_eq!(
+        timeout(Duration::from_secs(5), silent.stopped())
+            .await
+            .unwrap()
+            .unwrap(),
+        Some(VIDEO_STREAM_REFUSED)
+    );
+    pair.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_that_wait_together_each_get_their_own_stream_once() {
+    let pair = IrohPair::connect().await;
+    let mut router = InboundStreams::new();
+    let (first, second) = (preamble(1280, 720), preamble(640, 360));
+    let waiting = [first, second].map(|preamble| router.expect(preamble.session_id()));
+    drop(router.expect(VideoSessionId::new()));
+    let mut streams = Vec::new();
+    for sent in [second, first, first] {
+        let mut stream = pair.outbound.open_uni().await.unwrap();
+        write_preamble(&mut stream, sent).await.unwrap();
+        streams.push(stream);
+        let identified = identify(&pair, &mut router).await;
+        router.route(identified);
+    }
+
+    for (waiting, sent) in waiting.into_iter().zip([first, second]) {
+        assert_eq!(waiting.await.unwrap().0, sent);
+    }
+    assert_eq!(
+        timeout(Duration::from_secs(5), streams[2].stopped())
+            .await
+            .unwrap()
+            .unwrap(),
+        Some(VIDEO_STREAM_REFUSED),
+        "a session has one stream"
+    );
+    pair.close().await;
 }

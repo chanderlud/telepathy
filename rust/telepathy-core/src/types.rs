@@ -1,7 +1,7 @@
 use crate::internal::error::{Error, ErrorKind};
 use crate::internal::messages::Attachment;
-use crate::internal::video::VideoMediaDescriptor;
 use crate::internal::video::platform::{self, Decoder, Device, Encoder};
+use crate::internal::video::{MAX_VIDEO_DIMENSION, VideoMediaDescriptor};
 use chrono::{DateTime, Local, SecondsFormat, Utc};
 use iroh::RelayMap;
 use iroh::RelayUrl;
@@ -26,6 +26,14 @@ const MAX_CONTACT_OUTPUT_VOLUME_DB: f32 = 15.0;
 
 /// The bits per second a screen share can use. The slider in the settings has the same ends.
 const VIDEO_BITRATES: RangeInclusive<u32> = 500_000..=10_000_000;
+
+/// The frames per second a screen share can use.
+const VIDEO_FRAMERATES: RangeInclusive<u32> = 1..=240;
+
+const VIDEO_DIMENSIONS: RangeInclusive<u32> = 1..=MAX_VIDEO_DIMENSION;
+
+/// The playback window's size when none is stored.
+const DEFAULT_PLAYBACK_SIZE: (u32, u32) = (1280, 720);
 
 /// The error message returned when a caller supplies a non-32-byte identity key.
 /// Shared by the Flutter binding and the CLI so the user-facing wording stays in sync.
@@ -646,11 +654,12 @@ pub struct ScreenshareConfig {
 
 impl Default for ScreenshareConfig {
     fn default() -> Self {
+        let (width, height) = DEFAULT_PLAYBACK_SIZE;
         Self {
             capabilities: Default::default(),
             recording_config: Default::default(),
-            width: 1280,
-            height: 720,
+            width,
+            height,
         }
     }
 }
@@ -722,6 +731,22 @@ impl ScreenshareConfig {
             )
             .into());
         }
+        if !VIDEO_FRAMERATES.contains(&framerate) {
+            return Err(format!(
+                "The video framerate must be between {} and {} frames per second",
+                VIDEO_FRAMERATES.start(),
+                VIDEO_FRAMERATES.end()
+            )
+            .into());
+        }
+        if height.is_some_and(|height| !VIDEO_DIMENSIONS.contains(&height)) {
+            return Err(format!(
+                "The video height must be between {} and {} pixels",
+                VIDEO_DIMENSIONS.start(),
+                VIDEO_DIMENSIONS.end()
+            )
+            .into());
+        }
         let encoder =
             platform::encoder_from_str(&encoder).map_err(|_| ErrorKind::InvalidEncoder)?;
 
@@ -769,13 +794,26 @@ impl From<ScreenshareConfigDisk> for ScreenshareConfig {
             config.bitrate = config
                 .bitrate
                 .clamp(*VIDEO_BITRATES.start(), *VIDEO_BITRATES.end());
+            config.framerate = config
+                .framerate
+                .clamp(*VIDEO_FRAMERATES.start(), *VIDEO_FRAMERATES.end());
+            config.height = config
+                .height
+                .filter(|height| VIDEO_DIMENSIONS.contains(height));
             config
         });
+        let window_fits =
+            VIDEO_DIMENSIONS.contains(&d.width) && VIDEO_DIMENSIONS.contains(&d.height);
+        let (width, height) = if window_fits {
+            (d.width, d.height)
+        } else {
+            DEFAULT_PLAYBACK_SIZE
+        };
         Self {
             capabilities: Default::default(),
             recording_config: Arc::new(RwLock::new(recording_config)),
-            width: d.width,
-            height: d.height,
+            width,
+            height,
         }
     }
 }
@@ -972,8 +1010,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        Device, DnsSettings, Encoder, NetworkConfig, NetworkSettings, NetworkSettingsField,
-        RecordingConfig, ScreenshareConfig, ScreenshareConfigDisk,
+        Contact, Device, DnsSettings, Encoder, NetworkConfig, NetworkSettings,
+        NetworkSettingsField, RecordingConfig, ScreenshareConfig, ScreenshareConfigDisk,
     };
     use speedy::{Readable, Writable};
 
@@ -982,6 +1020,107 @@ mod tests {
     const VALID_PKARR: &str = "https://pkarr.iroh.example/";
     const VALID_DNS_ENDPOINT: &str = "1.1.1.1:53";
     const VALID_ORIGIN_DOMAIN: &str = "dns.iroh.example";
+
+    #[test]
+    fn a_contact_keeps_its_parts_and_a_volume_the_slider_can_show() {
+        let peer = super::SecretKey::generate().public();
+        let load = |volume| {
+            let id = "0b6f0a52".to_string();
+            Contact::from_parts(id, "Žofie".into(), peer.to_string(), volume).unwrap()
+        };
+        for (stored, loaded) in [
+            (-15.0, -15.0),
+            (3.5, 3.5),
+            (15.0, 15.0),
+            (-15.1, 0.0),
+            (15.1, 0.0),
+            (f32::NAN, 0.0),
+            (f32::INFINITY, 0.0),
+        ] {
+            assert_eq!(load(stored).output_volume(), loaded, "stored as {stored}");
+        }
+        let mut contact = load(2.0);
+        for (set, volume) in [
+            (-4.25, -4.25),
+            (-15.1, -15.0),
+            (90.0, 15.0),
+            (f32::NAN, 0.0),
+            (f32::NEG_INFINITY, 0.0),
+        ] {
+            contact.set_output_volume(set);
+            assert_eq!(contact.output_volume(), volume, "set to {set}");
+        }
+        contact.set_nickname("Žofie Nováková".into());
+        let copy = contact.pub_clone();
+        assert_eq!(copy.id(), "0b6f0a52");
+        assert_eq!(copy.nickname(), "Žofie Nováková");
+        assert_eq!(copy.peer_id(), peer.to_string());
+        assert_eq!(copy.get_peer_id(), peer);
+
+        let (first, second) = (
+            Contact::new("A".into(), peer.to_string()).unwrap(),
+            Contact::new("B".into(), peer.to_string()).unwrap(),
+        );
+        assert_ne!(first.id(), second.id());
+        assert!(Contact::new("A".into(), "Žofie".into()).is_err());
+        assert!(Contact::from_parts("1".into(), "A".into(), String::new(), 0.0).is_err());
+    }
+
+    #[test]
+    fn a_chat_message_shows_local_time_and_is_exported_in_utc() {
+        use chrono::TimeZone;
+        let evening = chrono::Local
+            .with_ymd_and_hms(2026, 3, 4, 21, 5, 0)
+            .unwrap();
+        let message = super::ChatMessage {
+            text: "Probe um sechs".into(),
+            receiver: super::SecretKey::generate().public(),
+            timestamp: evening,
+            attachments: vec![crate::internal::messages::Attachment {
+                name: "Partitur.pdf".into(),
+                data: vec![1, 2, 3],
+            }],
+        };
+
+        assert_eq!(message.time(), " 9:05 PM");
+        assert_eq!(
+            message.attachments(),
+            [("Partitur.pdf".to_string(), vec![1, 2, 3])]
+        );
+        let exported = serde_json::to_value(&message).unwrap();
+        let time = exported["time"].as_str().unwrap();
+        assert!(time.ends_with(".000Z"), "{time}");
+        let parsed = chrono::DateTime::parse_from_rfc3339(time).unwrap();
+        assert_eq!(parsed, evening);
+    }
+
+    #[test]
+    fn capabilities_name_encoders_and_devices_for_the_settings() {
+        let capabilities = super::Capabilities {
+            encoders: vec![Encoder::Libx264, Encoder::HevcNvenc],
+            _decoders: Vec::new(),
+            devices: vec![Device::DesktopDuplication, Device::GdiGrab],
+        };
+        assert_eq!(capabilities.encoders(), ["libx264", "hevc_nvenc"]);
+        assert_eq!(capabilities.devices(), ["Desktop Duplication", "GDI Grab"]);
+    }
+
+    #[test]
+    fn a_vbr_effort_above_the_maximum_is_lowered() {
+        let config = super::CodecConfig {
+            vbr_effort: u8::MAX,
+            ..super::CodecConfig::new(true, true, 4.5)
+        };
+        let limited = config.within_limits();
+        assert_eq!(limited.vbr_effort, super::MAX_VBR_EFFORT);
+        assert_eq!(
+            super::CodecConfig {
+                vbr_effort: u8::MAX,
+                ..limited
+            },
+            config
+        );
+    }
 
     #[test]
     fn clearing_attachments_frees_their_memory() {
@@ -1019,24 +1158,48 @@ mod tests {
 
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     #[tokio::test]
-    async fn a_video_bitrate_outside_the_slider_is_refused_and_keeps_the_settings() {
+    async fn a_video_setting_out_of_range_is_refused_by_name_and_keeps_the_settings() {
         let config = ScreenshareConfig::default();
+        let error = |bitrate, framerate, height| {
+            let config = config.clone();
+            async move {
+                config
+                    .update_recording_config(
+                        "h264_nvenc".into(),
+                        "X11 Grab".into(),
+                        bitrate,
+                        framerate,
+                        height,
+                    )
+                    .await
+                    .unwrap_err()
+                    .message
+            }
+        };
         for bitrate in [0, 499_999, 10_000_001, u32::MAX] {
-            let refused = config
-                .update_recording_config(
-                    "h264_nvenc".into(),
-                    "x11grab".into(),
-                    bitrate,
-                    60,
-                    Some(720),
-                )
-                .await
-                .unwrap_err();
-
+            let message = error(bitrate, 60, Some(720)).await;
+            assert!(message.contains("bitrate must be"), "{bitrate}: {message}");
+        }
+        for framerate in [0, 241, u32::MAX] {
+            let message = error(4_000_000, framerate, None).await;
             assert!(
-                refused.message.contains("bitrate must be between"),
-                "{bitrate}: {}",
-                refused.message
+                message.contains("framerate must be"),
+                "{framerate}: {message}"
+            );
+        }
+        for height in [0, 16_385, u32::MAX] {
+            let message = error(4_000_000, 60, Some(height)).await;
+            assert!(message.contains("height must be"), "{height}: {message}");
+        }
+        // These are in range, so the settings get as far as a device this build cannot capture.
+        for (bitrate, framerate, height) in [
+            (500_000, 1, None),
+            (10_000_000, 240, Some(1)),
+            (4_000_000, 60, Some(16_384)),
+        ] {
+            assert_eq!(
+                error(bitrate, framerate, height).await,
+                "Invalid configuration"
             );
         }
         assert!(config.recording_config().await.is_none());
@@ -1066,6 +1229,57 @@ mod tests {
                 config.recording_config().await.unwrap().bitrate(),
                 loaded,
                 "stored as {stored}"
+            );
+        }
+    }
+
+    /// FFmpeg and ffplay refuse these values, and the settings page cannot show or change a
+    /// stored height or window size.
+    #[tokio::test]
+    async fn stored_screenshare_values_that_ffmpeg_refuses_are_replaced() {
+        let load = |framerate, capture_height, width, height| {
+            let stored = ScreenshareConfigDisk {
+                recording_config: Some(RecordingConfig {
+                    encoder: Encoder::H264Nvenc,
+                    device: Device::GdiGrab,
+                    bitrate: 4_000_000,
+                    framerate,
+                    height: capture_height,
+                }),
+                width,
+                height,
+            };
+            let bytes = stored.write_to_vec().unwrap();
+            ScreenshareConfig::from(ScreenshareConfigDisk::read_from_buffer(&bytes).unwrap())
+        };
+        for (stored, loaded) in [(0, 1), (1, 1), (120, 120), (240, 240), (u32::MAX, 240)] {
+            let recording = load(stored, None, 1280, 720).recording_config().await;
+            assert_eq!(recording.unwrap().framerate(), loaded, "stored as {stored}");
+        }
+        for (stored, loaded) in [
+            (Some(0), None),
+            (Some(1), Some(1)),
+            (Some(16_384), Some(16_384)),
+            (Some(16_385), None),
+            (Some(u32::MAX), None),
+            (None, None),
+        ] {
+            let recording = load(60, stored, 1280, 720).recording_config().await;
+            assert_eq!(recording.unwrap().height(), loaded, "stored as {stored:?}");
+        }
+        for (stored, loaded) in [
+            ((1, 1), (1, 1)),
+            ((16_384, 16_384), (16_384, 16_384)),
+            ((0, 720), (1280, 720)),
+            ((1280, 0), (1280, 720)),
+            ((16_385, 900), (1280, 720)),
+            ((1600, u32::MAX), (1280, 720)),
+        ] {
+            let config = load(60, None, stored.0, stored.1);
+            assert_eq!(
+                (config.width, config.height),
+                loaded,
+                "stored as {stored:?}"
             );
         }
     }
@@ -1169,6 +1383,24 @@ mod tests {
             };
             assert_eq!(read_back(settings).listen_port, listen_port);
         }
+    }
+
+    #[test]
+    fn refused_network_settings_change_nothing() {
+        let config = NetworkConfig::new(full_settings()).unwrap();
+        let before = config.settings();
+        let defaults = || NetworkSettings::default().try_into().unwrap();
+
+        assert_eq!(
+            config.replace_if_admitted(defaults(), || Err::<(), _>("in a call")),
+            Err("in a call")
+        );
+        assert_eq!(config.settings(), before);
+        assert_eq!(
+            config.replace_if_admitted(defaults(), || Ok::<_, ()>(7)),
+            Ok(7)
+        );
+        assert_eq!(config.clone().settings(), NetworkSettings::default());
     }
 
     #[test]

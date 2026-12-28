@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 use tokio::sync::{Mutex, mpsc::UnboundedSender};
 use tokio_util::sync::CancellationToken;
@@ -25,7 +26,10 @@ pub(crate) const VIDEO_PREAMBLE_MAX_LENGTH: usize = 512;
 pub(crate) const VIDEO_MEDIA_MAX_FRAME_LENGTH: usize = 64 * 1024;
 /// The single startup budget for a session, from offer to first media.
 pub(crate) const VIDEO_NEGOTIATION_TIMEOUT: Duration = Duration::from_secs(15);
-const MAX_VIDEO_DIMENSION: u32 = 16_384;
+pub(crate) const MAX_VIDEO_DIMENSION: u32 = 16_384;
+/// Lifecycle events that may wait for the frontend before remote offers are refused. A
+/// peer decides how often it offers a share.
+const MAX_WAITING_EVENTS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VideoWorkerStartup {
@@ -92,7 +96,8 @@ pub(crate) enum OfferAdmission {
     Open,
     /// The same offer was already admitted; answer Ready again.
     Duplicate,
-    /// Another session holds this role and source, or the identity is in use.
+    /// Another session holds this role and source, the identity is in use, or the frontend
+    /// is too far behind.
     Unavailable,
 }
 
@@ -130,6 +135,7 @@ enum Claim {
 pub(crate) struct VideoSessions {
     peer_id: String,
     events: UnboundedSender<VideoLifecycleEvent>,
+    waiting_events: Arc<AtomicUsize>,
     sessions: Mutex<HashMap<VideoSessionId, VideoSession>>,
 }
 
@@ -138,8 +144,15 @@ impl VideoSessions {
         Self {
             peer_id,
             events,
+            waiting_events: Arc::default(),
             sessions: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The number of published events. Whoever receives them subtracts the ones it has
+    /// delivered.
+    pub(crate) fn waiting_events(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.waiting_events)
     }
 
     fn event(
@@ -162,6 +175,7 @@ impl VideoSessions {
     }
 
     fn publish(&self, event: VideoLifecycleEvent) {
+        self.waiting_events.fetch_add(1, Relaxed);
         let _ = self.events.send(event);
     }
 
@@ -184,6 +198,7 @@ impl VideoSessions {
     }
 
     fn admission(
+        &self,
         sessions: &HashMap<VideoSessionId, VideoSession>,
         session_id: VideoSessionId,
         descriptor: VideoMediaDescriptor,
@@ -197,6 +212,9 @@ impl VideoSessions {
             } else {
                 OfferAdmission::Unavailable
             };
+        }
+        if self.waiting_events.load(Relaxed) >= MAX_WAITING_EVENTS {
+            return OfferAdmission::Unavailable;
         }
         let mut holders = Self::holders(sessions, VideoRole::Receiver, descriptor.source());
         if holders.all(VideoSession::is_stopping) {
@@ -254,7 +272,7 @@ impl VideoSessions {
         session_id: VideoSessionId,
         descriptor: VideoMediaDescriptor,
     ) -> OfferAdmission {
-        Self::admission(&*self.sessions.lock().await, session_id, descriptor)
+        self.admission(&*self.sessions.lock().await, session_id, descriptor)
     }
 
     /// Reserves a prepared remote offer as a receiving session.
@@ -264,7 +282,7 @@ impl VideoSessions {
         descriptor: VideoMediaDescriptor,
     ) -> Result<VideoLaunch, OfferAdmission> {
         let mut sessions = self.sessions.lock().await;
-        match Self::admission(&sessions, session_id, descriptor) {
+        match self.admission(&sessions, session_id, descriptor) {
             OfferAdmission::Open => {}
             other => return Err(other),
         }
