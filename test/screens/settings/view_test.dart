@@ -224,6 +224,26 @@ void main() {
     expect(await widthOf('Audio & Video', AVSettings), 650);
   });
 
+  testWidgets('the menu leads to the overlay only where there is one',
+      (WidgetTester tester) async {
+    final List<SettingsSection> chosen = <SettingsSection>[];
+    for (final bool hasOverlay in <bool>[false, true]) {
+      await pumpPageInShell(
+        tester,
+        SettingsMenu(
+          selected: SettingsSection.general,
+          onSectionSelected: chosen.add,
+          showOverlayItem: hasOverlay,
+        ),
+      );
+      expect(find.text('View Log'), findsOneWidget);
+      expect(find.text('Overlay'), hasOverlay ? findsOneWidget : findsNothing);
+    }
+
+    await tester.tap(find.text('Overlay'));
+    expect(chosen, <SettingsSection>[SettingsSection.overlay]);
+  });
+
   testWidgets('menu items report selection and switch sections by keyboard',
       (WidgetTester tester) async {
     await _pumpSettingsPage(tester, maxWidth: 700);

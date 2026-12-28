@@ -9,13 +9,20 @@ import 'package:cross_file/cross_file.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:provider/single_child_widget.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
+import 'package:telepathy/controllers/preferences_controller.dart';
 import 'package:telepathy/core/rust/frb_generated.dart';
 import 'package:telepathy/core/utils/console.dart';
 import 'package:telepathy/screens/settings/sections/audio_settings.dart';
 
+import '../../../support/app_shell_harness.dart';
 import '../../../support/control_finders.dart';
 import '../../../support/mock_app.dart';
 import '../../../support/native_rust_lib.dart';
+import '../../../support/refusing_preferences.dart';
 import '../../../support/ringtone_files.dart';
 
 /// Answers every pick with [picked]. It stands in for the platform picker,
@@ -178,6 +185,36 @@ void main() {
     expect(app.telepathy.customRingtones.last, isNull);
     expect(find.text(good.path), findsNothing);
     expect(error, findsNothing);
+  });
+
+  testWidgets(
+      'a ringtone that cannot be removed is still shown, with the error',
+      (WidgetTester tester) async {
+    final MockApp app = await MockApp.create('empty');
+    SharedPreferencesAsyncPlatform.instance = RefusingPreferences()
+      ..refused.add('customRingtoneFile');
+    final PreferencesController preferences =
+        PreferencesController(options: SharedPreferencesAsync());
+    await preferences.init();
+    preferences.customRingtoneFile = '/music/Für Elise.wav';
+    await pumpInShell(
+      tester,
+      const SingleChildScrollView(
+        child: AudioSettings(constraints: BoxConstraints(maxWidth: 800)),
+      ),
+      providers: <SingleChildWidget>[
+        ...app.providers,
+        ChangeNotifierProvider<PreferencesController>.value(value: preferences),
+      ],
+      size: wideCanvas,
+    );
+    await settle(tester);
+
+    await pick(tester, null, settled: () => tester.any(error));
+
+    expect(error, findsOneWidget);
+    expect(find.text('The ringtone was not saved.'), findsOneWidget);
+    expect(find.text('/music/Für Elise.wav'), findsOneWidget);
   });
 
   testWidgets('one change at a time, and one that fails late is not reported',

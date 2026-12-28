@@ -680,6 +680,26 @@ void main() {
     expect(await SharedPreferencesAsync().getInt('codecVbrEffort'), 5);
   });
 
+  testWidgets('VBR effort can be slid to its highest level and back to Off',
+      (WidgetTester tester) async {
+    await _pumpAudioSettings(
+      tester,
+      _FakeAudioDevices(telepathy: _FakeTelepathy()),
+      _FakeAudioSettingsController(),
+      networkSettingsController: _FakeNetworkSettingsController(),
+    );
+    await tester.ensureVisible(_vbrEffortSlider);
+    await tester.pumpAndSettle();
+    final Rect slider = tester.getRect(_vbrEffortSlider);
+
+    await tester.tapAt(slider.centerRight - const Offset(1, 0));
+    await tester.pumpAndSettle();
+    expect(_vbrEffortLabel(tester), '6');
+    await tester.tapAt(slider.centerLeft + const Offset(1, 0));
+    await tester.pumpAndSettle();
+    expect(_vbrEffortLabel(tester), 'Off');
+  });
+
   testWidgets('VBR effort is clamped to the supported range',
       (WidgetTester tester) async {
     final network = _FakeNetworkSettingsController();
