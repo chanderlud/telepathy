@@ -238,6 +238,25 @@ void main() {
     expect(find.text('Use Custom Relays'), findsNothing);
   });
 
+  testWidgets('leaving twice at once closes only Settings',
+      (WidgetTester tester) async {
+    await openSettingsPage(tester);
+    await showNetworking(tester);
+    await typeListenPort(tester, '40199');
+    final Route<Object?> route =
+        ModalRoute.of(tester.element(find.byType(SettingsPage)))!;
+
+    await pressSystemBack(tester);
+    route.navigator!.removeRoute(route);
+    await settle(tester);
+    await tester.tap(find.text('Leave'));
+    await settle(tester);
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('Ada Lovelace'), findsOneWidget,
+        reason: 'the home page is not popped as well');
+  }, variant: android);
+
   testWidgets('an answer that comes after Settings is gone changes nothing',
       (WidgetTester tester) async {
     await openSettingsPage(tester);

@@ -18,7 +18,10 @@ import 'package:telepathy/core/rust/lib.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/screens/settings/header.dart';
+import 'package:telepathy/screens/settings/logs.dart';
 import 'package:telepathy/screens/settings/menu.dart';
+import 'package:telepathy/screens/settings/sections/audio_video.dart';
+import 'package:telepathy/screens/settings/sections/general.dart';
 import 'package:telepathy/screens/settings/view.dart';
 
 import '../../support/app_shell_harness.dart';
@@ -201,6 +204,24 @@ void main() {
         isNotNull,
         reason: 'Tab goes on from the menu');
     expect(find.byType(SettingsMenu), findsOneWidget);
+  });
+
+  testWidgets('each section gets the width it needs',
+      (WidgetTester tester) async {
+    tester.view.devicePixelRatio = 1;
+    Future<double> widthOf(String section, Type content) async {
+      await tester.tap(find.text(section));
+      await tester.pumpAndSettle();
+      return tester.getSize(find.byType(content)).width;
+    }
+
+    await _pumpSettingsPage(tester, maxWidth: 1600);
+    tester.view.physicalSize = const Size(2600, 900);
+    await tester.pumpAndSettle();
+
+    expect(await widthOf('General', GeneralSettings), 650);
+    expect(await widthOf('View Log', LogsSettings), 2000);
+    expect(await widthOf('Audio & Video', AVSettings), 650);
   });
 
   testWidgets('menu items report selection and switch sections by keyboard',

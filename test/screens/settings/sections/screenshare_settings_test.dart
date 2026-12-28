@@ -39,6 +39,16 @@ class _Config extends Fake implements ScreenshareConfig {
   Future<RecordingConfig?> recordingConfig() async => null;
 }
 
+/// A configuration whose capabilities take a while.
+class _SlowConfig extends _Config {
+  _SlowConfig(this.answer) : super(<String>[]);
+
+  final Future<Capabilities> answer;
+
+  @override
+  Future<Capabilities> capabilities() => answer;
+}
+
 /// What the backend stored, as it reports it.
 class _Recording extends Fake implements RecordingConfig {
   _Recording(this.values);
@@ -130,6 +140,65 @@ void main() {
           reason: 'moving the bitrate slider makes the config savable');
     });
   }
+
+  group('the screenshare section', () {
+    late NetworkSettingsController settings;
+
+    Future<void> open(WidgetTester tester, ScreenshareConfig config) async {
+      SharedPreferencesAsyncPlatform.instance =
+          InMemorySharedPreferencesAsync.empty();
+      addTearDown(() => SharedPreferencesAsyncPlatform.instance = null);
+      settings = NetworkSettingsController(options: SharedPreferencesAsync())
+        ..screenshareConfig = config;
+      await pumpPageInShell(
+        tester,
+        const ScreenshareSettings(constraints: BoxConstraints(maxWidth: 650)),
+        providers: [ChangeNotifierProvider.value(value: settings)],
+      );
+    }
+
+    final Finder unavailable =
+        find.text('Screen capture is unavailable on this device.');
+
+    testWidgets('says that nothing can be captured once that is known',
+        (WidgetTester tester) async {
+      await open(tester, _Config(<String>[]));
+      expect(unavailable, findsNothing, reason: 'the backend is still asked');
+      await tester.pumpAndSettle();
+      expect(unavailable, findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      await open(tester, _Config(<String>['gdigrab']));
+      await tester.pumpAndSettle();
+      expect(unavailable, findsNothing);
+    });
+
+    testWidgets('shows what was stored', (WidgetTester tester) async {
+      await open(
+          tester,
+          _SavingConfig()
+            .._stored = _Recording(('hevc', 'ddagrab', 4000000, 60, null)));
+      await tester.pumpAndSettle();
+
+      expect(semanticsLabelled('Encoder'), isSemantics(value: 'hevc'));
+      expect(
+          semanticsLabelled('Capture Device'), isSemantics(value: 'ddagrab'));
+      expect(
+          semanticsLabelled('Framerate (FPS)'), isSemantics(value: '60 FPS'));
+    });
+
+    testWidgets('ignores an answer that comes after it closed',
+        (WidgetTester tester) async {
+      final Completer<Capabilities> answer = Completer<Capabilities>();
+      await open(tester, _SlowConfig(answer.future));
+      await tester.pumpWidget(const SizedBox());
+
+      answer.complete(_Capabilities(<String>['gdigrab']));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+    });
+  });
 
   testWidgets('choosing a framerate shows it and makes the config savable',
       (tester) async {

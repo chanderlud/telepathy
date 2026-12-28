@@ -1,3 +1,4 @@
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -277,6 +278,85 @@ void main() {
     expect(state.emitted.length, countBefore + 1);
     expect(HSVColor.fromColor(state.emitted.last).hue,
         closeTo(hueBefore + 3.6, 0.5));
+  });
+
+  testWidgets('a screen reader hears the value and what a step would make it',
+      (WidgetTester tester) async {
+    Future<void> expectValues(
+        HSVColor color, String label, List<String> values) async {
+      await tester.pumpWidget(const SizedBox());
+      await _pump(tester, color.toColor());
+      final SemanticsData data =
+          tester.getSemantics(_semantics(label)).getSemanticsData();
+      expect(<String>[
+        data.value,
+        data.increasedValue,
+        data.decreasedValue
+      ], values, reason: '$color');
+    }
+
+    const String area = 'Saturation and brightness';
+    String at(int saturation, int brightness) =>
+        'saturation $saturation%, brightness $brightness%';
+    await expectValues(const HSVColor.fromAHSV(1, 0, 0.4, 0.6), area,
+        <String>[at(40, 60), at(41, 61), at(39, 59)]);
+    await expectValues(const HSVColor.fromAHSV(1, 0, 1, 1), area,
+        <String>[at(100, 100), at(100, 100), at(99, 99)]);
+    await expectValues(const HSVColor.fromAHSV(1, 0, 0, 0), area,
+        <String>[at(0, 0), at(1, 1), at(0, 0)]);
+    await expectValues(const HSVColor.fromAHSV(1, 120, 1, 1), 'Hue',
+        <String>['120 degrees', '124 degrees', '116 degrees']);
+    await expectValues(const HSVColor.fromAHSV(1, 0, 1, 1), 'Hue',
+        <String>['0 degrees', '4 degrees', '0 degrees']);
+    await expectValues(const HSVColor.fromAHSV(0.4, 0, 1, 1), 'Opacity',
+        <String>['40%', '41%', '39%']);
+    await expectValues(const HSVColor.fromAHSV(1, 0, 1, 1), 'Opacity',
+        <String>['100%', '100%', '99%']);
+    expect(find.text('100%'), findsOneWidget);
+  });
+
+  testWidgets('each arrow key moves one value, and ten times with Shift',
+      (WidgetTester tester) async {
+    final _HarnessState state = await _pump(tester, const Color(0xFF407F40));
+    await tester
+        .tapAt(tester.getCenter(_semantics('Saturation and brightness')));
+    await tester.pump();
+    Focus.of(tester.element(find
+            .descendant(
+                of: _semantics('Saturation and brightness'),
+                matching: find.byType(CustomPaint))
+            .first))
+        .requestFocus();
+    await tester.pump();
+
+    Future<(double, double)> press(LogicalKeyboardKey key,
+        {bool shift = false}) async {
+      final HSVColor before = HSVColor.fromColor(state.color);
+      if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(key);
+      if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pump();
+      final HSVColor after = HSVColor.fromColor(state.color);
+      return (
+        (after.saturation - before.saturation) * 100,
+        (after.value - before.value) * 100,
+      );
+    }
+
+    for (final (LogicalKeyboardKey key, double saturation, double value)
+        in <(LogicalKeyboardKey, double, double)>[
+      (LogicalKeyboardKey.arrowLeft, -1, 0),
+      (LogicalKeyboardKey.arrowRight, 1, 0),
+      (LogicalKeyboardKey.arrowUp, 0, 1),
+      (LogicalKeyboardKey.arrowDown, 0, -1),
+    ]) {
+      final (double ds, double dv) = await press(key);
+      expect(ds, closeTo(saturation, 0.6), reason: key.keyLabel);
+      expect(dv, closeTo(value, 0.6), reason: key.keyLabel);
+      final (double ds10, double dv10) = await press(key, shift: true);
+      expect(ds10, closeTo(saturation * 10, 0.6), reason: key.keyLabel);
+      expect(dv10, closeTo(value * 10, 0.6), reason: key.keyLabel);
+    }
   });
 
   testWidgets('a screen reader and the arrow keys step each control',

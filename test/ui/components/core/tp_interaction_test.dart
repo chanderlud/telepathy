@@ -478,4 +478,111 @@ void main() {
     expect(await height(title: true, content: true, actions: true),
         greaterThan(both + 10));
   });
+
+  group('a button', () {
+    Size size(WidgetTester tester) => tester.getSize(find.byType(TpButton));
+
+    testWidgets('keeps its height, and gives the label room',
+        (WidgetTester tester) async {
+      await show(tester, TpButton(label: 'OK', onPressed: () {}));
+      final Rect ok = tester.getRect(find.byType(TpButton));
+      final Rect label = tester.getRect(find.text('OK'));
+      expect(ok.height, 32);
+      expect(label.left - ok.left, 24);
+      expect(ok.right - label.right, 24);
+
+      await show(
+          tester,
+          TpButton(
+              label: '', variant: TpButtonVariant.ghost, onPressed: () {}));
+      expect(size(tester).width, 56, reason: 'the narrowest button');
+      await show(tester,
+          TpButton(label: 'OK', density: TpDensity.standard, onPressed: () {}));
+      expect(size(tester).height, 40);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    testWidgets('is high enough for a finger on a phone',
+        (WidgetTester tester) async {
+      await show(tester, TpButton(label: 'OK', onPressed: () {}));
+      expect(size(tester).height, 48);
+      expect(size(tester).width, greaterThanOrEqualTo(48));
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+    testWidgets('has a fixed size only when it is given both sides',
+        (WidgetTester tester) async {
+      Future<Size> sized(double? width, double? height) async {
+        await show(
+            tester,
+            TpButton(
+                label: 'OK', width: width, height: height, onPressed: () {}));
+        return size(tester);
+      }
+
+      final Size natural = await sized(null, null);
+      expect(await sized(200, 50), const Size(248, 50));
+      expect(await sized(200, null), natural);
+      expect(await sized(null, 50), natural);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    testWidgets('puts its icon before the label', (WidgetTester tester) async {
+      for (final TpButtonVariant variant in TpButtonVariant.values) {
+        await show(
+            tester,
+            TpButton(
+                label: 'Paste',
+                variant: variant,
+                icon: const TpIcon(TpIcons.copy, size: 18),
+                onPressed: () {}));
+        final Rect box = tester.getRect(find.byType(TpButton));
+        final Rect icon = tester.getRect(find.byType(TpIcon));
+        final Rect label = tester.getRect(find.text('Paste'));
+        expect(label.left - icon.right, 8);
+        expect(
+            icon.left - box.left, variant == TpButtonVariant.ghost ? 12 : 16);
+        expect(box.right - label.right,
+            variant == TpButtonVariant.ghost ? 16 : 24);
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    testWidgets('looks like what it does', (WidgetTester tester) async {
+      Future<Color> fill(TpButtonVariant variant,
+          {bool enabled = true, Color? disabledColor}) async {
+        await show(
+            tester,
+            TpButton(
+                label: 'OK',
+                variant: variant,
+                disabledColor: disabledColor,
+                onPressed: enabled ? () {} : null));
+        return (await Pixels.of(tester)).at(
+            tester.getRect(find.byType(TpButton)).centerLeft +
+                const Offset(6, 0));
+      }
+
+      expect(await fill(TpButtonVariant.primary), looksLike(_colors.accent));
+      expect(await fill(TpButtonVariant.danger), looksLike(_colors.danger));
+      expect(await fill(TpButtonVariant.ghost), looksLike(_colors.bgApp));
+      expect(await fill(TpButtonVariant.primary, enabled: false),
+          looksLike(_colors.bgRaised, tolerance: 2));
+      expect(await fill(TpButtonVariant.ghost, enabled: false),
+          looksLike(_colors.bgApp, tolerance: 2));
+      const Color marked = Color(0xFF335577);
+      expect(
+          await fill(TpButtonVariant.primary,
+              enabled: false, disabledColor: marked),
+          looksLike(marked));
+
+      await show(
+          tester,
+          TpButton(
+              label: 'OK', variant: TpButtonVariant.ghost, onPressed: () {}));
+      final Offset center = tester.getCenter(find.byType(TpButton));
+      await mouseAt(tester, center);
+      expect(
+          (await Pixels.of(tester)).at(
+              tester.getRect(find.byType(TpButton)).centerLeft +
+                  const Offset(6, 0)),
+          looksLike(Color.alphaBlend(_colors.accentSoft, _colors.bgApp)));
+    });
+  });
 }
