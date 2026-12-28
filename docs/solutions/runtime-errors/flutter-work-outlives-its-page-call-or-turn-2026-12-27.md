@@ -1,0 +1,73 @@
+---
+title: Flutter work that finishes after its page, its call or its turn
+date: 2026-12-27
+category: docs/solutions/runtime-errors/
+module: Flutter controllers, core event handler and settings sections
+problem_type: runtime_error
+component: frontend_stimulus
+severity: medium
+symptoms:
+  - "A call that started while the call-ended sound of the previous call was loading showed that call's failure and played its sound."
+  - "Dragging a volume slider during a call changed nothing until the preference write finished, and never when the write failed."
+  - "Choosing a second custom ringtone while the first was still being converted failed with a missing temporary file and left the setting, the stored file and the backend disagreeing."
+  - "Closing the add dialog, the screenshare section or the overlay section while the system was still answering threw from a disposed State or controller."
+  - "A second IncomingCallClosed for a prompt that was still waiting for its ringtone threw 'Future already completed'."
+root_cause: async_timing
+resolution_type: code_fix
+related_components:
+  - lib/core/core_event_handler.dart
+  - lib/controllers/audio_settings_controller.dart
+  - lib/controllers/audio_devices_controller.dart
+  - lib/controllers/preferences_controller.dart
+  - lib/controllers/interface_controller.dart
+  - lib/controllers/network_settings_controller.dart
+  - lib/core/utils/turn_queue.dart
+  - lib/widgets/call/call_controls.dart
+  - lib/widgets/contacts/add_entry_dialog.dart
+  - lib/screens/settings/sections/screenshare_settings.dart
+  - lib/screens/settings/sections/overlay/overlay_settings.dart
+  - lib/screens/settings/sections/profiles.dart
+tags: [flutter, async-race, dispose, mounted, preferences, ringtone, call-lifecycle, mutation-testing]
+---
+
+# Flutter work that finishes after its page, its call or its turn
+
+Findings MS-FLUTTER-06 to 09, 11, 18 to 21 and 30 of the
+[mutation and stress campaign](../../findings/2026-12-27-mutation-stress-campaign/flutter.md).
+
+## Problem
+
+Each of these waited on something outside the widget tree and then acted as if nothing had changed meanwhile.
+
+| Finding | What was awaited | What had changed by then |
+| --- | --- | --- |
+| MS-FLUTTER-06 | The call-ended sound asset | Another call was on screen and got the earlier call's failure dialog and sound |
+| MS-FLUTTER-07 | The ringtone of an incoming call | The backend reported the end of the offer a second time |
+| MS-FLUTTER-08 | `listDevices` | The `AudioDevices` controller was disposed |
+| MS-FLUTTER-09 | The system clipboard | The add dialog was closed |
+| MS-FLUTTER-11 | A preference write | The slider had moved on, or the write failed |
+| MS-FLUTTER-18 | The conversion and storage of a ringtone | A second selection or a removal had started |
+| MS-FLUTTER-19 | The backend's check of a screenshare configuration | The settings page was closed |
+| MS-FLUTTER-20 | The save of a new profile | The create dialog was closed, and the failure went nowhere |
+| MS-FLUTTER-21 | The system switching the overlay | The overlay section was closed |
+| MS-FLUTTER-30 | A preference write, or the backend taking network settings | A later write or save of the same setting was already out |
+
+## Solution
+
+- **Act before the wait when the action does not depend on it.** The reason a call ended is shown as soon as the call has ended, and a slider value goes to the backend before it is saved. `AudioSettingsController` notifies as soon as a value changes and logs a write that fails.
+- **Look again after every wait.** The connected and call-ended sounds are checked against the screen once their asset has loaded and again once playback has started, and a sound that is stale by then is cancelled. `_incomingCallClosed` completes a completer only once. `AudioDevices` returns after `listDevices` when it was disposed. The dialogs and settings sections check `mounted` before they touch a controller or call `setState`, and still store what the backend already took.
+- **Give operations on one resource a turn.** `TurnQueue` in `lib/core/utils/turn_queue.dart` runs operations in the order they were added. The custom ringtone, the audio settings, the preference switches, the accent, the codec and overlay settings and the saves of the network settings each use one. A store promises no order for two writes that are out at once, and a guard in a widget's State lasts only as long as its page.
+- **Report a failed save where the user still is.** A profile that could not be created shows a toast on the profiles page, because its dialog has closed by then.
+
+## Tests
+
+Each reproduction holds the awaited step open with a `Completer`, makes the change, and then releases the step. They are in `core_event_handler_test.dart`, `turn_queue_test.dart`, `audio_devices_controller_test.dart`, `add_entry_dialog_test.dart`, `call_controls_test.dart`, `preferences_controller_test.dart`, `screenshare_settings_test.dart`, `profiles_test.dart` and `overlay_settings_test.dart`.
+
+## Prevention
+
+- After every `await` in a State, check `mounted` before `setState`, a `TextEditingController` or `context`.
+- After every `await` in a handler of backend events, compare the call that was on screen before with the one that is now.
+- A controller method that reads and replaces a file, a setting and backend state in several steps needs one queue for all of its callers. A flag in a widget's State guards only that State.
+- Give the backend a live value first and save it afterwards. A failed save then costs the setting at the next start and nothing during the call.
+- To show that two operations take turns, assert on something the second one does with no wait before it. A removal that has not cleared its setting while the first operation is out proves the turn. A timeout proves only that the second one was slow.
+- Test a setting with a store that finishes writes in the order the test picks. `test/support/parked_preferences.dart` holds each write until the test lets it through.
