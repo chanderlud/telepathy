@@ -1033,6 +1033,23 @@ No record hides or loses another one, so the code was left as it is. Two things 
 
 **Fix.** The files take at most a third of the panel and scroll.
 
+### MS-FLUTTER-63. Screenshare options opened during a check show the old values
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/controllers/network_settings_controller.dart` and `lib/screens/settings/sections/screenshare_settings.dart` |
+| Status | Fixed in `a4c1924e` |
+
+**Mechanism.** The same as MS-FLUTTER-58. The page read the options when it opened, while the backend still checked the new ones. The next edit started from the old options and saved them again.
+
+**Trigger.** Pressing Save, leaving the page and coming back before the check has ended.
+
+**Reproduction.** `that still runs is waited for by a page opened meanwhile` in `screenshare_settings_test.dart`.
+
+**Fix.** The controller checks and reads the options in one queue, so a read waits for the check before it.
+
 ## What was not covered
 
 - **Web-only code.** `lib/core/utils/file_utils_web.dart`, `io_shim_stub.dart`, `shell_runner_web.dart` and `lib/core/rust_init_web.dart` compile only for the web. The three `*_web_test.dart` files find no tests on the Dart VM, so nothing here ran them. Every branch behind `kIsWeb` is in the same position, and so is every branch behind `Platform.isWindows`, `isMacOS`, `isAndroid` or `isIOS`. Their mutants are listed as unreachable on this platform.
