@@ -166,6 +166,8 @@ def network() -> dict:
             " && mount -t sysfs sysfs /sys && exec \"$@\"",
             "network", sys.executable, "-c", CHECKS, str(SYSTEM_TEST_ROOT),
         ],
+        # The user-namespace launcher names a host that replaces the topology's own.
+        env={name: value for name, value in os.environ.items() if name != "TELEPATHY_DISCOVERY_HOST"},
         capture_output=True,
         text=True,
         timeout=200,

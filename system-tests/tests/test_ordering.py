@@ -187,7 +187,12 @@ def test_artifact_folder_name_keeps_only_safe_characters() -> None:
     )
 
 
-def test_debug_artifact_payload_keeps_the_network_and_every_actor() -> None:
+def test_debug_artifact_payload_keeps_the_network_and_every_actor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The user-namespace launcher names a host that replaces the topology's own.
+    monkeypatch.delenv("TELEPATHY_DISCOVERY_HOST", raising=False)
+
     def actor(name: str) -> SimpleNamespace:
         return SimpleNamespace(
             stdout_lines=lambda: [{"type": "ready", "name": name}], stderr_lines=lambda: [name]
