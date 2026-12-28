@@ -27,18 +27,21 @@ whose callbacks the test runs (`src/devices/scripted_device.rs`).
 | MS-AUDIO-09 | Bug | Low | core `media/call_audio.rs`, `room/controller.rs` | The iOS audio session is deactivated before the streams close | Suspected, fixed by reading |
 | MS-AUDIO-10 | Bug | Low | `sea/encoder.rs` | An unread frame counter overflows after 24.9 hours | Fixed |
 | MS-AUDIO-11 | Bug | Low | `io/mod.rs` | Two `unsafe impl`s rest on a claim about cpal that is no longer true | Fixed |
-| MS-AUDIO-12 | Bug | Medium | core `media/audio.rs` | The iOS speaker override passes a value that is not a port override | Suspected, open |
-| MS-AUDIO-14 | Bug | Medium | core `media/audio.rs` | On Windows a call still ends when the default device changes | Open |
+| MS-AUDIO-12 | Bug | Medium | core `media/audio.rs` | The iOS speaker override passes a value that is not a port override | Suspected, fixed from Apple's documentation |
+| MS-AUDIO-14 | Bug | Medium | core `media/audio.rs` | On Windows a call still ends when the default device changes | Suspected, open. Waits for a cpal release |
 | MS-AUDIO-15 | Bug | Low | `player.rs` | WAV files with an extensible format are refused | Fixed |
 | MS-AUDIO-16 | Bug | Low | core `media/controls.rs`, `player.rs` | A volume that is not finite plays as noise and leaves open streams silent for good | Fixed |
+| MS-AUDIO-17 | Bug | Low | core `types.rs` | Codec bits outside 2 to 8 make every peer refuse the call | Fixed |
 | MS-AUDIO-13 | Weak test | - | several | See [Tests](#tests) | Improved |
 
 Solution notes:
 [decoder out of step](../../solutions/runtime-errors/sea-decoder-loses-step-on-clipped-audio-2026-12-27.md) (01, 04),
 [device stream events](../../solutions/runtime-errors/device-stream-events-and-their-owner-2026-12-27.md) (02, 03, 09),
 [audio rings](../../solutions/runtime-errors/audio-rings-hold-time-not-samples-2026-12-27.md) (06, 07, 08),
-[WAV chunks](../../solutions/runtime-errors/wav-samples-outside-the-data-chunk-2026-12-27.md) (05, 15) and
-[levels](../../solutions/runtime-errors/audio-levels-without-a-finite-gain-2026-12-27.md) (16).
+[WAV chunks](../../solutions/runtime-errors/wav-samples-outside-the-data-chunk-2026-12-27.md) (05, 15),
+[levels](../../solutions/runtime-errors/audio-levels-without-a-finite-gain-2026-12-27.md) (16),
+[iOS speaker](../../solutions/runtime-errors/ios-speaker-override-with-an-unknown-value-2026-12-28.md) (12) and
+[codec bits](../../solutions/runtime-errors/codec-bits-that-peers-refuse-2026-12-28.md) (17).
 
 ### MS-AUDIO-01: VBR settings with short periods
 
@@ -171,22 +174,56 @@ survived because nothing reads them. The encoder's `u32` panics after 24.9 hours
 with overflow checks. `da4ab6a6` removes `SendStream`. cpal asserts at compile time that its
 stream is `Send` and `Sync` on every backend, and the wasm build compiles without the wrapper.
 
-### MS-AUDIO-12: iOS speaker override (open)
+### MS-AUDIO-12: iOS speaker override
 
-`configure_audio_session` calls `overrideOutputAudioPort:` with 1. The only values of
-`AVAudioSessionPortOverride` are 0 for none and the four-character code `spkr`, so the call
-should fail, and its result is ignored. Calls would then play through the earpiece of an
-iPhone. The same functions pass `&error`, a shared reference, for an out-pointer that
-Objective-C writes to. Both need an iOS device to check. The right value is also a product
-decision, because an override to the speaker takes audio away from connected headphones.
+**Mechanism.** `configure_audio_session` called `overrideOutputAudioPort:` with 1. The only
+values of `AVAudioSessionPortOverride` are 0 for none and the four-character code `spkr`, so
+iOS had nothing to act on, and the result was ignored. Calls then play through the earpiece of
+an iPhone. The commit that added the call, `ee8c98e0`, says that it "tries to override to
+speaker phone". The same functions passed `&error`, a shared reference, for a pointer that
+Objective-C writes to.
+
+**Fix.** `a4441454`. The session now sets the category option `DefaultToSpeaker`, and the
+error pointers are mutable. Apple recommends the option for a lasting choice, because a route
+change ends an override. The override would also take the audio away from connected headphones
+([override](https://developer.apple.com/documentation/avfaudio/avaudiosession/overrideoutputaudioport(_:)),
+[QA1754](https://developer.apple.com/library/archive/qa/qa1754/_index.html)).
+
+**Not verified.** The two functions compile for `aarch64-apple-ios-sim`. Nothing ran on a
+device. Apple's pages disagree about headphones: QA1754, the page on the override and the SDK
+header say that the option gives way to them, and
+[its own page](https://developer.apple.com/documentation/avfaudio/avaudiosession/categoryoptions-swift.struct/defaulttospeaker)
+says that it does not. A test on an iPhone should cover a call with and without a headset, and
+the echo that the other side hears from the speaker.
 
 ### MS-AUDIO-14: default device changes on Windows (open)
 
-WASAPI does not move a stream to the new default device. cpal reports `StreamInvalidated`,
-which means that the stream must be rebuilt, and the call ends. iOS reports the same after
-some route changes. Keeping the call needs code that reopens a stream during a call, which is
-a feature of its own. GLM pointed this out.
+**Mechanism.** cpal opens a default device through `DEVINTERFACE_AUDIO_RENDER` or
+`DEVINTERFACE_AUDIO_CAPTURE`. Microsoft documents that Windows moves such a stream to the new
+default device by itself since Windows 10 version 1607
+([automatic stream routing](https://learn.microsoft.com/en-us/windows/win32/coreaudio/automatic-stream-routing)).
+cpal 0.18.0 and 0.18.1 report `DeviceChanged` then. 0.18.2, which the app uses, reports
+`StreamInvalidated` and lets its stream go on, and the app ends the call. The unreleased part
+of cpal's changelog reverts that change "as it was misinformed". A user reported in
+[cpal #1183](https://github.com/RustAudio/cpal/pull/1183) that rerouting an output works on
+Windows 11.
 
+**What a fix takes.** A cpal that reports `DeviceChanged` again. `is_stream_diagnostic` already
+keeps the call then, so the app needs no change of its own for this. There are three ways to
+get it:
+
+1. Wait for the release after 0.18.2, which was not out on 2026-12-28. It also renames
+   `StreamTrait::play` and merges the callback types, so `cpal_host.rs`, `player.rs` and the
+   scripted device need changes.
+2. Pin cpal to a commit that is 0.18.2 with only that change reverted.
+3. Go back to 0.18.1, which loses other fixes of 0.18.2, among them a panic when a stream
+   whose device is lost is dropped.
+
+Ignoring `StreamInvalidated` on Windows is not safe, because cpal also reports it when Windows
+has taken the stream's resources away and the stream has ended. Whichever way is chosen, a
+Windows machine has to show that a call goes on when the default output and the default
+microphone change, also to a device with another sample rate. A device that the user selected
+does not move, and its loss still ends the call. GLM pointed out this gap.
 ### MS-AUDIO-15: extensible WAV formats
 
 ffmpeg and others write format code 0xFFFE for more than two channels and put the real code
@@ -211,6 +248,22 @@ found that reaches it.
 failed with NaN for all three gains.
 
 **Fix.** `488639fa`. The sound player refuses such a volume too.
+
+### MS-AUDIO-17: codec bits that peers refuse
+
+**Mechanism.** `CodecConfig::within_limits` clamped only the encoder effort. The number of
+residual bits went into the audio header as it was, and `AudioHeader::is_valid` refuses fewer
+than 2 or more than 8 on the other side. Rooms are not affected, because they use fixed codec
+options.
+
+**Trigger.** A stored setting outside the range. `loadCodecConfig` in the app passes it on
+unchecked, while the slider shows it clamped, so the user sees nothing wrong. The slider and
+the CLI set only valid values. The calls area found this by reading.
+
+**Reproduction.** `media::audio::tests::peers_accept_the_header_whatever_bits_the_frontend_sets`
+failed with NaN bits in the header.
+
+**Fix.** `a07964da`, in `types.rs`, which belongs to the video area.
 
 ## Candidates that are not findings
 
