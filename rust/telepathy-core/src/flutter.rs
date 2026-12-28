@@ -522,9 +522,10 @@ mod tests {
     /// The switches have the same type, so one that is connected to another's control compiles.
     #[tokio::test]
     async fn every_audio_setting_reaches_its_own_control() {
+        type Switch<'a> = (fn(&Telepathy, bool), &'a AtomicBool);
         let (telepathy, _events) = telepathy(loopback());
         let audio = &telepathy.handle.audio;
-        let switches: [(fn(&Telepathy, bool), &AtomicBool); 6] = [
+        let switches: [Switch; 6] = [
             (Telepathy::set_deafened, &audio.deafened),
             (Telepathy::set_muted, &audio.muted),
             (Telepathy::set_denoise, &audio.denoise),

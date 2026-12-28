@@ -361,23 +361,26 @@ async fn unanswered_offer_expires_and_tells_the_peer() {
 /// An offer that is kept after its end would expire a second time.
 #[tokio::test(flavor = "multi_thread")]
 async fn every_end_of_a_local_offer_forgets_it() {
+    type Answer = fn(VideoSessionId) -> VideoEnvelope;
     let mut call = Coordinator::connect().await;
     let mut video = CallVideo::new(&call.state.video, &call.config, &call.local, idle_port());
-    let unsupported = VideoRejectReason::UnsupportedCodec;
-    let answers: [(fn(VideoSessionId, VideoRejectReason) -> VideoEnvelope, _); 3] = [
+    let answers: [(Answer, VideoTerminalReason); 3] = [
         (
-            |session_id, reason| VideoEnvelope::seal(VideoControl::reject(session_id, reason)),
+            |session_id| {
+                let unsupported = VideoRejectReason::UnsupportedCodec;
+                VideoEnvelope::seal(VideoControl::reject(session_id, unsupported))
+            },
             VideoTerminalReason::Rejected,
         ),
         (
-            |session_id, _| {
+            |session_id| {
                 let stopped = VideoTerminalReason::Stopped;
                 VideoEnvelope::seal(VideoControl::stop(session_id, stopped))
             },
             VideoTerminalReason::Stopped,
         ),
         (
-            |session_id, _| newer_envelope(VideoControl::ready(session_id)),
+            |session_id| newer_envelope(VideoControl::ready(session_id)),
             VideoTerminalReason::Failed,
         ),
     ];
@@ -385,7 +388,7 @@ async fn every_end_of_a_local_offer_forgets_it() {
         let session_id = start(&mut video, call.peer, &mut call.control).await;
         assert!(video.offers.is_some());
 
-        video.receive(&answer(session_id, unsupported)).await;
+        video.receive(&answer(session_id)).await;
 
         assert!(video.offers.is_none(), "{reason:?}");
         let ended = terminal(&mut call.lifecycle, session_id).await;
