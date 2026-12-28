@@ -696,3 +696,16 @@ async fn reached(deadline: Option<Instant>) {
         None => std::future::pending().await,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_negotiation_that_found_its_session_stopped_ends_the_session() {
+        use OutgoingNegotiationOutcome::{CallEnded, HandshakeComplete, SessionStopped};
+        assert_eq!(SessionStopped.to_step(), SessionStep::Stop);
+        assert_eq!(CallEnded.to_step(), SessionStep::LegFinished);
+        assert_eq!(HandshakeComplete.to_step(), SessionStep::LegFinished);
+    }
+}

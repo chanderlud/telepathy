@@ -516,3 +516,22 @@ fn names_another_offer(message: &ProtocolMessage, offer_id: u64) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An offer that was over before its negotiation is routine traffic, so it does not
+    /// end the one leg of a room member's session.
+    #[test]
+    fn an_offer_that_was_over_counts_as_no_leg_and_only_a_stop_ends_the_session() {
+        use IncomingNegotiationOutcome::{
+            ContinueSession, HandshakeComplete, OfferOver, SessionLost, SessionStopped,
+        };
+        assert_eq!(SessionStopped.to_step(), SessionStep::Stop);
+        assert_eq!(OfferOver.to_step(), SessionStep::Continue);
+        for negotiated in [HandshakeComplete, SessionLost, ContinueSession] {
+            assert_eq!(negotiated.to_step(), SessionStep::LegFinished);
+        }
+    }
+}
