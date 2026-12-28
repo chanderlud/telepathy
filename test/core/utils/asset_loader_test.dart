@@ -109,8 +109,9 @@ void main() {
 
     final List<Future<void>> choices = <Future<void>>[
       updateDenoiseModel('Vanilla', telepathy),
-      updateDenoiseModel('Hogwash', telepathy),
     ];
+    await pumpEventQueue();
+    choices.add(updateDenoiseModel('Hogwash', telepathy));
     await pumpEventQueue();
     choices.add(updateDenoiseModel('Vanilla', telepathy));
     await pumpEventQueue();
