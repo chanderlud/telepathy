@@ -1,6 +1,7 @@
 //! Per-handle room admission, publication and teardown. The manager and
 //! controller share snapshots and signals, never the storage locks.
 use crate::internal::Result;
+use crate::internal::call::session_stopped_notice;
 use crate::internal::call::slot::{CallId, CallSlot, EndNotice, Exclusive};
 use crate::internal::error::ErrorKind;
 use crate::internal::media::CapturePlan;
@@ -217,34 +218,37 @@ impl RoomRegistry {
         self.reconcile.notified().await;
     }
 
+    /// Ends the room with the manager lifetime that served it. The frontend hears of it from
+    /// the controller, unless the user hung up before.
     pub(crate) async fn reset_active(&self) {
-        if let Some(state) = self.active.write().await.take() {
+        if let Some(state) = self.active.write().await.as_mut() {
+            state.stopped_with_manager = !state.cancel.is_cancelled();
             state.end_call.notify_one();
             state.cancel.cancel();
         }
     }
 
     pub(super) async fn finish(&self, generation: u64, owner: CallId, notice: Option<EndNotice>) {
-        self.clear_generation(generation).await;
+        let stopped_with_manager = self.clear_generation(generation).await;
+        let notice = notice.or_else(|| stopped_with_manager.then(session_stopped_notice));
         self.slot.end(owner, notice);
     }
 
-    async fn clear_generation(&self, room_generation: u64) {
-        {
-            let mut room_guard = self.active.write().await;
-            if room_guard
-                .as_ref()
-                .is_some_and(|state| state.identity.generation == room_generation)
-            {
-                let _ = room_guard.take();
-            } else {
-                info!(
-                    event = "room_state_take_skipped_stale_generation",
-                    room.generation = room_generation
-                );
-            }
+    /// Returns whether the room had ended with its manager lifetime.
+    async fn clear_generation(&self, room_generation: u64) -> bool {
+        let cleared = self
+            .active
+            .write()
+            .await
+            .take_if(|state| state.identity.generation == room_generation);
+        if cleared.is_none() {
+            info!(
+                event = "room_state_take_skipped_stale_generation",
+                room.generation = room_generation
+            );
         }
         self.request_reconcile();
+        cleared.is_some_and(|state| state.stopped_with_manager)
     }
 
     pub(crate) async fn dial_targets(
@@ -380,6 +384,8 @@ struct RoomState {
     capture: Arc<CapturePlan>,
 
     identity: RoomIdentity,
+
+    stopped_with_manager: bool,
 }
 
 impl RoomState {
@@ -464,6 +470,7 @@ impl PendingRoomJoin<'_> {
             end_call,
             capture,
             identity: self.identity,
+            stopped_with_manager: false,
         });
         self.published = true;
         pending.take();
@@ -889,6 +896,10 @@ mod tests {
         assert!(pin!(end_call.notified()).as_mut().poll(&mut cx).is_ready());
         rooms.reset_active().await;
         assert!(stop.is_cancelled());
+        assert!(
+            !rooms.clear_generation(generation).await,
+            "the user had hung up before the manager stopped"
+        );
         assert_eq!(rooms.current_generation().await, None);
     }
 

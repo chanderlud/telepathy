@@ -1,13 +1,13 @@
 use crate::common::{
     CallbackCapturingAudioHost, CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE,
     DeviceSelectionOperation, DeviceSelectionProbe, InputSampleRateGate, MOCK_DEVICE_ID,
-    OutputOpenGate, PendingAcceptProbe, RoomEventKind, StreamErrorProbe, TwoClientShutdownGuard,
-    assert_call_slot_idle, assert_room_event_sequence, assert_room_rejoin_sequence,
-    assert_slot_remains_outside_direct_call_states, build_client, build_client_with,
-    build_client_with_accept_probe, call_state_snapshot, init_test_tracing, log_lines_containing,
-    room_join_count, room_leave_count, shared_address_lookup, shared_relay_map,
-    simulated_stream_error, sorted_room_members, wait_for_call_ended_contains, wait_for_connected,
-    wait_for_initial_sessions, wait_for_log_line, wait_for_log_line_count,
+    ManagerLifecycle, OutputOpenGate, PendingAcceptProbe, RoomEventKind, StreamErrorProbe,
+    TwoClientShutdownGuard, assert_call_slot_idle, assert_room_event_sequence,
+    assert_room_rejoin_sequence, assert_slot_remains_outside_direct_call_states, build_client,
+    build_client_with, build_client_with_accept_probe, call_state_snapshot, init_test_tracing,
+    log_lines_containing, room_join_count, room_leave_count, shared_address_lookup,
+    shared_relay_map, simulated_stream_error, sorted_room_members, wait_for_call_ended_contains,
+    wait_for_connected, wait_for_initial_sessions, wait_for_log_line, wait_for_log_line_count,
     wait_for_no_extra_room_leave, wait_for_room_join_count, wait_for_room_leave_count,
     wait_for_sessions, wait_for_slot_idle, wait_for_slot_room_call, wait_for_stable_session_pair,
 };
@@ -4418,4 +4418,50 @@ async fn a_member_that_refuses_the_room_is_offered_it_again_with_a_growing_pause
     // The pauses double from 100 ms.
     assert!((3..=9).contains(&offers), "{offers} offers in 3 seconds");
     client.telepathy.shutdown().await;
+}
+/// The frontend shows a room until it hears that it has ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_that_ends_with_its_manager_lifetime_is_reported() {
+    init_test_tracing();
+    let states = Arc::new(Mutex::new(Vec::new()));
+    let key = SecretKey::generate();
+    let members = [key.public(), SecretKey::generate().public()];
+    let client = build_client_with(
+        shared_relay_map(),
+        key,
+        vec![],
+        &CodecConfig::new(true, true, 5.0),
+        MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        ),
+        states.clone(),
+        CallbackSpec {
+            lifecycle: ManagerLifecycle::Restartable,
+            ..Default::default()
+        },
+    )
+    .await;
+    client
+        .telepathy
+        .join_room(members.map(|member| member.to_string()).to_vec())
+        .await
+        .unwrap();
+    wait_for_slot_room_call(&client, "the room is joined").await;
+
+    client
+        .telepathy
+        .set_identity(&SecretKey::generate().to_bytes(), vec![])
+        .await
+        .unwrap();
+
+    wait_for_slot_idle(&client, "the room ends with the lifetime").await;
+    client.telepathy.shutdown().await;
+    let ended = call_state_snapshot(&states)
+        .iter()
+        .filter(|state| matches!(state, CallState::CallEnded(..)))
+        .count();
+    assert_eq!(ended, 1, "the room is reported once");
 }
