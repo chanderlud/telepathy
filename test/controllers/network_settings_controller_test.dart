@@ -1,3 +1,5 @@
+import 'dart:ui' show Color;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
@@ -6,6 +8,7 @@ import 'package:telepathy/controllers/network_settings_controller.dart';
 import 'package:telepathy/core/constants/network_constants.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/models/overlay_config.dart';
 
 const String _relay = 'https://relay-us.iroh.example/';
 const String _pkarr = 'https://pkarr.iroh.example/';
@@ -151,5 +154,71 @@ void main() {
         CodecConfig(enabled: true, vbr: false, residualBits: 6.5, vbrEffort: 6);
     expect(controller.codecConfig, expected);
     expect(await controller.loadCodecConfig(), expected);
+  });
+
+  test('codec values outside their range are brought to its nearest end',
+      () async {
+    controller.codecConfig = await controller.loadCodecConfig();
+    int notifications = 0;
+    controller.addListener(() => notifications++);
+
+    await controller.updateCodec(residualBits: 1.2, vbrEffort: -3);
+    expect(controller.codecConfig.residualBits, 2);
+    expect(controller.codecConfig.vbrEffort, 0);
+    await controller.updateCodec(residualBits: 2.04);
+    expect(controller.codecConfig.residualBits, 2);
+    await controller.updateCodec(residualBits: 8.6);
+    expect(controller.codecConfig.residualBits, 8);
+    await controller.updateCodec(residualBits: 7.96);
+    expect(controller.codecConfig.residualBits, 8);
+    expect(notifications, 4, reason: 'every change is announced');
+
+    await controller.updateCodec(enabled: false);
+    expect(controller.codecConfig.enabled, isFalse);
+    expect((await controller.loadCodecConfig()).enabled, isFalse);
+    expect((await controller.loadCodecConfig()).residualBits, 8);
+
+    // A stored effort from a version with more levels.
+    await options.setInt('codecVbrEffort', 99);
+    expect((await controller.loadCodecConfig()).vbrEffort, 6);
+  });
+
+  test('the overlay starts as the default one, and a saved one comes back',
+      () async {
+    final OverlayConfig fresh = await controller.loadOverlayConfig();
+    expect(fresh.enabled, isFalse);
+    expect((fresh.x, fresh.y, fresh.width, fresh.height), (0, 0, 600, 38));
+    expect(fresh.fontFamily, 'Inconsolata');
+    expect(fresh.fontHeight, 36);
+    expect(fresh.fontColor, const Color(0xFFFFFFFF));
+    expect(fresh.backgroundColor, const Color(0x80000000));
+
+    controller.overlayConfig = OverlayConfig(
+      enabled: true,
+      x: 120.5,
+      y: 48,
+      width: 640,
+      height: 44,
+      fontFamily: 'JetBrains Mono',
+      fontColor: const Color(0xFFE5E7EB),
+      fontHeight: 28,
+      backgroundColor: const Color(0xCC1E1B4B),
+    );
+    await controller.saveOverlayConfig();
+
+    final OverlayConfig saved = await controller.loadOverlayConfig();
+    expect(saved.enabled, isTrue);
+    expect((saved.x, saved.y, saved.width, saved.height), (120.5, 48, 640, 44));
+    expect(saved.fontFamily, 'JetBrains Mono');
+    expect(saved.fontHeight, 28);
+    expect(saved.fontColor, const Color(0xFFE5E7EB));
+    expect(saved.backgroundColor, const Color(0xCC1E1B4B));
+  });
+
+  test('a DNS section that was never switched on is left out', () async {
+    await options.setString('dnsEndpoint', '1.1.1.1:53');
+    await options.setString('dnsOriginDomain', 'dns.iroh.example.');
+
+    expect((await controller.loadNetworkSettings()).dns, isNull);
   });
 }

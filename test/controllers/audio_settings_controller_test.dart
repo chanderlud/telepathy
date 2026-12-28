@@ -32,6 +32,116 @@ void main() {
     return controller;
   }
 
+  test('nothing stored means the defaults, and loading announces them',
+      () async {
+    final controller =
+        AudioSettingsController(options: SharedPreferencesAsync());
+    var notifications = 0;
+    controller.addListener(() => notifications++);
+
+    await controller.init();
+
+    expect(controller.outputVolume, 0);
+    expect(controller.inputVolume, 0);
+    expect(controller.soundVolume, -10);
+    expect(controller.inputSensitivity, -16);
+    expect(controller.useDenoise, isTrue);
+    expect(controller.denoiseModel, 'Vanilla');
+    expect(controller.outputDeviceId, isNull);
+    expect(controller.inputDeviceId, isNull);
+    expect(notifications, 1);
+  });
+
+  test('a changed setting is announced, in use, and there after a restart',
+      () async {
+    final controller = await load();
+    var notifications = 0;
+    controller.addListener(() => notifications++);
+
+    /// Makes one change and returns the controller of the next start.
+    Future<AudioSettingsController> change(
+        Future<void> Function() update) async {
+      final int before = notifications;
+      await update();
+      expect(notifications, before + 1);
+      return load();
+    }
+
+    expect(
+        (await change(() => controller.updateOutputVolume(7.5))).outputVolume,
+        7.5);
+    expect(controller.outputVolume, 7.5);
+    expect(
+        (await change(() => controller.updateInputVolume(-3.25))).inputVolume,
+        -3.25);
+    expect(controller.inputVolume, -3.25);
+    expect(
+        (await change(() => controller.updateSoundVolume(12))).soundVolume, 12);
+    expect(controller.soundVolume, 12);
+    expect(
+        (await change(() => controller.updateInputSensitivity(31.5)))
+            .inputSensitivity,
+        31.5);
+    expect(controller.inputSensitivity, 31.5);
+    expect((await change(() => controller.updateUseDenoise(false))).useDenoise,
+        isFalse);
+    expect(controller.useDenoise, isFalse);
+    expect(
+        (await change(() => controller.setDenoiseModel('Hogwash')))
+            .denoiseModel,
+        'Hogwash');
+    expect(controller.denoiseModel, 'Hogwash');
+
+    final AudioSettingsController cleared =
+        await change(() => controller.setDenoiseModel(null));
+    expect(controller.denoiseModel, isNull);
+    expect(cleared.denoiseModel, 'Vanilla',
+        reason: 'no stored model is the built-in one at the next start');
+  });
+
+  test('a selected device is announced once, with its id and name', () async {
+    final controller = await load();
+    var notifications = 0;
+    controller.addListener(() => notifications++);
+
+    await controller.updateInputDevice(_usbMic.id, name: _usbMic.name);
+    expect(notifications, 1);
+    expect(controller.inputDeviceId, _usbMic.id);
+    expect(controller.inputDeviceName, _usbMic.name);
+    expect((await load()).inputDeviceId, _usbMic.id);
+
+    await controller.updateOutputDevice(_dac.id, name: _dac.name);
+    expect(notifications, 2);
+    expect(controller.outputDeviceId, _dac.id);
+    expect((await load()).outputDeviceId, _dac.id);
+
+    await controller.updateInputDevice(null);
+    expect(controller.inputDeviceName, isNull);
+    expect((await load()).inputDeviceId, isNull);
+    expect((await load()).inputDeviceName, isNull);
+  });
+
+  test('an output device that was renamed gets its new name, and only that',
+      () async {
+    final controller = await load();
+    await controller.updateOutputDevice(_dac.id, name: 'Modi (old name)');
+    await controller.updateInputDevice(_usbMic.id, name: _usbMic.name);
+    var notifications = 0;
+    controller.addListener(() => notifications++);
+
+    await controller.rememberDeviceNames(
+      inputDevices: const [_default, _usbMic],
+      outputDevices: const [_default, _dac],
+    );
+
+    expect(notifications, 1);
+    expect(controller.outputDeviceName, _dac.name);
+    expect(controller.inputDeviceName, _usbMic.name);
+    final reloaded = await load();
+    expect(reloaded.outputDeviceName, _dac.name);
+    expect(reloaded.inputDeviceName, _usbMic.name);
+  });
+
   test('selecting a device stores its name, and Default clears it', () async {
     final controller = await load();
 

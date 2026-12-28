@@ -139,6 +139,206 @@ void main() {
         reason: 'a send takes only the files it carried');
   });
 
+  test('one send at a time, and none outside a call', () {
+    int notifications = 0;
+    chat.addListener(() => notifications++);
+
+    final SendClaim? first = chat.beginSend();
+    expect(first, isNotNull);
+    expect(chat.sending, isTrue);
+    expect(notifications, 1);
+    expect(chat.beginSend(), isNull, reason: 'the first send is in flight');
+    expect(notifications, 1);
+
+    chat.endSend(first!);
+    expect(chat.sending, isFalse);
+    expect(notifications, 2);
+    chat.endSend(first);
+    expect(notifications, 2, reason: 'a claim ends once');
+
+    calls.endOfCall();
+    expect(chat.active, isFalse);
+    expect(chat.beginSend(), isNull, reason: 'no call to send in');
+    expect(chat.sending, isFalse);
+  });
+
+  test('news about the same call keeps its send, draft and generation',
+      () async {
+    await chat.addAttachment('scan.png', () => Stream<List<int>>.value(_png),
+        generation: chat.callGeneration);
+    final SendClaim claim = chat.beginSend()!;
+    final int generation = chat.callGeneration;
+    int notifications = 0;
+    chat.addListener(() => notifications++);
+
+    // The state of the call changes, but not the call.
+    calls.mute();
+    calls.setStatus('Active');
+
+    expect(chat.callGeneration, generation);
+    expect(chat.sending, isTrue);
+    expect(chat.attachments, hasLength(1));
+    expect(notifications, 0);
+
+    calls.endOfCall();
+    expect(chat.callGeneration, generation + 1);
+    expect(chat.sending, isFalse, reason: 'the send ended with its call');
+    expect(chat.attachments, isEmpty);
+    expect(notifications, 1);
+    chat.endSend(claim);
+    expect(notifications, 1, reason: 'the old claim is no longer held');
+
+    startCall(_ada);
+    expect(chat.callGeneration, generation + 2,
+        reason: 'the same contact calling again is another call');
+  });
+
+  test('a file read for a call that ended is dropped without a complaint',
+      () async {
+    final int generation = chat.callGeneration;
+    final StreamController<List<int>> read = StreamController<List<int>>();
+    final Future<bool> pending = chat
+        .addAttachment('scan.png', () => read.stream, generation: generation);
+    read.add(_png);
+    await pumpEventQueue();
+    calls.endOfCall();
+    read.add(_png);
+    await read.close();
+
+    expect(await pending, isTrue, reason: 'nothing is too large, so no error');
+    expect(chat.attachments, isEmpty);
+
+    startCall(_grace);
+    expect(
+        await chat.addAttachment(
+            'scan.png', () => Stream<List<int>>.value(_png),
+            generation: generation),
+        isTrue);
+    expect(chat.attachments, isEmpty,
+        reason: 'a file for the earlier call stays out of this one');
+  });
+
+  test('a file that does not fit beside the others is refused', () async {
+    Stream<List<int>> megabytes(int count) => Stream<List<int>>.fromIterable(
+        List<List<int>>.filled(count, Uint8List(1024 * 1024)));
+    Future<bool> attach(String name, Stream<List<int>> Function() read,
+            {int? size}) =>
+        chat.addAttachment(name, read,
+            generation: chat.callGeneration, size: size);
+
+    expect(await attach('holiday.mov', () => megabytes(7)), isTrue);
+    expect(chat.attachments, hasLength(1));
+
+    bool opened = false;
+    expect(
+        await attach('too-large.iso', () {
+          opened = true;
+          return megabytes(1);
+        }, size: 1024 * 1024),
+        isFalse);
+    expect(opened, isFalse, reason: 'the reported size already rules it out');
+
+    expect(await attach('wrong-size.iso', () => megabytes(1), size: 1), isFalse,
+        reason: 'what arrives is counted, whatever size was reported');
+    expect(await attach('unknown-size.iso', () => megabytes(1)), isFalse);
+    expect(chat.attachments, hasLength(1));
+
+    const int room = ChatStateController.maxDraftBytes - 7 * 1024 * 1024;
+    expect(
+        await attach(
+            'fits-exactly.bin', () => Stream<List<int>>.value(Uint8List(room)),
+            size: room),
+        isTrue);
+    expect(await attach('one-byte.bin', () => Stream<List<int>>.value([0])),
+        isFalse);
+    expect(chat.attachments, hasLength(2));
+  });
+
+  test('a sent message takes its own text and files out of the composer', () {
+    DraftAttachment draft(String name) => (name, _bytes(name), file: null);
+    void compose(String text, List<String> files) {
+      chat.messageInput.text = text;
+      chat.attachments
+        ..clear()
+        ..addAll(files.map(draft));
+    }
+
+    compose('On my way', <String>['a.txt', 'b.txt', 'c.txt']);
+    chat.messageSent(_sent('On my way'),
+        sentText: 'On my way',
+        sentAttachments: <DraftAttachment>[draft('a.txt'), draft('c.txt')]);
+    expect(chat.messageInput.text, isEmpty);
+    expect(
+        chat.attachments.map((DraftAttachment a) => a.$1), <String>['b.txt']);
+    expect(chat.messages.last.sent, isTrue);
+    expect(chat.messages.last.attachments.map((ChatAttachment a) => a.name),
+        <String>['a.txt', 'c.txt']);
+    expect(chat.messages.last.attachments.first.notSaved, isFalse);
+
+    // Typed on while the message was in flight.
+    compose('On my way — five minutes', <String>[]);
+    chat.messageSent(_sent('On my way'),
+        sentText: 'On my way', sentAttachments: <DraftAttachment>[]);
+    expect(chat.messageInput.text, ' — five minutes');
+    expect(chat.messageInput.selection.baseOffset, ' — five minutes'.length);
+
+    // Rewritten while the message was in flight.
+    compose('Running late', <String>[]);
+    chat.messageSent(_sent('On my way'),
+        sentText: 'On my way', sentAttachments: <DraftAttachment>[]);
+    expect(chat.messageInput.text, 'Running late');
+
+    // Only files were sent, and text was typed since.
+    compose('Here they are', <String>['a.txt']);
+    chat.messageSent(_sent(''),
+        sentText: '', sentAttachments: <DraftAttachment>[draft('a.txt')]);
+    expect(chat.messageInput.text, 'Here they are');
+    expect(chat.attachments, isEmpty);
+  });
+
+  test('the composer and the conversation can be cleared', () async {
+    await receive([message('Hello')]);
+    chat.messageInput.text = 'draft';
+    chat.attachments.add(('a.txt', _bytes('a'), file: null));
+    int notifications = 0;
+    chat.addListener(() => notifications++);
+
+    chat.clearInput();
+    expect(chat.messageInput.text, isEmpty);
+    expect(chat.attachments, isEmpty);
+    expect(chat.messages, hasLength(1), reason: 'the conversation stays');
+    expect(notifications, 1);
+
+    chat.messageInput.text = 'draft';
+    chat.clearState();
+    expect(chat.messages, isEmpty);
+    expect(chat.messageInput.text, isEmpty);
+    expect(notifications, 2);
+  });
+
+  test('a file is an image by its extension, in either case', () {
+    for (final String name in <String>[
+      'photo.png',
+      'PHOTO.PNG',
+      'scan.Jpeg',
+      'anim.gif',
+      'old.bmp',
+      'web.webp',
+      'fax.tiff',
+      'holiday.2026.jpg',
+    ]) {
+      expect(chat.isValidImageFormat(name), isTrue, reason: name);
+    }
+    for (final String name in <String>[
+      'notes.txt',
+      'photo.png.zip',
+      'archive.tar',
+      'README',
+    ]) {
+      expect(chat.isValidImageFormat(name), isFalse, reason: name);
+    }
+  });
+
   test('two messages with one attachment name get a file each', () async {
     await receive([
       message('Monday', attachments: [('notes.txt', _bytes('monday'))]),
