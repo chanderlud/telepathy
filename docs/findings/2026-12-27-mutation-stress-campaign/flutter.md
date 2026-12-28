@@ -6,10 +6,10 @@ Area `flutter` of the campaign of 2026-12-27. It covers every file under `lib/` 
 
 | | |
 | --- | --- |
-| Findings | 73 IDs. 55 are production bugs, all fixed with a test that failed before the fix. 18 are missing or weak tests, all closed with tests. |
-| Bugs of medium severity | 21. MS-FLUTTER-02, 03, 04, 05, 10, 11, 12, 30, 35, 40, 45, 48, 49, 52, 58, 62, 64, 65, 66, 67 and 70 |
+| Findings | 74 IDs. 56 are production bugs, all fixed with a test that failed before the fix. 18 are missing or weak tests, all closed with tests. |
+| Bugs of medium severity | 22. MS-FLUTTER-02, 03, 04, 05, 10, 11, 12, 30, 35, 40, 45, 48, 49, 52, 58, 62, 64, 65, 66, 67, 70 and 74 |
 | Bugs of low severity | 34. All others |
-| Security | No security finding. Hostile text and file names from a peer were put through the chat (MS-FLUTTER-29) and stored data was damaged on purpose (MS-FLUTTER-12, 27, 48, 57 and 73). |
+| Security | One finding, MS-FLUTTER-74. Hostile text and file names from a peer were put through the chat (MS-FLUTTER-29) and stored data was damaged on purpose (MS-FLUTTER-12, 27, 48, 57 and 73). |
 | Tests | 611 passed and 2 skipped at the base. 1,128 passed at `872a9d45`, and 14 more in Chrome. Line coverage of the files under `lib/` that are not generated went from 6,112 of 6,788 lines (90.0%) to 6,807 of 7,057 (96.5%). |
 | Mutants | 5,021 mutants that are not styling values. 356 do not compile, 3,708 of the other 4,665 are caught (79%), and 957 are open. The first pass at the base caught 1,966 of 4,007 (49%). Every open mutant has a class and a reason below. |
 | Accepted by the owner | Stored contacts and rooms that cannot be read are dropped by the next save. See the section on them. |
@@ -1160,6 +1160,25 @@ The order holds for writes, and not for operations that make several of them wit
 **Fix.** The numbers are brought within the limits when they are loaded, and the sliders use the same limits. The listen port, the volume of a contact and the screenshare options already agreed.
 
 **Correction (KIMI-FLUTTER-10).** `a64e22c4` left a finite overlay width or height of zero or less in place, and `main` gave it to the overlay window while the preview showed a box. Since `1491eff2` a size below one pixel becomes the default one. A negative place stays, because a screen can lie left of or above the main one. The cases are in `stored overlay numbers that cannot be drawn become the default ones`.
+
+### MS-FLUTTER-74. A block waits behind an earlier save
+
+| | |
+| --- | --- |
+| Kind | security |
+| Severity | medium |
+| Location | `blockPeer` and `unblockPeer` in `lib/controllers/profiles_controller.dart` |
+| Status | Fixed in `87e9cd88` |
+
+Found by a review on 2026-12-28, after `master` had been merged. The block list came with `2728c7c4` and was not part of the code this campaign started from.
+
+**Mechanism.** `blockPeer` told the backend in the queue that also holds every save of contacts, rooms and profiles. A save that did not end, for example because the system asks to unlock the keyring, kept the block from starting. The menu had shown the peer as blocked by then, while the backend still admitted it and left a running call or room connected. A phone app that was left at that moment lost the block, because an operation with several writes cannot start early.
+
+**Trigger.** A slow or stuck save of a contact or room, and then a block.
+
+**Reproduction.** `a slow save delays neither a block nor its way to the store` and `a block ahead of a waiting profile switch is for the first profile` in `profiles_controller_test.dart`. Both failed on the old code, where the backend had heard of no block.
+
+**Fix.** Changes to whom the backend admits have a queue of their own. A profile switch takes a turn there too, because it replaces the backend's block list, so a block still belongs to the profile it was made in. The block list and the contacts are saved as single writes, the block list first.
 
 ## Weak and missing tests
 
