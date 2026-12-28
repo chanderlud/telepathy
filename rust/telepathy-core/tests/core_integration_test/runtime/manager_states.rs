@@ -222,16 +222,16 @@ async fn a_manager_that_cannot_start_waits_longer_after_each_failure() {
     );
     handle.start_manager().await;
 
-    assert!(failures.wait_for_len(3).await, "the manager keeps trying");
+    let failed_three_times = failures.wait_for_len(3).await;
+    let stopped = timeout(Duration::from_secs(5), handle.shutdown()).await;
 
+    assert!(failed_three_times, "the manager gave up");
+    stopped.expect("shutdown ends the wait");
     let at = failures.snapshot();
     // Each wait counts from the start before it, which is a moment before its failure.
     let slack = Duration::from_millis(100);
     assert!(at[1] - at[0] > Duration::from_millis(500) - slack);
     assert!(at[2] - at[1] > Duration::from_millis(1_000) - slack);
-    timeout(Duration::from_secs(5), handle.shutdown())
-        .await
-        .expect("shutdown ends the wait");
 }
 
 #[tokio::test(flavor = "multi_thread")]

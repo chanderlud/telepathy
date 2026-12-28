@@ -593,8 +593,8 @@ async fn a_cancelled_join_returns_once_its_room_has_released_the_slot() {
 
     operation.cancel();
     let early = timeout(Duration::from_millis(200), &mut join_task).await;
-    assert!(early.is_err(), "the room still opens its microphone");
     input_open_gate.release();
+    assert!(early.is_err(), "the room still opened its microphone");
     let joined = timeout(ORPHAN_STEP_BOUND, join_task).await.unwrap();
 
     assert!(joined.unwrap().unwrap().is_none());
