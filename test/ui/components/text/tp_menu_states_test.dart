@@ -149,6 +149,20 @@ void main() {
     expect(focused(tester), 'Open');
   });
 
+  testWidgets('Up goes to the row above', (WidgetTester tester) async {
+    await show(tester, <Widget>[item('Open'), item('Copy'), item('Delete')]);
+    await openByKey(tester);
+    await press(tester, LogicalKeyboardKey.end);
+    expect(focused(tester), 'Delete');
+
+    await press(tester, LogicalKeyboardKey.arrowUp);
+    expect(focused(tester), 'Copy');
+    await press(tester, LogicalKeyboardKey.arrowUp);
+    expect(focused(tester), 'Open');
+    await press(tester, LogicalKeyboardKey.arrowUp);
+    expect(focused(tester), 'Delete');
+  });
+
   testWidgets('Down starts at the selected row of a menu opened by pointer',
       (WidgetTester tester) async {
     for (final int selected in <int>[0, 2]) {
@@ -282,6 +296,15 @@ void main() {
         reason: 'it keeps off a notch');
   });
 
+  testWidgets('a menu with room on both sides opens below',
+      (WidgetTester tester) async {
+    await show(tester, <Widget>[item('Copy')], alignment: Alignment.center);
+    await openByPointer(tester);
+
+    // The trigger is 40 px high, and the menu keeps 4 px off it.
+    expect(panel(tester).top, _screen.height / 2 + 24);
+  });
+
   testWidgets('a menu too tall for either side stays in the window',
       (WidgetTester tester) async {
     await show(tester, <Widget>[for (int i = 0; i < 8; i++) item('Row $i')],
@@ -290,6 +313,13 @@ void main() {
 
     expect(panel(tester).bottom, _screen.height - 8);
     expect(panel(tester).top, greaterThanOrEqualTo(8));
+    controller.close();
+
+    await show(tester, <Widget>[for (int i = 0; i < 40; i++) item('Row $i')],
+        safeArea: const FakeViewPadding(top: 24, bottom: 34));
+    await openByPointer(tester);
+    expect(panel(tester).top, 24 + 8);
+    expect(panel(tester).bottom, _screen.height - 34 - 8);
   });
 
   testWidgets('an open menu moves when the safe area changes',

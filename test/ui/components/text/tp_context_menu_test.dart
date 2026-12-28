@@ -231,6 +231,8 @@ void main() {
       final TpColors colors = TpThemeData.dark().colors;
       expect(tester.widget<Text>(find.text('Delete')).style!.color,
           colors.dangerText);
+      expect(tester.widget<Text>(find.text('Copy')).style!.color,
+          colors.textPrimary);
       expect(tester.widget<Text>(find.text('Open with…')).style!.color,
           colors.textDisabled);
     });

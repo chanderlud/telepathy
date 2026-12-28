@@ -132,6 +132,22 @@ void main() {
     }
   });
 
+  testWidgets('a floating label sits on the outline and inside the field',
+      (WidgetTester tester) async {
+    for (final String label in <String>['Name', 'Bind addresses, ' * 6]) {
+      final TextEditingController text = TextEditingController(text: '::1');
+      addTearDown(text.dispose);
+      await show(tester, TpTextField(label: label, controller: text));
+
+      final Rect field = tester.getRect(find.byType(TpTextField));
+      final Rect floating = tester.getRect(find.text(label));
+      expect(floating.center.dy, closeTo(field.top + 0.5, 0.5));
+      expect(floating.left, field.left + 14);
+      expect(floating.right, lessThanOrEqualTo(field.right - 13));
+      await tester.pumpWidget(const SizedBox());
+    }
+  }, variant: _desktop);
+
   testWidgets('hover shows on a field until it is disabled or focused',
       (WidgetTester tester) async {
     final TpColors colors = TpThemeData.dark().colors;
