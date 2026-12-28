@@ -718,6 +718,9 @@ def test_terminated_launcher_stops_its_tests_and_cleans_up(
             },
             stdout=subprocess.DEVNULL,
             stderr=stderr,
+            # A pytest that was started as a background job of a script ignores SIGINT,
+            # and bash cannot trap a signal that was ignored when it started.
+            preexec_fn=lambda: signal.signal(sent, signal.SIG_DFL),
         )
     try:
         deadline = time.monotonic() + 30
