@@ -2165,6 +2165,47 @@ async fn ms_calls_13_a_call_that_ends_on_an_unreadable_message_says_goodbye() {
     );
 }
 
+/// The peer hung up in the moment the app left the call over a message it could not read.
+/// The peer's goodbye arrives during the user's next call, which it must not end.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_13_a_goodbye_that_crosses_the_error_goodbye_leaves_the_next_call_ringing() {
+    /// `GoodbyeReason::None`.
+    const HUNG_UP: u32 = 3;
+    init_test_tracing();
+    let mut fixture = scripted_callee("Madis Kõiv", "Thandiwe Mokoena").await;
+    let caller = &fixture.caller;
+    caller.telepathy.start_call(&fixture.callee).await.unwrap();
+    let offer_id = next_offer(&mut fixture.recv).await;
+    send_scripted_control(&mut fixture.send, ScriptedControl::hello_ack(offer_id)).await;
+    wait_for_connected(&fixture.caller_states, "the call").await;
+    let no_message_has_this_tag = tokio_util::bytes::Bytes::from_static(&[0xff; 4]);
+    fixture.send.send(no_message_has_this_tag).await.unwrap();
+    let idle = || slot_state(caller) == CallSlotState::Idle;
+    assert!(
+        holds_within(idle, Duration::from_secs(5)).await,
+        "the unreadable message ends the call"
+    );
+
+    caller.telepathy.start_call(&fixture.callee).await.unwrap();
+    let next_offer_id = next_offer(&mut fixture.recv).await;
+    send_scripted_control(
+        &mut fixture.send,
+        ScriptedControl::Goodbye { reason: HUNG_UP },
+    )
+    .await;
+    send_scripted_control(&mut fixture.send, ScriptedControl::hello_ack(next_offer_id)).await;
+    let active = || slot_state(caller) == CallSlotState::ActiveDirect;
+    let answered = holds_within(active, Duration::from_secs(5)).await;
+    let slot = slot_state(caller);
+    caller.telepathy.shutdown().await;
+    fixture.endpoint.close().await;
+
+    assert!(
+        answered,
+        "the next call must start when the peer answers it, and its slot is {slot:?}"
+    );
+}
+
 /// The peer sends every message in an order no app does, with offer ids of its own, of
 /// the user's calls and of no call, while the user calls, accepts and hangs up. Whatever
 /// that leads to, a hang-up frees the call slot and the session still carries a call.
