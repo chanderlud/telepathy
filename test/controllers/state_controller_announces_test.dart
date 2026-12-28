@@ -218,6 +218,31 @@ void main() {
         reason: 'a settled request is no longer cancelled');
   });
 
+  test('a call that ends while its start request is out shows as ending', () {
+    state.setPendingContact(_zoe, FakeStartOperation());
+
+    expect(announced(state.endOfCall), 1);
+    expect(state.status, 'Ending');
+    expect(state.callLifecycle, CallLifecycle.ending);
+    expect(state.pendingContact, same(_zoe),
+        reason: 'its row keeps the control that cancels the request');
+
+    state.settleStart(null);
+    expect(state.status, 'Inactive');
+    expect(state.callLifecycle, CallLifecycle.idle);
+    expect(state.pendingContact, isNull);
+  });
+
+  test('the stream of failed shares ends with the controller', () async {
+    final StateController disposed = StateController();
+    final Future<List<VideoLifecycleEvent>> failures =
+        disposed.videoFailures.toList();
+
+    disposed.dispose();
+
+    expect(await failures, isEmpty);
+  });
+
   test('ending starts once, is announced, and drops the shares of the call',
       () {
     expect(state.beginCallEnding(), isFalse, reason: 'no call');
