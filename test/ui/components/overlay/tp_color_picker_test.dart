@@ -279,6 +279,41 @@ void main() {
         closeTo(hueBefore + 3.6, 0.5));
   });
 
+  testWidgets('a screen reader and the arrow keys step each control',
+      (WidgetTester tester) async {
+    final SemanticsHandle semantics = tester.ensureSemantics();
+    final _HarnessState state = await _pump(tester, const Color(0x80407F40));
+    HSVColor shown() => HSVColor.fromColor(state.color);
+    final HSVColor start = shown();
+
+    void step(String label, {required bool up}) {
+      final node = find.semantics.byLabel(label);
+      up ? tester.semantics.increase(node) : tester.semantics.decrease(node);
+    }
+
+    step('Opacity', up: true);
+    await tester.pump();
+    expect(shown().alpha, closeTo(start.alpha + 0.01, 0.003));
+    step('Opacity', up: false);
+    step('Opacity', up: false);
+    await tester.pump();
+    expect(shown().alpha, closeTo(start.alpha - 0.01, 0.003));
+
+    step('Hue', up: true);
+    await tester.pump();
+    expect(shown().hue, closeTo(start.hue + 3.6, 1));
+    step('Saturation and brightness', up: true);
+    await tester.pump();
+    expect(shown().saturation, closeTo(start.saturation + 0.01, 0.006));
+    expect(shown().value, closeTo(start.value + 0.01, 0.006));
+    step('Saturation and brightness', up: false);
+    step('Saturation and brightness', up: false);
+    await tester.pump();
+    expect(shown().saturation, closeTo(start.saturation - 0.01, 0.006));
+    expect(shown().value, closeTo(start.value - 0.01, 0.006));
+    semantics.dispose();
+  });
+
   testWidgets('exposes slider semantics with readable values',
       (WidgetTester tester) async {
     final SemanticsHandle handle = tester.ensureSemantics();

@@ -16,6 +16,7 @@ import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/models/index.dart';
 
 import '../support/native_rust_lib.dart';
+import '../support/refusing_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -483,6 +484,88 @@ void main() {
     await saved;
 
     expect(await fixture.options.getString('activeProfile'), 'beta');
+  });
+
+  test('deleting another profile leaves the active one in use', () async {
+    final fixture = await _fixture();
+    int notifications = 0;
+    fixture.controller.addListener(() => notifications++);
+
+    await fixture.controller
+        .removeProfile('gamma', telepathy: fixture.telepathy);
+
+    expect(fixture.controller.activeProfile, 'alpha');
+    expect(fixture.telepathy.commits, 0);
+    expect(fixture.controller.profiles.keys, <String>['alpha', 'beta']);
+    expect(notifications, 1);
+    expect(await fixture.options.getStringList('profileDeletionTombstones'),
+        isEmpty,
+        reason: 'nothing is left to clean up');
+  });
+
+  test('a profile stays when the backend refuses the one that replaces it',
+      () async {
+    final fixture = await _fixture();
+    fixture.telepathy.prepareError = StateError('in a call');
+
+    await expectLater(
+        fixture.controller.removeProfile('alpha', telepathy: fixture.telepathy),
+        throwsStateError);
+
+    expect(fixture.controller.activeProfile, 'alpha');
+    expect(fixture.controller.profiles, contains('alpha'));
+    expect(await fixture.storage.read(key: 'alpha-keypair'), isNotNull);
+    expect(
+        await fixture.options.getStringList('profilesV2'), contains('alpha'));
+  });
+
+  test('a profile stays when its deletion cannot be recorded', () async {
+    final RefusingPreferences store = RefusingPreferences();
+    SharedPreferencesAsyncPlatform.instance = store;
+    final fixture = await _fixture();
+    store.refused.add('profileDeletionTombstones');
+
+    await expectLater(
+        fixture.controller.removeProfile('gamma', telepathy: fixture.telepathy),
+        throwsA(isA<PlatformException>()));
+
+    expect(fixture.controller.profiles, contains('gamma'));
+    expect(await fixture.storage.read(key: 'gamma-keypair'), isNotNull,
+        reason: 'an interrupted deletion could not be finished later');
+  });
+
+  test('an unknown profile is neither opened nor deleted', () async {
+    final fixture = await _fixture();
+    int notifications = 0;
+    fixture.controller.addListener(() => notifications++);
+
+    await fixture.controller
+        .switchActiveProfile('nobody', telepathy: fixture.telepathy);
+    await fixture.controller
+        .switchActiveProfile('alpha', telepathy: fixture.telepathy);
+    await fixture.controller
+        .removeProfile('nobody', telepathy: fixture.telepathy);
+
+    expect(fixture.controller.activeProfile, 'alpha');
+    expect(fixture.controller.profiles, hasLength(3));
+    expect(notifications, 0);
+    expect(fixture.telepathy.commits, 0);
+    expect(await fixture.options.getStringList('profileDeletionTombstones'),
+        isEmpty);
+  });
+
+  test('a switch is announced when it starts and when it is over', () async {
+    final fixture = await _fixture();
+    final List<(String, bool)> announced = <(String, bool)>[];
+    fixture.controller.addListener(() => announced.add((
+          fixture.controller.activeProfile,
+          fixture.controller.isIdentitySwitchPending,
+        )));
+
+    await fixture.controller
+        .switchActiveProfile('beta', telepathy: fixture.telepathy);
+
+    expect(announced, <(String, bool)>[('alpha', true), ('beta', false)]);
   });
 
   test('startup uses index as tombstone authority', () async {

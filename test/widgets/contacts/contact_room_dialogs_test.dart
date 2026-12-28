@@ -286,6 +286,33 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
     });
 
+    testWidgets('of a room shows a room that takes its place',
+        (WidgetTester tester) async {
+      Room roomNamed(String name) => Room(
+          id: 'room-$name',
+          peerIds: const <String>['layout-peer-id', 'peer-ada'],
+          nickname: name);
+      final ValueNotifier<Room> room = ValueNotifier<Room>(roomNamed('Retro'));
+      addTearDown(room.dispose);
+      await pumpRow(
+        tester,
+        ValueListenableBuilder<Room>(
+          valueListenable: room,
+          builder: (_, Room shown, __) => RoomWidget(room: shown),
+        ),
+      );
+      room.value = roomNamed('Standup');
+      await tester.pump();
+      await tester.tap(find.text('Standup'));
+      await tester.pumpAndSettle();
+      expect(
+          tester
+              .widget<EditableText>(textFieldLabelled('Nickname'))
+              .controller
+              .text,
+          'Standup');
+    });
+
     testWidgets('shows a contact that takes its place',
         (WidgetTester tester) async {
       final FakeContact zoe =
@@ -407,6 +434,21 @@ void main() {
           isNot(contains('peer-grace-hopper')));
       expect(telepathy.stoppedSessions, ['peer-grace-hopper']);
       expect(find.text('Edit Contact'), findsNothing);
+    });
+
+    testWidgets('Cancel on the confirmation keeps the contact',
+        (WidgetTester tester) async {
+      await pumpRow(tester, ContactWidget(contact: grace));
+      await tester.tap(find.text(grace.nickname()));
+      await tester.pumpAndSettle();
+      await tester.tap(find.bySemanticsLabel('Delete contact icon'));
+      await tester.pumpAndSettle();
+      await tester.tap(buttonOf(find.text('Cancel')));
+      await tester.pumpAndSettle();
+
+      expect(telepathy.stoppedSessions, isEmpty);
+      expect(harness.profilesController.contacts.values, contains(grace));
+      expect(find.text('Edit Contact'), findsOneWidget);
     });
 
     testWidgets(

@@ -17,6 +17,7 @@ import 'package:telepathy/core/utils/console.dart';
 import '../support/mock_app.dart';
 import '../support/native_rust_lib.dart';
 import '../support/parked_preferences.dart';
+import '../support/refusing_preferences.dart';
 import '../support/ringtone_files.dart';
 
 /// Accepts only the ringtones the core accepts: SEA files.
@@ -446,6 +447,21 @@ void main() {
 
     expect(preferences.customRingtoneFile, wav.path);
     expect(await preferences.options.getString('customRingtoneFile'), wav.path);
+  });
+
+  test('a ringtone whose setting cannot be removed stays in use', () async {
+    final RefusingPreferences store = RefusingPreferences();
+    SharedPreferencesAsyncPlatform.instance = store;
+    final PreferencesController preferences = await start();
+    await preferences.selectCustomRingtone(wav.path, telepathy);
+    store.refused.add('customRingtoneFile');
+
+    await expectLater(preferences.clearCustomRingtone(telepathy),
+        throwsA(isA<PlatformException>()));
+
+    expect(preferences.customRingtoneFile, wav.path);
+    expect(telepathy.customRingtones.last, isNotNull);
+    expect(stored.existsSync(), isTrue);
   });
 
   test('choosing and removing a ringtone is announced once it is done',

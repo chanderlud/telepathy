@@ -118,6 +118,12 @@ void main() {
       expect((await _start(<String>['work', 'travel'])).activeProfile, 'work');
     });
 
+    test('of two profiles with one name, the first is opened', () async {
+      await _saveProfile('travel', nickname: 'Zoë at work', key: 3);
+
+      expect((await _start(<String>['Zoë at work'])).activeProfile, 'work');
+    });
+
     test('a name on the command line that fits no profile changes nothing',
         () async {
       await options.setString('activeProfile', 'work');
@@ -390,6 +396,27 @@ void main() {
               (await _storage.read(key: '${controller.activeProfile}-$name'))!)
           as Map<String, dynamic>;
     }
+
+    test('to the list of rooms or contacts is saved by itself', () async {
+      Future<Object?> onDisk(String name) async {
+        await pumpEventQueue();
+        final String? text =
+            await _storage.read(key: '${controller.activeProfile}-$name');
+        return (jsonDecode(text!) as Map<String, dynamic>).keys.toList();
+      }
+
+      final Room room = controller.addRoom(
+          'Friday Retro', <String>[generateKeys().$1, controller.peerId]);
+      expect(await onDisk('rooms'), <String>[room.id]);
+      controller.removeRoom(room);
+      expect(await onDisk('rooms'), isEmpty);
+
+      final Contact contact = controller
+          .addContact('Zoë Müller', generateKeys().$1, telepathy: telepathy);
+      expect(await onDisk('contacts'), <String>[contact.id()]);
+      controller.removeContact(contact);
+      expect(await onDisk('contacts'), isEmpty);
+    });
 
     test('to the rooms is announced and saved', () async {
       final List<String> members = <String>[

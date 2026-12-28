@@ -15,6 +15,7 @@ import 'package:telepathy/screens/settings/sections/networking.dart';
 import 'package:telepathy/ui/ui.dart';
 
 import '../../../support/control_finders.dart';
+import '../../../support/refusing_preferences.dart';
 import '../../../support/test_page.dart';
 
 void main() {
@@ -363,6 +364,28 @@ void main() {
       expect(find.text('Save Changes'), findsNothing);
     }
     expect(telepathy.applied, isEmpty);
+  }, skip: kIsWeb);
+
+  testWidgets('settings that cannot be stored say so and stay unsaved',
+      (WidgetTester tester) async {
+    SharedPreferencesAsyncPlatform.instance = RefusingPreferences()
+      ..refused.add('listenPort');
+    final telepathy = _FakeTelepathy();
+    await tester.pumpNetworkSettings(
+      controller: _controller(),
+      stateController: StateController(),
+      telepathy: telepathy,
+    );
+    await tester.enterText(textFieldLabelled('Listen Port'), '40199');
+    await tester.pump();
+    await tester.tap(buttonOf(find.text('Save Changes')));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Failed to save or apply network settings'),
+        findsOneWidget);
+    expect(telepathy.applied, isEmpty);
+    expect(tester.getSemantics(buttonOf(find.text('Save Changes'))),
+        isEnabledControl(true));
   }, skip: kIsWeb);
 
   testWidgets('a second save while one runs is ignored',
