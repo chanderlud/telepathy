@@ -83,6 +83,9 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
     var encoders = _capabilities?.encoders() ?? [];
     var devices = _capabilities?.devices() ?? [];
     final canCapture = devices.isNotEmpty && encoders.isNotEmpty;
+    // A finished save fills the form again, so nothing can be chosen while the
+    // backend checks one.
+    final bool canEdit = canCapture && !_loading;
 
     double width = widget.constraints.maxWidth < 650
         ? widget.constraints.maxWidth
@@ -116,7 +119,7 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
           children: [
             TpSelect<String>(
               label: 'Encoder',
-              enabled: canCapture,
+              enabled: canEdit,
               items: encoders
                   .map((d) => TpSelectItem(value: d, label: d))
                   .toList(),
@@ -134,7 +137,7 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
             ),
             TpSelect<String>(
               label: 'Capture Device',
-              enabled: canCapture,
+              enabled: canEdit,
               items:
                   devices.map((d) => TpSelectItem(value: d, label: d)).toList(),
               value: _recordingConfig?.device() ?? devices.firstOrNull,
@@ -154,7 +157,7 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
         const SizedBox(height: 20),
         TpSelect<String>(
           label: 'Framerate (FPS)',
-          enabled: canCapture,
+          enabled: canEdit,
           items: const [
             TpSelectItem(value: '15', label: '15 FPS'),
             TpSelectItem(value: '30', label: '30 FPS'),
@@ -189,7 +192,7 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
               value: bitrateValue,
               label: '${(bitrateValue / 1000000).round()}mbps',
               semanticLabel: 'Bitrate',
-              onChanged: !canCapture
+              onChanged: !canEdit
                   ? null
                   : (double value) {
                       final int newBitrate = value.round();
@@ -208,7 +211,7 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
         const SizedBox(height: 20),
         TpButton(
             label: _loading ? 'Verifying' : 'Save',
-            onPressed: !canCapture || _temporaryConfig == null || _loading
+            onPressed: !canEdit || _temporaryConfig == null
                 ? null
                 : () async {
                     if (_loading) return;

@@ -364,6 +364,31 @@ void main() {
           semanticsLabelled('Framerate (FPS)'), isSemantics(value: '60 FPS'));
     });
 
+    testWidgets('locks the form until the backend has answered',
+        (tester) async {
+      await open(tester);
+      config.verifying = Completer<void>();
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+
+      void expectLocked(bool locked) {
+        for (final String label in <String>[
+          'Encoder',
+          'Capture Device',
+          'Framerate (FPS)',
+        ]) {
+          expect(semanticsLabelled(label), isEnabledControl(!locked),
+              reason: label);
+        }
+        expect(tester.getSemantics(findSlider()), isEnabledControl(!locked));
+      }
+
+      expectLocked(true);
+      config.verifying!.complete();
+      await tester.pumpAndSettle();
+      expectLocked(false);
+    });
+
     testWidgets('says why the backend refused, and can be pressed again',
         (tester) async {
       await open(tester);
