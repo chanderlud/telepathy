@@ -252,8 +252,9 @@ class NetworkSettingsController with ChangeNotifier {
         backgroundColor: Color(await options.getInt('overlayBackgroundColor') ??
             defaultOverlayFontBackgroundColor),
       );
-    } catch (error) {
-      // A value of another type fails its cast.
+    } on TypeError catch (error) {
+      // Only a stored value of another type is damaged. After a failed read,
+      // the next save would replace a good overlay by the default one.
       DebugConsole.warn('invalid overlay config format: $error');
 
       return OverlayConfig(

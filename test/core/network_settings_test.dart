@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
@@ -144,6 +145,37 @@ void main() {
     expect(controller.overlayConfig.x, defaultOverlayX);
     expect(controller.overlayConfig.fontHeight, defaultOverlayFontHeight);
   });
+
+  test('an overlay the store cannot read right now is not taken for damaged',
+      () async {
+    final _BusyPreferences store = _BusyPreferences();
+    SharedPreferencesAsyncPlatform.instance = store;
+    final NetworkSettingsController controller =
+        NetworkSettingsController(options: SharedPreferencesAsync());
+    addTearDown(controller.dispose);
+    await SharedPreferencesAsync().setDouble('overlayX', 44);
+    store.busy = true;
+
+    await expectLater(
+        controller.loadOverlayConfig(), throwsA(isA<PlatformException>()));
+
+    store.busy = false;
+    expect((await controller.loadOverlayConfig()).x, 44);
+  });
+}
+
+/// Preferences whose file another process holds while [busy].
+final class _BusyPreferences extends InMemorySharedPreferencesAsync {
+  _BusyPreferences() : super.empty();
+
+  bool busy = false;
+
+  @override
+  Future<double?> getDouble(
+      String key, SharedPreferencesOptions options) async {
+    if (busy) throw PlatformException(code: 'busy');
+    return super.getDouble(key, options);
+  }
 }
 
 /// Loads [stored] as the app does, and returns what the core uses.
