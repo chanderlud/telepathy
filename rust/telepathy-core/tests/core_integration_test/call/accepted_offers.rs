@@ -866,6 +866,35 @@ async fn another_offer_is_refused_while_the_accepted_call_still_connects() {
     call.shut_down().await;
 }
 
+/// The call on the replaced session takes longer to stop than the offer on the new
+/// session waits for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_that_waits_too_long_for_the_replaced_sessions_call_hears_busy() {
+    /// `SUPERSEDED_CALL_RELEASE_TIMEOUT` in `session/negotiation/incoming.rs`.
+    const RELEASE_WAIT: Duration = Duration::from_secs(2);
+    let closing = OutputOpenGate::default();
+    let mut call =
+        ScriptedCall::accepted_with(audio_host().with_input_close_gate(closing.clone())).await;
+    call.replace_session().await;
+    let entered = closing.clone();
+    tokio::task::spawn_blocking(move || entered.wait_until_entered())
+        .await
+        .unwrap();
+
+    call.send(ScriptedControl::hello(OFFER)).await;
+    let offered = Instant::now();
+    let answer = read_scripted_control_within(&mut call.recv, RELEASE_WAIT + PROMPTLY).await;
+    let waited = offered.elapsed();
+    closing.release();
+
+    assert_eq!(answer, Some(ScriptedControl::Busy { offer_id: OFFER }));
+    assert!(
+        waited >= RELEASE_WAIT - Duration::from_millis(200),
+        "the offer waits for the call before it hears busy: {waited:?}"
+    );
+    call.shut_down().await;
+}
+
 /// The controller has stopped listening and the call is not held yet.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hang_up_between_losing_the_session_and_the_hold_ends_the_call() {

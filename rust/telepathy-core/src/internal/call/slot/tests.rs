@@ -1156,3 +1156,23 @@ fn a_lease_holds_the_slot_until_it_is_dropped_and_frees_no_later_owner() {
     drop(lease);
     assert_eq!(slot.current(), CallSlotState::RoomCall);
 }
+
+/// The peer moves on to another offer while its prompts are paused. The prompt that rang
+/// closes, and the new offer gets neither a prompt nor the slot.
+#[tokio::test(start_paused = true)]
+async fn an_offer_of_a_paused_peer_still_closes_the_prompt_it_replaces() {
+    let mut callee = Callee::new();
+    callee.ring(OFFER);
+    callee.ring(OFFER + 1);
+    let third = callee.ring(OFFER + 2);
+    settle_tasks().await;
+
+    let claim = callee.offer(OFFER + 3, Uuid::new_v4());
+
+    assert!(matches!(claim, IncomingClaim::Paused));
+    assert_eq!(callee.slot.current(), CallSlotState::Idle);
+    assert!(third.outcome.await.is_err());
+    assert!(callee.heard.is_closed(third.call));
+    assert_eq!(callee.heard.prompts_shown(), 3);
+    assert_eq!(callee.ends_heard(), 0);
+}
