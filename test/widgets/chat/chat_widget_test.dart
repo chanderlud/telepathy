@@ -86,6 +86,33 @@ void main() {
     expect(preview, findsNothing);
   });
 
+  testWidgets('a message with as many files as it can carry can be sent',
+      (WidgetTester tester) async {
+    final ChatStateController chat = await _pumpChat(tester);
+    for (int i = 1; i <= ChatStateController.maxDraftFiles; i++) {
+      await chat.addAttachment(
+        'Hafenrundfahrt Hamburg, Speicherstadt $i.jpg',
+        () => Stream<List<int>>.value(_png),
+        generation: chat.callGeneration,
+      );
+    }
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    final Finder messages = find.textContaining('the view from the pier');
+    expect(messages.hitTestable(), findsOneWidget,
+        reason: 'the conversation keeps some of the panel');
+    expect(find.bySemanticsLabel('Send message').hitTestable(), findsOneWidget);
+
+    final Finder last = find.bySemanticsLabel(
+        RegExp('Remove attachment Hafenrundfahrt Hamburg, Speicherstadt 50-'));
+    await tester.ensureVisible(last);
+    await tester.pumpAndSettle();
+    await tester.tap(last);
+    await tester.pumpAndSettle();
+    expect(chat.attachments, hasLength(49));
+  });
+
   testWidgets(
       'right-clicking an attachment opens its menu, which a click '
       'elsewhere closes', (WidgetTester tester) async {

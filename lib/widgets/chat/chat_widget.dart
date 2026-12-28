@@ -109,6 +109,20 @@ class ChatWidgetState extends State<ChatWidget> {
   Widget build(BuildContext context) {
     final chatStateController = context.watch<ChatStateController>();
 
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) =>
+          _buildPanel(context, chatStateController,
+              maxDraftHeight: constraints.maxHeight / 3),
+    );
+  }
+
+  /// Files waiting to be sent scroll above [maxDraftHeight], so that many of
+  /// them leave room for the messages and the text field.
+  Widget _buildPanel(
+    BuildContext context,
+    ChatStateController chatStateController, {
+    required double maxDraftHeight,
+  }) {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -131,9 +145,14 @@ class ChatWidgetState extends State<ChatWidget> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              SelectedAttachments(
-                attachments: chatStateController.attachments,
-                onRemove: chatStateController.removeAttachment,
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: maxDraftHeight),
+                child: SingleChildScrollView(
+                  child: SelectedAttachments(
+                    attachments: chatStateController.attachments,
+                    onRemove: chatStateController.removeAttachment,
+                  ),
+                ),
               ),
               const SizedBox(height: 7),
               Container(
