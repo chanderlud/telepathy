@@ -17,12 +17,12 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Graphics::GdiPlus::{
     GdipCreateBitmapFromScan0, GdipCreateFont, GdipCreateHBITMAPFromBitmap, GdipCreateSolidFill,
-    GdipDeleteBrush, GdipDeleteFont, GdipDeleteGraphics, GdipDeleteStringFormat, GdipDisposeImage,
-    GdipDrawString, GdipFillRectangle, GdipGetFontCollectionFamilyList,
-    GdipGetImageGraphicsContext, GdipMeasureString, GdipNewPrivateFontCollection,
-    GdipPrivateAddMemoryFont, GdipSetTextRenderingHint, GdipStringFormatGetGenericDefault,
-    GdiplusStartup, GdiplusStartupInput, GpFont, GpFontCollection, GpFontFamily, GpGraphics,
-    GpStringFormat, RectF, TextRenderingHint, Unit,
+    GdipDeleteBrush, GdipDeleteFont, GdipDeleteGraphics, GdipDeletePrivateFontCollection,
+    GdipDeleteStringFormat, GdipDisposeImage, GdipDrawString, GdipFillRectangle,
+    GdipGetFontCollectionFamilyList, GdipGetImageGraphicsContext, GdipMeasureString,
+    GdipNewPrivateFontCollection, GdipPrivateAddMemoryFont, GdipSetTextRenderingHint,
+    GdipStringFormatGetGenericDefault, GdiplusStartup, GdiplusStartupInput, GpFont,
+    GpFontCollection, GpFontFamily, GpGraphics, GpStringFormat, RectF, TextRenderingHint, Unit,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleA;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -295,6 +295,7 @@ unsafe fn load_font() -> Option<FontFamily> {
         let status = GdipPrivateAddMemoryFont(collection, bytes, FONT_BYTES.len() as i32);
         if status.0 != 0 {
             error!("failed to add memory font: {}", status.0);
+            GdipDeletePrivateFontCollection(&mut collection);
             return None;
         }
 
@@ -303,8 +304,10 @@ unsafe fn load_font() -> Option<FontFamily> {
         let status = GdipGetFontCollectionFamilyList(collection, &mut families, &mut found);
         if status.0 != 0 || found == 0 {
             error!("failed to retrieve font family {}", status.0);
+            GdipDeletePrivateFontCollection(&mut collection);
             return None;
         }
+        // The family needs its collection, so both stay for as long as the process runs.
         Some(FontFamily(families[0]))
     }
 }
