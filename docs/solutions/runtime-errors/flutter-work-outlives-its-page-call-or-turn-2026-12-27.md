@@ -76,8 +76,8 @@ Each of these waited on something outside the widget tree and then acted as if n
 - **Let one place report the end of an operation.** A sound test reports its own end. End Test only asks the backend to stop it.
 - **Fix the race in every copy.** The three hang-up buttons each repeated the code of the call-ended sound. They now share `endCallOnScreen`.
 - **Drain the queues before the process ends.** Each settings controller has a `settled` that completes once its changes are written. The first close of the window waits for them, with a limit.
-- **On a phone, hand the queue over when the app leaves the front.** `TurnQueue.startWaiting` starts the waiting writes at once and runs each again in its turn. Only an operation that writes a whole value can be marked `repeatable`.
-- **Number the choices when only the last one counts.** `AudioSettingsController` drops a noise suppression model that has loaded after a newer choice.
+- **On a phone, hand the queue over when the app leaves the front.** `TurnQueue.startWaiting` starts the waiting writes at once and in their order, and each runs once. This is safe only for a single write to a store that carries writes out in the order it gets them, which is what `mayStartEarly` states. The stores on Android and iOS do. The secure storage of a browser and the files on a desktop do not. MS-FLUTTER-70 says how that was checked, and an update of the storage plugins has to be checked again. An operation with several writes has to be split, because the later ones go out only after a reply.
+- **Number the choices when only the last one counts.** `AudioSettingsController` drops a noise suppression model that has loaded after a newer choice. A failed choice goes back only while it is the latest, and only once the earlier changes have reached the backend.
 
 ## Tests
 
@@ -90,4 +90,4 @@ Each reproduction holds the awaited step open with a `Completer`, makes the chan
 - A controller method that reads and replaces a file, a setting and backend state in several steps needs one queue for all of its callers. A flag in a widget's State guards only that State.
 - Give the backend a live value first and save it afterwards. A failed save then costs the setting at the next start and nothing during the call.
 - To show that two operations take turns, assert on something the second one does with no wait before it. A removal that has not cleared its setting while the first operation is out proves the turn. A timeout proves only that the second one was slow.
-- Test a setting with a store that finishes writes in the order the test picks. `test/support/parked_preferences.dart` holds each write until the test lets it through.
+- Test a setting with a store that finishes writes in the order the test picks. `test/support/parked_preferences.dart` holds each write until the test lets it through. Finish them in the order a real store would. Two rounds of code went into guarding a phone against an order that its store cannot produce.

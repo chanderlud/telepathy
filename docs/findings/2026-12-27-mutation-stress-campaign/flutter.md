@@ -6,12 +6,13 @@ Area `flutter` of the campaign of 2026-12-27. It covers every file under `lib/` 
 
 | | |
 | --- | --- |
-| Findings | 39 IDs. 21 are production bugs, all fixed with a test that failed before the fix. 18 are missing or weak tests, all closed with tests. |
-| Bugs of medium severity | MS-FLUTTER-02, 03, 04, 05, 10, 11, 12, 30 and 35 |
-| Bugs of low severity | MS-FLUTTER-01, 06, 07, 08, 09, 13, 14 and 18 to 22 |
-| Security | No security finding. Hostile text and file names from a peer were put through the chat (MS-FLUTTER-29) and stored data was damaged on purpose (MS-FLUTTER-12, 27). |
-| Tests | 611 passed and 2 skipped at the base. 830 passed and 2 skipped now. Line coverage of the files under `lib/` that are not generated went from 6,112 of 6,788 lines (90.0%) to 6,466 of 6,838 (94.6%). |
-| Mutants | 4,970 mutants. 1,959 were caught in the first pass and 568 more by the end, 7 timed out, 318 do not compile, 624 are styling values that did not run, and 1,473 are open. Every open mutant has a class and a reason below. |
+| Findings | 73 IDs. 55 are production bugs, all fixed with a test that failed before the fix. 18 are missing or weak tests, all closed with tests. |
+| Bugs of medium severity | 21. MS-FLUTTER-02, 03, 04, 05, 10, 11, 12, 30, 35, 40, 45, 48, 49, 52, 58, 62, 64, 65, 66, 67 and 70 |
+| Bugs of low severity | 34. All others |
+| Security | No security finding. Hostile text and file names from a peer were put through the chat (MS-FLUTTER-29) and stored data was damaged on purpose (MS-FLUTTER-12, 27, 48, 57 and 73). |
+| Tests | 611 passed and 2 skipped at the base. 1,128 passed at `872a9d45`, and 14 more in Chrome. Line coverage of the files under `lib/` that are not generated went from 6,112 of 6,788 lines (90.0%) to 6,807 of 7,057 (96.5%). |
+| Mutants | 5,021 mutants that are not styling values. 356 do not compile, 3,708 of the other 4,665 are caught (79%), and 957 are open. The first pass at the base caught 1,966 of 4,007 (49%). Every open mutant has a class and a reason below. |
+| Waiting for the owner | What to do with stored contacts and rooms that cannot be read. See the section on them. |
 
 The fixes are also described in two notes under `docs/solutions/`. [Flutter work that finishes after its page, its call or its turn](../../solutions/runtime-errors/flutter-work-outlives-its-page-call-or-turn-2026-12-27.md) covers the races. [Flutter boundaries, orderings and long names that no test reached](../../solutions/ui-bugs/flutter-boundaries-orderings-and-long-names-2026-12-27.md) covers the rest.
 
@@ -19,7 +20,7 @@ The fixes are also described in two notes under `docs/solutions/`. [Flutter work
 
 **Baseline.** `flutter test --coverage --concurrency=6` at `a485f97b` gave 611 passed and 2 skipped in 4 min 36 s, with 6,112 of 6,788 lines covered (90.0%).
 
-**Mutation.** Dart has no maintained mutation tool, so a script did the work. It is kept outside the repository. It blanks comments and strings, generates one mutant per place and operator, writes it into a copy of the worktree, and runs `flutter test --fail-fast` on the test files that cover the mutated line according to a coverage map with one entry per test file. A mutant that does not compile is unviable. A run that exceeds four times the usual time of its tests is a timeout.
+**Mutation.** Dart has no maintained mutation tool, so a script did the work. It is kept outside the repository. It blanks comments and strings and generates one mutant per place and operator. It compiles each mutant once and runs every test file that reaches the mutated line, according to a coverage map with one entry per test file. A failure counts when an earlier run saw the same file catch that mutant, or when the file fails again alone. A mutant that does not compile is unviable. A run far beyond the usual time of its tests is a timeout, which counts as caught.
 
 | Operator | Change |
 | --- | --- |
@@ -31,183 +32,176 @@ The fixes are also described in two notes under `docs/solutions/`. [Flutter work
 | `del-stmt`, `del-assign`, `del-jump` | A statement, an assignment, or a `return`, `break` or `continue` removed |
 | `unawait` | An `await` removed |
 
-The files ran in four groups.
+**First pass.** It ran at the base and caught 1,966 of the 4,007 mutants that it could judge (49%). It tried only the closest test files for the design system.
 
-| Group | Files | Tests per mutant |
-| --- | --- | --- |
-| 1 | Controllers, the core event handler, utilities, models and constants | The five test files closest to the line, then every other test file that covers it |
-| 2 | Widgets, the home page and `app.dart` | As group 1 |
-| 3 | `lib/screens/settings/**` | As group 1 |
-| 4 | `lib/ui/**`, the mock backend, the entry points and the index files | The closest test files only, six at first and three for the second half. No number, arithmetic, boolean or await operators. |
+**Second pass.** It ran every mutant that is not a styling value against every test that reaches it, at `214cd415`. Tests were then written for the survivors that a user could notice, and the bugs found on the way were fixed.
 
-A number inside a padding, a size, a radius or a color counts as a styling value. One in eight of them ran.
+**Run in between.** A run at `52ca4474` was stopped after 2,161 of 3,378 mutants, when the review asked for further changes. Its results count on the same terms as those of the second pass.
 
-**Last pass.** After the tests of this campaign were written, every mutant of groups 1 to 3 that was still open ran again. It was mapped onto the final source by the text of its line and met the test files that changed after it had survived, three at most. Mutants on lines that a fix added or changed met the normal selection. Group 4 ran last, against the final tests, and had no second pass.
+**Last pass.** It ran in two steps. At `1491eff2` a caught mutant kept its result when its file was still the same as in the second pass, and in a changed file every mutant was judged again. An open mutant met every test file that it had not met before or that had changed since. In `lib/ui/` it met only those that changed themselves, to keep the pass short. 1,145 mutants had to run. Two tests were improved after that, and the two mutants they are for were run again. At `ed8f37eb`, the last commit that changes the app, all 744 mutants of the six files it changes and of `app.dart` were judged once more. One of them led to the test in `872a9d45` and was run again with it. The pass assumes that a test which did not change still passes on a mutant that it passed on before.
 
-**Faults of the tool.** Three faults were found and corrected during the campaign. In groups 1 and 2 the first pass called a line untested when the coverage map had no entry for exactly that line. All 372 mutants reported that way ran again with the nearest covered line, and 227 of them were covered after all. For a short time two runners of group 4 shared their working copies. Every result from that time was dropped and run again. The first pass of group 2 chose its tests from a coverage map made at the base, so test files that the campaign had added by then were not tried. The last pass therefore ran the open mutants of group 2 against every test file changed since the base.
+**Styling values.** A number inside a padding, a size, a radius or a color counts as a styling value. There are 717. 21 of them ran in the second pass, and the first pass had tried one in eight. The rest were left out. 5 are caught, 0 do not compile and 16 survived.
+
+**Browser.** 64 mutants lie in files that only the web build uses or on lines with `kIsWeb`. They ran in Chrome against the three browser suites. 32 are caught there and 5 do not compile.
+
+**Faults of the tool.** These were found and corrected, and every result they touched was dropped and run again.
+
+- The first pass called a line untested when the coverage map had no entry for exactly that line.
+- Twice, two runners shared their working copies for a short time. A file lock now prevents it.
+- Some test files change state that other files in the same process read, so a batch failed without the mutant being the cause. Those files now run alone.
+- A line without coverage of its own met only the tests of the lines beside it, which can lie in another branch. It now meets every test that reaches the file. The switches and the accent in `repeatable: true` were called untested because of it.
 
 ## Mutants per file
 
-| File | Mutants | Caught in the first pass | Caught by tests of the campaign | Timed out | Unviable | Styling value, not run | Line rewritten by a fix | Open | What is open |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `app.dart` | 64 | 10 | 32 | 0 | 4 | 0 | 0 | 18 | open 4, mounted 2, unawait 6, no test 6 |
-| `controllers/audio_devices_controller.dart` | 43 | 1 | 36 | 0 | 0 | 1 | 0 | 5 | log 1, release 2, platform 2 |
-| `controllers/audio_settings_controller.dart` | 89 | 34 | 26 | 0 | 12 | 0 | 16 | 2 | open 1, unawait 1 |
-| `controllers/chat_controller.dart` | 185 | 129 | 29 | 0 | 9 | 0 | 0 | 24 | open 15, named 7, equivalent 2 |
-| `controllers/chat_input_controller.dart` | 93 | 24 | 10 | 0 | 15 | 0 | 0 | 44 | open 8, no test 7, log 5, release 1, platform 23 |
-| `controllers/interface_controller.dart` | 8 | 3 | 4 | 0 | 1 | 0 | 0 | 0 |  |
-| `controllers/network_settings_controller.dart` | 108 | 42 | 25 | 0 | 17 | 0 | 3 | 23 | open 1, unawait 14, no test 5, log 3 |
-| `controllers/preferences_controller.dart` | 56 | 32 | 6 | 0 | 5 | 0 | 5 | 8 | open 4, unawait 3, log 1 |
-| `controllers/profiles_controller.dart` | 400 | 137 | 53 | 0 | 52 | 0 | 0 | 158 | open 74, unawait 22, no test 19, log 40, named 1, equivalent 2 |
-| `controllers/state_controller.dart` | 218 | 148 | 50 | 0 | 0 | 2 | 0 | 18 | open 9, release 9 |
-| `controllers/statistics_controller.dart` | 21 | 0 | 14 | 0 | 0 | 0 | 0 | 7 | open 6, named 1 |
-| `core/constants/app_constants.dart` | 10 | 0 | 0 | 0 | 0 | 4 | 0 | 6 | named 6 |
-| `core/constants/audio_constants.dart` | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 4 | named 4 |
-| `core/constants/network_constants.dart` | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | named 1 |
-| `core/constants/overlay_constants.dart` | 8 | 0 | 0 | 0 | 0 | 0 | 0 | 8 | no test 1, style 2, named 5 |
-| `core/core_event_handler.dart` | 49 | 27 | 3 | 0 | 11 | 0 | 4 | 6 | open 4, no test 1, log 1 |
-| `core/rust_init_web.dart` | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | no test 2 |
-| `core/testing/mock_backend.dart` | 59 | 7 | 0 | 0 | 1 | 6 | 0 | 45 | open 11, no test 34 |
-| `core/utils/asset_loader.dart` | 9 | 0 | 7 | 0 | 0 | 0 | 0 | 2 | unawait 2 |
-| `core/utils/clipboard_extensions.dart` | 6 | 1 | 1 | 0 | 0 | 0 | 0 | 4 | open 1, no test 3 |
-| `core/utils/console.dart` | 30 | 21 | 0 | 0 | 3 | 0 | 0 | 6 | open 1, log 3, named 2 |
-| `core/utils/dialog_utils.dart` | 40 | 17 | 4 | 4 | 1 | 1 | 0 | 13 | open 10, mounted 1, log 2 |
-| `core/utils/file_name.dart` | 20 | 17 | 1 | 0 | 0 | 0 | 0 | 2 | open 2 |
-| `core/utils/file_utils_native.dart` | 29 | 18 | 1 | 0 | 2 | 0 | 0 | 8 | open 3, unawait 1, log 4 |
-| `core/utils/file_utils_web.dart` | 5 | 0 | 0 | 0 | 0 | 0 | 0 | 5 | no test 4, log 1 |
-| `core/utils/format_utils.dart` | 37 | 0 | 28 | 0 | 3 | 0 | 4 | 2 | open 2 |
-| `core/utils/frontend_errors.dart` | 11 | 9 | 2 | 0 | 0 | 0 | 0 | 0 |  |
-| `core/utils/incoming_call.dart` | 14 | 12 | 0 | 0 | 1 | 0 | 0 | 1 | mounted 1 |
-| `core/utils/io_shim_native.dart` | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | platform 2 |
-| `core/utils/io_shim_stub.dart` | 13 | 0 | 0 | 0 | 0 | 0 | 0 | 13 | no test 13 |
-| `core/utils/layout_context.dart` | 5 | 1 | 4 | 0 | 0 | 0 | 0 | 0 |  |
-| `core/utils/microphone_permission.dart` | 12 | 9 | 0 | 0 | 1 | 0 | 0 | 2 | log 2 |
-| `core/utils/room_format_utils.dart` | 28 | 14 | 6 | 0 | 1 | 0 | 0 | 7 | open 5, named 2 |
-| `core/utils/shell_runner_native.dart` | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 4 | no test 4 |
-| `core/utils/shell_runner_web.dart` | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | log 2 |
-| `core/utils/sound_effects.dart` | 5 | 3 | 0 | 0 | 2 | 0 | 0 | 0 |  |
-| `core/utils/turn_queue.dart` | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |  |
-| `core/utils/unseen_call.dart` | 9 | 7 | 0 | 0 | 0 | 0 | 0 | 2 | unawait 1, log 1 |
-| `core/utils/update_checker.dart` | 35 | 24 | 5 | 0 | 0 | 1 | 0 | 5 | open 4, log 1 |
-| `driver_main.dart` | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | no test 1 |
-| `main.dart` | 50 | 0 | 0 | 0 | 0 | 0 | 0 | 50 | no test 47, log 3 |
-| `mock_main.dart` | 24 | 0 | 0 | 0 | 0 | 0 | 0 | 24 | no test 22, platform 2 |
-| `models/chat_entry.dart` | 8 | 2 | 1 | 0 | 4 | 0 | 0 | 1 | open 1 |
-| `models/overlay_config.dart` | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |  |
-| `models/profile.dart` | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |  |
-| `models/room.dart` | 3 | 2 | 0 | 0 | 1 | 0 | 0 | 0 |  |
-| `models/temporary_config.dart` | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |  |
-| `screens/home/home_page.dart` | 24 | 5 | 1 | 0 | 0 | 15 | 0 | 3 | open 1, style 2 |
-| `screens/settings/header.dart` | 10 | 1 | 0 | 0 | 0 | 7 | 0 | 2 | open 1, style 1 |
-| `screens/settings/logs.dart` | 3 | 2 | 0 | 0 | 0 | 1 | 0 | 0 |  |
-| `screens/settings/menu.dart` | 20 | 1 | 0 | 0 | 0 | 13 | 0 | 6 | open 4, style 2 |
-| `screens/settings/sections/audio_settings.dart` | 184 | 81 | 18 | 0 | 15 | 34 | 0 | 36 | open 22, mounted 3, unawait 2, no test 1, log 1, platform 3, style 4 |
-| `screens/settings/sections/audio_video.dart` | 9 | 0 | 0 | 0 | 0 | 1 | 0 | 8 | platform 7, style 1 |
-| `screens/settings/sections/general.dart` | 42 | 16 | 5 | 0 | 4 | 9 | 0 | 8 | open 5, unawait 1, release 1, style 1 |
-| `screens/settings/sections/networking.dart` | 245 | 106 | 48 | 0 | 12 | 19 | 0 | 60 | open 32, mounted 3, no test 5, release 8, platform 4, style 3, equivalent 3, defensive 2 |
-| `screens/settings/sections/overlay/color_picker_dialog.dart` | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |  |
-| `screens/settings/sections/overlay/overlay_position_widget.dart` | 109 | 80 | 10 | 0 | 0 | 5 | 0 | 14 | open 5, equivalent 9 |
-| `screens/settings/sections/overlay/overlay_settings.dart` | 71 | 38 | 16 | 0 | 0 | 10 | 0 | 7 | open 4, unawait 1, style 2 |
-| `screens/settings/sections/profiles.dart` | 109 | 58 | 3 | 0 | 4 | 16 | 0 | 28 | open 19, mounted 2, log 3, release 2, style 2 |
-| `screens/settings/sections/screenshare_settings.dart` | 84 | 43 | 17 | 0 | 2 | 10 | 0 | 12 | open 10, mounted 1, style 1 |
-| `screens/settings/view.dart` | 136 | 65 | 7 | 0 | 3 | 11 | 0 | 50 | open 40, mounted 4, unawait 1, release 2, platform 2, style 1 |
-| `ui/components/tp_button.dart` | 50 | 15 | 0 | 0 | 0 | 18 | 0 | 17 | open 15, no test 2 |
-| `ui/components/tp_color_picker.dart` | 146 | 31 | 0 | 2 | 6 | 48 | 0 | 59 | open 33, no test 4, release 2, painting 18, style 2 |
-| `ui/components/tp_context_menu.dart` | 185 | 81 | 0 | 0 | 22 | 15 | 0 | 67 | open 46, mounted 6, no test 11, release 4 |
-| `ui/components/tp_dialog.dart` | 22 | 7 | 0 | 0 | 0 | 9 | 0 | 6 | open 6 |
-| `ui/components/tp_field_frame.dart` | 31 | 2 | 0 | 0 | 1 | 1 | 0 | 27 | open 23, release 1, painting 3 |
-| `ui/components/tp_icon.dart` | 3 | 2 | 0 | 0 | 0 | 1 | 0 | 0 |  |
-| `ui/components/tp_icon_button.dart` | 28 | 9 | 0 | 0 | 0 | 8 | 0 | 11 | open 11 |
-| `ui/components/tp_misc.dart` | 19 | 1 | 0 | 0 | 1 | 8 | 0 | 9 | open 7, painting 2 |
-| `ui/components/tp_select.dart` | 52 | 19 | 0 | 0 | 0 | 6 | 0 | 27 | open 25, no test 1, release 1 |
-| `ui/components/tp_selectable_text.dart` | 10 | 5 | 0 | 0 | 4 | 0 | 0 | 1 | release 1 |
-| `ui/components/tp_slider.dart` | 96 | 39 | 0 | 0 | 6 | 10 | 0 | 41 | open 34, no test 1, painting 6 |
-| `ui/components/tp_surface.dart` | 3 | 1 | 0 | 0 | 0 | 0 | 0 | 2 | open 2 |
-| `ui/components/tp_switch.dart` | 48 | 22 | 0 | 0 | 2 | 6 | 0 | 18 | open 18 |
-| `ui/components/tp_tabs.dart` | 39 | 17 | 0 | 0 | 5 | 1 | 0 | 16 | open 12, no test 1, release 2, painting 1 |
-| `ui/components/tp_text_field.dart` | 119 | 38 | 0 | 0 | 0 | 11 | 0 | 70 | open 49, no test 11, release 10 |
-| `ui/components/tp_text_magnifier.dart` | 14 | 5 | 0 | 0 | 0 | 5 | 0 | 4 | open 2, platform 2 |
-| `ui/components/tp_text_selection.dart` | 28 | 8 | 0 | 0 | 2 | 8 | 0 | 10 | open 8, painting 2 |
-| `ui/components/tp_toast.dart` | 60 | 30 | 0 | 0 | 8 | 10 | 0 | 12 | open 6, mounted 4, release 2 |
-| `ui/components/tp_tooltip.dart` | 13 | 3 | 0 | 0 | 0 | 5 | 0 | 5 | open 4, no test 1 |
-| `ui/foundation/tp_density.dart` | 8 | 0 | 0 | 0 | 4 | 4 | 0 | 0 |  |
-| `ui/foundation/tp_focus_ring.dart` | 19 | 3 | 0 | 0 | 1 | 1 | 0 | 14 | open 10, mounted 3, painting 1 |
-| `ui/foundation/tp_platform.dart` | 5 | 0 | 0 | 0 | 0 | 0 | 0 | 5 | open 5 |
-| `ui/foundation/tp_pressable.dart` | 35 | 12 | 0 | 0 | 0 | 0 | 0 | 23 | open 23 |
-| `ui/shell/tp_page_route.dart` | 61 | 37 | 0 | 0 | 0 | 7 | 0 | 17 | open 10, mounted 1, no test 3, release 3 |
-| `ui/shell/tp_scroll_behavior.dart` | 2 | 0 | 0 | 0 | 0 | 2 | 0 | 0 |  |
-| `ui/theme/tp_color_utils.dart` | 16 | 0 | 0 | 0 | 0 | 13 | 0 | 3 | open 3 |
-| `ui/theme/tp_colors.dart` | 43 | 2 | 0 | 0 | 3 | 37 | 0 | 1 | style 1 |
-| `ui/theme/tp_metrics.dart` | 19 | 0 | 0 | 0 | 0 | 19 | 0 | 0 |  |
-| `ui/theme/tp_theme.dart` | 9 | 4 | 0 | 0 | 5 | 0 | 0 | 0 |  |
-| `ui/theme/tp_typography.dart` | 23 | 0 | 0 | 0 | 0 | 23 | 0 | 0 |  |
-| `widgets/call/call_controls.dart` | 97 | 52 | 2 | 0 | 9 | 22 | 0 | 12 | open 2, mounted 2, no test 1, platform 3, style 3, named 1 |
-| `widgets/call/call_details_widget.dart` | 21 | 2 | 1 | 0 | 0 | 12 | 0 | 6 | open 3, style 3 |
-| `widgets/call/room_details_widget.dart` | 48 | 13 | 2 | 0 | 4 | 20 | 0 | 9 | open 5, no test 1, style 3 |
-| `widgets/chat/attachment_list.dart` | 8 | 2 | 0 | 0 | 2 | 2 | 0 | 2 | open 2 |
-| `widgets/chat/attachment_menu.dart` | 37 | 6 | 0 | 0 | 9 | 0 | 0 | 22 | open 3, no test 8, log 3, platform 8 |
-| `widgets/chat/chat_widget.dart` | 47 | 23 | 6 | 0 | 4 | 5 | 0 | 9 | open 6, release 2, style 1 |
-| `widgets/chat/message_item.dart` | 14 | 2 | 0 | 0 | 0 | 8 | 0 | 4 | open 2, style 2 |
-| `widgets/chat/selected_attachments.dart` | 15 | 0 | 0 | 0 | 0 | 9 | 0 | 6 | open 3, no test 2, style 1 |
-| `widgets/common/audio_level.dart` | 34 | 0 | 0 | 1 | 2 | 7 | 0 | 24 | open 16, painting 1, style 5, named 2 |
-| `widgets/common/gradient_chart.dart` | 42 | 4 | 0 | 0 | 1 | 6 | 0 | 31 | open 17, no test 1, painting 13 |
-| `widgets/contacts/add_entry_dialog.dart` | 182 | 64 | 29 | 0 | 15 | 35 | 0 | 39 | open 22, no test 1, release 9, style 6, named 1 |
-| `widgets/contacts/call_start_lifecycle.dart` | 27 | 16 | 8 | 0 | 2 | 0 | 0 | 1 | no test 1 |
-| `widgets/contacts/contact_row_style.dart` | 3 | 0 | 0 | 0 | 0 | 3 | 0 | 0 |  |
-| `widgets/contacts/contact_widget.dart` | 110 | 64 | 5 | 0 | 4 | 16 | 0 | 21 | open 10, mounted 3, unawait 2, no test 3, release 1, style 2 |
-| `widgets/contacts/contacts_list.dart` | 56 | 6 | 0 | 0 | 5 | 25 | 0 | 20 | open 11, style 2, named 7 |
-| `widgets/contacts/room_widget.dart` | 100 | 58 | 7 | 0 | 0 | 12 | 0 | 23 | open 9, mounted 4, unawait 3, no test 4, release 1, style 2 |
-| `widgets/contacts/snap_scroll_physics.dart` | 30 | 0 | 28 | 0 | 1 | 0 | 0 | 1 | open 1 |
-| `widgets/contacts/sorted_contacts_list.dart` | 20 | 3 | 7 | 0 | 1 | 0 | 0 | 9 | open 9 |
-| `widgets/home/home_tab_view.dart` | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |  |
-| **Total** | **4970** | **1959** | **568** | **7** | **318** | **624** | **32** | **1473** | |
+| File | Mutants | Caught | Do not compile | Styling, not run | Open | What is open |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `app.dart` | 84 | 66 | 8 | 1 | 9 | await 4, guard 3, platform 2 |
+| `controllers/audio_devices_controller.dart` | 48 | 45 | 0 | 0 | 3 | release 2, log 1 |
+| `controllers/audio_settings_controller.dart` | 118 | 99 | 12 | 0 | 7 | equivalent 3, guard 2, log 1, redraw 1 |
+| `controllers/chat_controller.dart` | 188 | 166 | 9 | 0 | 13 | named 6, equivalent 4, guard 3 |
+| `controllers/chat_input_controller.dart` | 97 | 50 | 15 | 0 | 32 | platform 18, log 5, release 4, equivalent 2, guard 2, open 1 |
+| `controllers/interface_controller.dart` | 10 | 9 | 1 | 0 | 0 |  |
+| `controllers/network_settings_controller.dart` | 97 | 72 | 19 | 0 | 6 | guard 3, log 3 |
+| `controllers/preferences_controller.dart` | 59 | 52 | 5 | 0 | 2 | log 1, redraw 1 |
+| `controllers/profiles_controller.dart` | 371 | 238 | 53 | 0 | 80 | log 37, guard 31, equivalent 8, redraw 3, named 1 |
+| `controllers/state_controller.dart` | 221 | 210 | 0 | 0 | 11 | guard 7, equivalent 2, release 1, style 1 |
+| `controllers/statistics_controller.dart` | 21 | 19 | 0 | 0 | 2 | equivalent 2 |
+| `core/constants/app_constants.dart` | 10 | 4 | 0 | 0 | 6 | style 4, named 2 |
+| `core/constants/audio_constants.dart` | 12 | 10 | 0 | 0 | 2 | named 2 |
+| `core/constants/network_constants.dart` | 1 | 1 | 0 | 0 | 0 |  |
+| `core/constants/overlay_constants.dart` | 9 | 9 | 0 | 0 | 0 |  |
+| `core/core_event_handler.dart` | 59 | 40 | 17 | 0 | 2 | log 1, release 1 |
+| `core/rust_init_web.dart` | 2 | 0 | 0 | 0 | 2 | entry point 2 |
+| `core/testing/mock_backend.dart` | 81 | 41 | 1 | 1 | 38 | test aid 38 |
+| `core/testing/mock_overlay.dart` | 3 | 0 | 0 | 0 | 3 | test aid 3 |
+| `core/utils/clipboard_extensions.dart` | 6 | 6 | 0 | 0 | 0 |  |
+| `core/utils/console.dart` | 30 | 24 | 3 | 0 | 3 | named 2, equivalent 1 |
+| `core/utils/dialog_utils.dart` | 41 | 25 | 1 | 1 | 14 | guard 7, log 4, release 2, style 1 |
+| `core/utils/file_name.dart` | 20 | 18 | 0 | 0 | 2 | equivalent 2 |
+| `core/utils/file_utils_native.dart` | 29 | 20 | 2 | 0 | 7 | log 4, await 1, equivalent 1, guard 1 |
+| `core/utils/file_utils_web.dart` | 5 | 5 | 0 | 0 | 0 |  |
+| `core/utils/format_utils.dart` | 34 | 32 | 2 | 0 | 0 |  |
+| `core/utils/frontend_errors.dart` | 11 | 11 | 0 | 0 | 0 |  |
+| `core/utils/incoming_call.dart` | 14 | 12 | 1 | 0 | 1 | guard 1 |
+| `core/utils/io_shim_native.dart` | 2 | 1 | 0 | 0 | 1 | platform 1 |
+| `core/utils/io_shim_stub.dart` | 13 | 9 | 2 | 0 | 2 | open 2 |
+| `core/utils/layout_context.dart` | 5 | 5 | 0 | 0 | 0 |  |
+| `core/utils/microphone_permission.dart` | 12 | 9 | 1 | 0 | 2 | log 2 |
+| `core/utils/room_format_utils.dart` | 24 | 18 | 1 | 0 | 5 | guard 4, equivalent 1 |
+| `core/utils/shell_runner_native.dart` | 4 | 4 | 0 | 0 | 0 |  |
+| `core/utils/shell_runner_web.dart` | 2 | 2 | 0 | 0 | 0 |  |
+| `core/utils/sound_effects.dart` | 5 | 3 | 2 | 0 | 0 |  |
+| `core/utils/turn_queue.dart` | 6 | 4 | 2 | 0 | 0 |  |
+| `core/utils/unseen_call.dart` | 9 | 7 | 0 | 0 | 2 | await 1, log 1 |
+| `core/utils/update_checker.dart` | 35 | 32 | 0 | 1 | 2 | equivalent 2 |
+| `driver_main.dart` | 1 | 0 | 0 | 0 | 1 | entry point 1 |
+| `main.dart` | 51 | 15 | 2 | 0 | 34 | entry point 34 |
+| `mock_main.dart` | 24 | 0 | 0 | 0 | 24 | entry point 24 |
+| `models/chat_entry.dart` | 8 | 3 | 4 | 0 | 1 | equivalent 1 |
+| `models/overlay_config.dart` | 1 | 0 | 1 | 0 | 0 |  |
+| `models/profile.dart` | 1 | 0 | 1 | 0 | 0 |  |
+| `models/room.dart` | 3 | 2 | 1 | 0 | 0 |  |
+| `models/temporary_config.dart` | 1 | 0 | 1 | 0 | 0 |  |
+| `screens/home/home_page.dart` | 24 | 5 | 0 | 18 | 1 | style 1 |
+| `screens/settings/header.dart` | 10 | 2 | 0 | 8 | 0 |  |
+| `screens/settings/logs.dart` | 3 | 2 | 0 | 1 | 0 |  |
+| `screens/settings/menu.dart` | 20 | 3 | 0 | 14 | 3 | style 2, guard 1 |
+| `screens/settings/sections/audio_settings.dart` | 184 | 116 | 15 | 38 | 15 | equivalent 5, guard 3, log 2, platform 2, redraw 2, await 1 |
+| `screens/settings/sections/audio_video.dart` | 9 | 4 | 0 | 2 | 3 | platform 3 |
+| `screens/settings/sections/general.dart` | 42 | 25 | 4 | 10 | 3 | await 1, platform 1, release 1 |
+| `screens/settings/sections/networking.dart` | 258 | 195 | 14 | 20 | 29 | guard 12, release 6, equivalent 4, style 4, platform 3 |
+| `screens/settings/sections/overlay/color_picker_dialog.dart` | 2 | 2 | 0 | 0 | 0 |  |
+| `screens/settings/sections/overlay/overlay_position_widget.dart` | 115 | 91 | 2 | 8 | 14 | equivalent 12, guard 1, style 1 |
+| `screens/settings/sections/overlay/overlay_settings.dart` | 70 | 54 | 0 | 12 | 4 | guard 3, await 1 |
+| `screens/settings/sections/profiles.dart` | 103 | 73 | 4 | 18 | 8 | log 3, style 2, equivalent 1, redraw 1, release 1 |
+| `screens/settings/sections/screenshare_settings.dart` | 85 | 71 | 2 | 11 | 1 | guard 1 |
+| `screens/settings/view.dart` | 140 | 91 | 3 | 13 | 33 | guard 15, style 13, platform 2, release 2, await 1 |
+| `ui/components/tp_button.dart` | 73 | 38 | 8 | 19 | 8 | style 7, open 1 |
+| `ui/components/tp_color_picker.dart` | 281 | 174 | 10 | 55 | 42 | style 16, redraw 12, guard 6, equivalent 3, open 2, release 2, named 1 |
+| `ui/components/tp_context_menu.dart` | 260 | 164 | 23 | 17 | 56 | equivalent 25, guard 20, redraw 6, release 3, open 1, style 1 |
+| `ui/components/tp_dialog.dart` | 38 | 20 | 0 | 10 | 8 | style 4, open 2, guard 1, named 1 |
+| `ui/components/tp_field_frame.dart` | 84 | 38 | 1 | 1 | 44 | style 27, redraw 13, guard 2, named 1, release 1 |
+| `ui/components/tp_icon.dart` | 3 | 2 | 0 | 1 | 0 |  |
+| `ui/components/tp_icon_button.dart` | 43 | 24 | 0 | 10 | 9 | style 8, open 1 |
+| `ui/components/tp_misc.dart` | 40 | 20 | 1 | 9 | 10 | style 7, redraw 3 |
+| `ui/components/tp_select.dart` | 80 | 48 | 0 | 7 | 25 | open 8, equivalent 6, style 5, named 4, guard 1, release 1 |
+| `ui/components/tp_selectable_text.dart` | 14 | 7 | 4 | 0 | 3 | await 1, open 1, release 1 |
+| `ui/components/tp_slider.dart` | 189 | 134 | 8 | 11 | 36 | redraw 12, style 9, guard 8, equivalent 3, named 2, open 2 |
+| `ui/components/tp_surface.dart` | 3 | 2 | 0 | 0 | 1 | style 1 |
+| `ui/components/tp_switch.dart` | 82 | 44 | 2 | 7 | 29 | open 17, equivalent 4, style 4, named 3, guard 1 |
+| `ui/components/tp_tabs.dart` | 63 | 41 | 5 | 1 | 16 | open 5, guard 4, redraw 3, named 2, release 2 |
+| `ui/components/tp_text_field.dart` | 174 | 117 | 0 | 13 | 44 | open 21, style 12, release 5, redraw 4, guard 2 |
+| `ui/components/tp_text_magnifier.dart` | 25 | 12 | 0 | 5 | 8 | open 4, platform 2, style 2 |
+| `ui/components/tp_text_selection.dart` | 47 | 18 | 2 | 10 | 17 | open 9, style 5, named 2, redraw 1 |
+| `ui/components/tp_toast.dart` | 73 | 35 | 8 | 11 | 19 | open 13, release 4, guard 1, style 1 |
+| `ui/components/tp_tooltip.dart` | 23 | 12 | 0 | 6 | 5 | open 5 |
+| `ui/foundation/tp_density.dart` | 10 | 2 | 4 | 4 | 0 |  |
+| `ui/foundation/tp_focus_ring.dart` | 22 | 12 | 1 | 1 | 8 | redraw 8 |
+| `ui/foundation/tp_platform.dart` | 7 | 7 | 0 | 0 | 0 |  |
+| `ui/foundation/tp_pressable.dart` | 53 | 41 | 0 | 0 | 12 | open 9, redraw 2, guard 1 |
+| `ui/foundation/tp_state_overlay.dart` | 3 | 1 | 0 | 0 | 2 | guard 1, style 1 |
+| `ui/shell/tp_page_route.dart` | 78 | 53 | 0 | 8 | 17 | open 6, guard 5, style 5, release 1 |
+| `ui/shell/tp_scroll_behavior.dart` | 5 | 0 | 0 | 3 | 2 | style 2 |
+| `ui/theme/tp_color_utils.dart` | 20 | 2 | 0 | 15 | 3 | guard 3 |
+| `ui/theme/tp_colors.dart` | 47 | 2 | 3 | 41 | 1 | style 1 |
+| `ui/theme/tp_metrics.dart` | 21 | 0 | 0 | 18 | 3 | style 3 |
+| `ui/theme/tp_theme.dart` | 11 | 5 | 5 | 1 | 0 |  |
+| `ui/theme/tp_typography.dart` | 27 | 1 | 0 | 26 | 0 |  |
+| `widgets/call/call_controls.dart` | 91 | 49 | 10 | 25 | 7 | platform 3, guard 2, named 1, release 1 |
+| `widgets/call/call_details_widget.dart` | 21 | 4 | 0 | 14 | 3 | style 3 |
+| `widgets/call/room_details_widget.dart` | 40 | 8 | 4 | 23 | 5 | guard 2, open 2, style 1 |
+| `widgets/chat/attachment_list.dart` | 8 | 3 | 2 | 2 | 1 | style 1 |
+| `widgets/chat/attachment_menu.dart` | 37 | 9 | 9 | 0 | 19 | platform 10, open 6, log 3 |
+| `widgets/chat/chat_widget.dart` | 49 | 31 | 4 | 7 | 7 | release 3, style 2, equivalent 1, guard 1 |
+| `widgets/chat/message_item.dart` | 14 | 3 | 0 | 10 | 1 | equivalent 1 |
+| `widgets/chat/selected_attachments.dart` | 25 | 10 | 0 | 12 | 3 | open 3 |
+| `widgets/common/audio_level.dart` | 34 | 22 | 2 | 7 | 3 | equivalent 1, named 1, redraw 1 |
+| `widgets/common/gradient_chart.dart` | 42 | 23 | 1 | 6 | 12 | redraw 6, style 4, equivalent 1, guard 1 |
+| `widgets/contacts/add_entry_dialog.dart` | 183 | 116 | 15 | 40 | 12 | release 6, guard 3, style 2, named 1 |
+| `widgets/contacts/call_start_lifecycle.dart` | 40 | 37 | 2 | 0 | 1 | guard 1 |
+| `widgets/contacts/contact_row_style.dart` | 3 | 0 | 0 | 3 | 0 |  |
+| `widgets/contacts/contact_widget.dart` | 102 | 73 | 4 | 18 | 7 | guard 4, await 1, redraw 1, release 1 |
+| `widgets/contacts/contacts_list.dart` | 56 | 8 | 5 | 28 | 15 | style 8, named 7 |
+| `widgets/contacts/room_widget.dart` | 92 | 67 | 0 | 14 | 11 | guard 6, await 2, redraw 1, release 1, style 1 |
+| `widgets/contacts/snap_scroll_physics.dart` | 30 | 28 | 1 | 0 | 1 | equivalent 1 |
+| `widgets/contacts/sorted_contacts_list.dart` | 18 | 13 | 1 | 0 | 4 | redraw 3, equivalent 1 |
+| `widgets/home/home_tab_view.dart` | 1 | 1 | 0 | 0 | 0 |  |
+| **Total** | **5738** | **3713** | **356** | **696** | **973** | |
 
-The table has one row per file that got at least one mutant. Paths are below `lib/`.
-
-- **Caught by tests of the campaign** counts mutants that were open after the first pass and are caught now. 188 of the 568 had been called untested by the tool fault described above, so tests that already existed may have caught some of them all along.
-- **Open** includes 7 mutants on lines that a fix added or changed. 77 such mutants ran. 56 are caught, 10 do not compile and 4 timed out.
-- **Timed out** mutants turn a loop into one that never ends. The run is stopped, so they count as caught.
-- The script generates 5,683 mutants for the final source. 4,970 are in the table. The other 713 are the number, arithmetic, boolean and await mutants of group 4, which did not run.
-- Before the campaign 1,966 of 4,007 mutants that could be judged were caught (49%). Now it is 2,534 of 4,007 (63%).
+The table has one row per file that got at least one mutant. Paths are below `lib/`, and generated code is left out. "Caught" includes the mutants that timed out. "Open" includes styling values that ran and survived.
 
 ## What is open, by class
 
-The last column of the table uses these classes.
+The last column of the table uses these classes. They were assigned from reading the survivors, partly by a pattern in the line, such as `dispose()` or a painter's repaint condition, so a single mutant can sit in the wrong class.
 
 | Class | Mutants | Kind | Reason |
 | --- | ---: | --- | --- |
-| open | 782 | weak test | A test runs the line and passes with the mutant. The largest groups follow below. |
-| mounted | 40 | weak test | A `mounted` check after a wait. Catching it needs a test that closes the page during that wait. The campaign wrote such tests for the add dialog, the profile dialog, the update check and the screenshare, overlay and audio sections. These places are left. |
-| unawait | 60 | weak test or equivalent | An `await` was removed, so the caller goes on before the call has finished. Where nothing afterwards reads its result, no test can see the order. They were not judged one by one. |
-| no test | 232 | missing test | No test runs the line. Most are in the entry points, the mock backend, the web-only files and the error branches listed under "What was not covered". |
-| log | 77 | equivalent for behavior | The removed statement writes to the debug console and does nothing else. |
-| release | 64 | equivalent in a test | A removed `dispose`, `removeListener` or reset to null. A test cannot see it without leak tracking. |
-| platform | 58 | unreachable on this platform | Behind `kIsWeb` or `Platform.is…`, or behind `ClipboardEvents.instance`, which is null outside the web. |
-| painting | 47 | weak test | Inside a `CustomPainter`. No test compares pixels. |
-| style | 55 | by design | A padding, size, radius, color or weight that was sampled and survived. |
-| named | 40 | by design | A limit that the tests refer to by its name, so the expectation moves with the value. |
-| equivalent | 16 | equivalent | The three initial values in `networking.dart` that `initState` overwrites. The comparisons in the overlay box where both sides assign the boundary value. `_callGeneration` starting at 1, which is only compared for equality. `BytesBuilder(copy: false)` and `toList(growable: false)`, which change speed only. |
-| defensive | 2 | unreachable | `host.isEmpty` after a colon was found past the first character, and the "nothing differs" branch of a network save whose button only shows when something differs. |
+| guard | 176 | second check | The state that the check or the reset is for is already ruled out by another one, or by the way the app calls the code. Examples are the `!mounted` checks after a dialog that covers the page, the two guards at the start of a network save whose button is not shown then, the branches for a profile ID that is not in the list, and the default for a missing `MediaQuery`. |
+| style | 172 | by design | A distance, size, radius, color or weight, or the geometry of something painted, moved by a small amount. |
+| open | 121 | weak or missing test | A test runs the line and passes with the mutant, or no test runs it. The largest groups follow below. |
+| equivalent | 98 | equivalent | No input gives a different result. Examples are a comparison where both sides give the boundary value, a sum that the next clamp or modulo undoes, the starting value of a counter that is only compared for equality, `growable: false`, `BytesBuilder(copy: false)` and the check for a video source when there is only one. |
+| redraw | 84 | equivalent on screen | The condition only decides whether something is painted, sorted or announced once more. Where a control stands alone, the tests check that it repaints. Inside a larger control the parts share one layer and are painted together. |
+| log | 68 | equivalent for behavior | The removed statement writes to the debug console and does nothing else. |
+| entry point | 61 | missing test | In `main.dart`, `mock_main.dart`, `driver_main.dart` and `rust_init_web.dart`, which need the real bridge and a window. The Linux app was started and used briefly instead. `startBackend` in `main.dart` has tests. |
+| release | 52 | equivalent in a test | A removed `dispose`, `removeListener`, timer cancel or reset to null. A test cannot see it without leak tracking. |
+| platform | 47 | unreachable on this platform | Behind `kIsWeb`, `Platform.is…`, or `ClipboardEvents.instance`, which is null outside the web, and not caught in the browser run either. |
+| test aid | 41 | by design | In the mock backend and the mock overlay, which tests and the demo use. |
+| named | 39 | by design | A limit that the tests refer to by its name, so the expectation moves with the value. |
+| await | 14 | equivalent | An `await` was removed where nothing after it needs the result. Each was judged on its own. Most are the last statement of their function. `startManager` returns before the manager runs. |
 
-No open mutant pointed to a production bug that is not listed as a finding. Several findings came from reading the code around a survivor or from writing its test. MS-FLUTTER-35 was found that way.
-
-The largest groups of the classes `open` and `mounted` are these.
+No open mutant points to a production bug. The ones of the class "open" are in these places.
 
 | Files | Mutants | What survives |
 | --- | ---: | --- |
-| `ui/components/*`, `ui/foundation/*`, `ui/shell/*`, `ui/theme/*` | 368 | Focus, hover, keyboard and disabled-state branches of the design-system components. Each mutant met at most three to six test files, so a test that was not tried may catch part of them. |
-| `controllers/profiles_controller.dart` | 74 | The `notify` flags of the save helpers, the guards for a profile ID that is not in the list, the bookkeeping of an interrupted deletion, the four storage writes of a new profile, the session-only fallbacks and the trimming of stored text. |
-| `screens/settings/view.dart` | 44 | The content width per section, the calls that animate the menu, the system-back path and the question before leaving unsaved network settings. |
-| `screens/settings/sections/networking.dart` | 35 | Showing the saved values of a section that is switched on again, clearing old errors, the two guards at the start of a save and the warning rows. |
-| `screens/settings/sections/audio_settings.dart` | 25 | The column width, the device callbacks, the slider ranges, the condition of the VBR row and the equality of the value the device selector listens to. |
-| `screens/settings/sections/profiles.dart` | 21 | The alternating row colors and the disabled color of Set Active. |
-| `widgets/contacts/add_entry_dialog.dart` | 22 | The focus request on opening, the trimming of the fields, closing after an entry was added and the shortened peer ID on a chip. |
-| `widgets/contacts/contact_widget.dart`, `room_widget.dart`, `contacts_list.dart`, `sorted_contacts_list.dart` | 46 | The conditions for a live, pending or inactive row, the status set when a call starts, the width budget of the manager label and the conditions under which the sorted list is rebuilt. |
-| `core/utils/dialog_utils.dart` | 15 | The bookkeeping of the incoming-call prompt after it closed. A second close and a timer that fires later both do nothing. |
-| `controllers/chat_controller.dart` | 15 | A call that ends while a file is being read, attachments without a preview, and clearing the composer when its text is what was sent. |
-| `widgets/common/audio_level.dart`, `gradient_chart.dart` | 34 | The geometry of the level bars and of the loss chart. |
-| `core/testing/mock_backend.dart` | 11 | The scripted demo scenarios of the mock backend, which the tests use and do not check. |
-| All other files | 119 | One to fifteen mutants per file, mostly a single condition or a removed notification. |
+| `ui/components/tp_text_field.dart` | 21 | Selection handles and the toolbar on touch platforms, the caret of iOS, and a field whose controller or focus node is replaced. |
+| `ui/components/tp_switch.dart` | 17 | What a drag leaves for the next drag, and a switch that is disabled in the middle of one. |
+| `ui/components/tp_toast.dart` | 13 | A toast that is dismissed while it fades, and one without a host of its own. |
+| `ui/components/tp_text_magnifier.dart`, `ui/components/tp_text_selection.dart` | 13 | Where handles, toolbar and magnifier stand on a touch screen, near the edges. |
+| `ui/foundation/tp_pressable.dart` | 9 | The disabled and selected states handed to a builder. |
+| `ui/components/tp_select.dart` | 8 | Keys on a disabled select, one that is disabled while open, and its place in the Tab order. |
+| `ui/shell/tp_page_route.dart` | 6 | A second pointer or another button during the swipe back. |
+| `widgets/chat/attachment_menu.dart` | 6 | The commands that show a file in its folder. See "What was not covered". |
+| All other files | 28 | One to 5 mutants per file. Most are flags for the Tab order or for grouping in a screen reader. |
 
 ## Findings
 
@@ -567,98 +561,6 @@ The largest groups of the classes `open` and `mounted` are these.
 **Reproduction.** `a second save keeps what the first one stored` and `hands the chosen values to the backend and stores them` in `test/screens/settings/sections/screenshare_settings_test.dart`. The fake configuration now reports the values it took, as the core does. Before the fix the second save carried `(h264, ddagrab, 2000000, 30, null)` where 60 was expected, and the framerate select read 30 FPS after 60 was saved. The old fake always reported no stored settings, and one test expected the framerate to return to 30 because of it.
 
 **Fix.** The page reads the stored settings again once the backend has taken a save. Found while writing tests for the lines of this file that no test reached.
-
-## Weak and missing tests
-
-| ID | Kind | What was open | Tests | Commit |
-| --- | --- | --- | --- | --- |
-| MS-FLUTTER-15 | missing test | The accent setting, the layout breakpoints and the choice of denoise model had no test. | `interface_controller_test.dart`, `layout_context_test.dart`, `asset_loader_test.dart` | `66197823` |
-| MS-FLUTTER-16 | weak test | The helper tests checked one happy path each. Room details, the update check, the console, long file extensions and the restore of error handlers were open at their boundaries. | `test/core/utils/` | `8df0f07d` |
-| MS-FLUTTER-17 | weak test | Nothing closed the incoming-call prompt from outside, rang without a navigator, or checked that the ringtone stops. | `dialog_utils_test.dart`, `core_event_handler_test.dart` | `80fec069` |
-| MS-FLUTTER-23 | weak test | No test read an audio setting, the codec range or the overlay settings back after a restart. The chat controller's send claim, generation and attachment results were only reached through widgets. | `audio_settings_controller_test.dart`, `network_settings_controller_test.dart`, `chat_controller_test.dart` | `939dc2cb`, `b635ac2a` |
-| MS-FLUTTER-24 | weak test | Ctrl+V was pressed once in a focused composer. Listening without focus, after disposal, twice, or to other keys survived. | `chat_paste_race_test.dart` | `54e59742` |
-| MS-FLUTTER-25 | missing test | `runOutgoingCallStartLifecycle` had no test of its own. Its sound handle, its late-sound paths and its refusal report survived. | `call_start_lifecycle_test.dart` | `0f9d26be` |
-| MS-FLUTTER-26 | weak test | The call state tests follow the lifecycle. Dropped notifications, leftovers after a call and a start request settling twice survived. | `state_controller_announces_test.dart` | `2194ca1d, 1c24d972` |
-| MS-FLUTTER-27 | missing test | No test opened a profile named on the command line or loaded a damaged contact or room record. | `profiles_controller_stored_data_test.dart` | `a24c9de2`, `6f32cfa4` |
-| MS-FLUTTER-28 | weak test | A renamed room and a changed contact volume were checked in memory only. No call button was pressed during an audio test or right after a call. | `contact_room_dialogs_test.dart` | `f084b9af` |
-| MS-FLUTTER-29 | missing test | The chat was never given oversized or hostile text and file names. | `chat_hostile_content_test.dart` | `8f425ce1` |
-| MS-FLUTTER-31 | missing test | Nothing built the room panel with a real room or read the call details. The chips, the "n/m online" count, the 240 px chart threshold, the latency and bandwidth tiles and the call header could all be changed. | `call_panels_test.dart`, `call_controls_test.dart` | `a02655c5` |
-| MS-FLUTTER-32 | missing test | The messages with which the add dialog refuses an entry had no test, and neither had pasting a peer ID or adding a contact with Enter. `SnapScrollPhysics` was only constructed. | `add_entry_dialog_test.dart`, `snap_scroll_physics_test.dart` | `3569e10e` |
-| MS-FLUTTER-33 | missing test | The tests of the network form only reached the refusals of the backend. Every check the form makes itself, for the listen port, the bind addresses, the relay URLs, the DNS endpoint, the DNS origin domain and the pkarr relay, could be removed or moved by one. | `networking_test.dart` | `647beb94` |
-| MS-FLUTTER-34 | weak test | No test picked an overlay color. The drags went so far past an edge that the checks for the right and bottom sides passed with their sums turned into differences. Nothing closed the section, looked at the box at its smallest size or reported a screen with a zero side. | `overlay_settings_test.dart` | `ed54d26a` |
-| MS-FLUTTER-36 | missing test | The End Test branch of the audio section, the 100 ms guard against a double click, the choice of the Hogwash model and the custom ringtone switch had no test. | `audio_settings_test.dart` | `639ed844` |
-| MS-FLUTTER-37 | missing test | No test sent a window event to the app. The shutdown before the window closes, the forced close on a second click, the statistics pause while minimized and the update check at startup could be removed. | `app_window_test.dart` | `80df4340`, `151fdab9` |
-| MS-FLUTTER-38 | missing test | A message the backend refuses, a clipboard that refuses room details, and a manual update check that finds a newer release or none had no test. | `chat_send_race_test.dart`, `contact_room_dialogs_test.dart`, `general_test.dart` | `9ca861c9` |
-| MS-FLUTTER-39 | weak test | The settings page was never resized across its breakpoint, the home page was not tested at the breakpoint itself, a duplicate profile name was only tried in lower case, and the screenshare options were only saved after a change of framerate. | `view_test.dart`, `home_page_layout_test.dart`, `profiles_test.dart`, `screenshare_settings_test.dart` | `c0433f3e` |
-
-The column "Caught by tests of the campaign" in the table of mutants shows per file what these tests closed.
-
-## Stress runs
-
-All runs used `flutter test` on Linux with the debug `telepathy_core` library. The machine was shared and ran at a load of 50 to 60 on 20 cores throughout, which slows timers and file I/O and is itself part of the stress.
-
-| Run | Command or test | Result |
-| --- | --- | --- |
-| Baseline | `flutter test --coverage --concurrency=6` at `a485f97b` | 611 passed, 2 skipped, 4 min 36 s. Line coverage 6,112 of 6,788 (90.0%). |
-| Hostile and oversized chat content | `test/widgets/chat/chat_hostile_content_test.dart` puts long unbroken text, bidirectional overrides, stacked combining marks, whitespace-only text and file names with an override that hides an extension through the chat at 400 px and 1280 px. | 4 tests pass. No overflow and no exception, and a saved file name carries no override. No finding. |
-| Drafts in one millisecond | `chat_controller_test.dart` attaches 30 files of one name inside one clock tick. | Failed before MS-FLUTTER-10 with shared names, passes after. |
-| Loss window | `statistics_controller_test.dart` feeds 250 samples with a spike that leaves the window. | Failed before MS-FLUTTER-01, passes after. |
-| Writes held by the store | `test/support/parked_preferences.dart` holds every write until the test lets it through. The controller tests check that one write is out at a time and that a change is done once it is on the disk. | Failed before MS-FLUTTER-30 for four controllers, passes after. |
-| Held steps | Every race reproduction holds the awaited step with a `Completer` and makes the change before it releases the step. Sound assets, playback start, the clipboard, `listDevices`, the overlay switch, the screenshare check, the send of a message and the restart of the session manager were held this way. | The reproductions among them failed before their fix and pass after. |
-| Repeats | `flutter test --concurrency=4` on the 13 test files whose result depends on an order or on time, ten rounds in a row at a load of 52 to 61. They are the tests of the four controllers with a write queue, `turn_queue_test.dart`, `core_event_handler_test.dart`, `chat_controller_test.dart`, `statistics_controller_test.dart`, `chat_hostile_content_test.dart`, `app_window_test.dart`, `screenshare_settings_test.dart`, `call_controls_test.dart` and `call_start_lifecycle_test.dart`. | 10 of 10 rounds passed, 141 to 144 tests each, 33 to 50 s per round. |
-| Full suite | `flutter test --coverage --concurrency=6 test` at `6f32cfa4` | 830 passed, 2 skipped, 93 s. `dart format .` changed nothing and `flutter analyze --fatal-infos --fatal-warnings` found no issues. |
-
-## Review
-
-A second model reviewed the first 22 commits (`dfd069b1` to `6cb12577`). It reversed each production change and ran the new tests against the old code. It accepted 19 commits and asked for changes to three. All three were reproduced here and fixed.
-
-| Review ID | Commit reviewed | Problem | What was done |
-| --- | --- | --- | --- |
-| KIMI-FLUTTER-01 | `f7995492` (MS-FLUTTER-06) | The check for a next call ran before playback was started. Starting playback waits for the output device, so a sound could still start in the next call and replace its handle. | `9ff8e559` checks again once playback has started and cancels a stale sound. Two tests hold the playback open. |
-| KIMI-FLUTTER-02 | `dd7005bf` (MS-FLUTTER-11) | Two writes of one audio setting had no order, so an older value could be the one stored. | `67f06033`, then the same fix for three more controllers. Recorded as MS-FLUTTER-30. |
-| KIMI-FLUTTER-03 | `6cb12577` (MS-FLUTTER-18) | The test of a second ringtone selection could pass without the queue when the conversion took longer than the 300 ms it watched. | `b73af34c` moves the turns into `TurnQueue`, tests it on its own, and the overlap tests read a state that shows the turn. |
-
-The commits from `9ff8e559` on were not reviewed by the second model when this record was written.
-
-## Candidates from the first reading
-
-A reading pass before the campaign left five candidates for this area.
-
-| Candidate | Claim | Verdict |
-| --- | --- | --- |
-| F1 | A volume slider waits for its preference write before the call hears it. | Confirmed for a slow and for a failing write (MS-FLUTTER-11). The claim that the store completes writes out of order was confirmed later with a store that parks writes (MS-FLUTTER-30). On a real platform channel the writes of one isolate are answered in order, so reaching it on a device is not shown. |
-| F2 | The reason a call ended and its sound arrive after the sound asset loads, into whatever call is on screen. | Confirmed (MS-FLUTTER-06). |
-| F3 | A device list that arrives after `AudioDevices` is disposed crashes. | The mechanism is confirmed (MS-FLUTTER-08). The crash is refuted. The assertion was caught and logged, and the app never disposes this controller. |
-| F4 | The loss window holds 101 samples and can scale to a stale maximum. | Confirmed (MS-FLUTTER-01). |
-| F5 | Two changes of the custom ringtone can run at once. | Confirmed (MS-FLUTTER-18). It is reachable because the guard is a flag in the State of the settings section, which a new State does not have. |
-
-## Stored rooms and contacts that cannot be read
-
-This question came from the review of the rooms area. The behavior is as it was before the campaign, and what to do about it is a decision for the owner.
-
-**What happens now.** A one-off probe on the current code with the real bridge gave this.
-
-| What is stored | After a start | After the next save of that kind |
-| --- | --- | --- |
-| One contact with an unreadable peer ID beside a good one | The good one loads. | The damaged one is gone from storage. |
-| One room with an unreadable member ID beside a good one | The good one loads. | The damaged one is gone from storage. |
-| Text that is not a JSON object, such as a file cut short | The profile loads without any contacts or without any rooms. | All of them are gone from storage. |
-
-- **When the next save comes.** Any change to a contact, such as a new name or a moved volume slider, writes all contacts of the profile. Any change to a room writes all rooms. Closing the edit dialog of a contact is enough.
-- **What the user sees.** Nothing on screen. The log names the record, its storage key and the reason (MS-FLUTTER-44).
-- **What it costs.** The backend admits only the contacts it was given, so a contact that is left out can no longer call. A room can be put back with its details from another member.
-- **What can cause it.** A damaged disk, another program, or a version that stored something this one cannot read. The app itself does not store a record it cannot read.
-
-**Options.**
-
-| Option | What it gives | What it costs |
-| --- | --- | --- |
-| 1. Leave it | No work. | Data is lost without a word to the user. |
-| 2. Say so at startup, as the app does for a lost custom ringtone | The user knows which contacts or rooms are missing and can add them again. | The data is still lost with the next save. One more dialog and its tests. |
-| 3. Keep the records that cannot be read, and write them back with every save | Nothing is lost, and a later version or a repaired record is read again. | The profile holds the raw records beside the loaded ones. There has to be a way to delete one, or it stays forever. Text that is not JSON cannot be merged this way. |
-| 4. Copy the stored text to a second key before the first save that would drop something | Covers the damaged record and the damaged text alike, and leaves the save as it is. | The copy holds contacts, so deleting a profile has to delete it too. Someone has to restore it by hand unless the app offers it. |
-
-Options 2 and 4 together would tell the user and keep the data, with the least change to the save itself.
 
 ### MS-FLUTTER-40. A sound test and a call that starts beside it overwrite each other
 
@@ -1177,15 +1079,32 @@ Options 2 and 4 together would tell the user and keep the data, with the least c
 | Kind | bug |
 | Severity | medium |
 | Location | `lib/app.dart` and `lib/core/utils/turn_queue.dart` |
-| Status | Fixed in `be83a563` |
+| Status | Fixed in `be83a563`, simplified in `ed8f37eb` |
 
 **Mechanism.** Since MS-FLUTTER-30 a setting is written only after the write before it. MS-FLUTTER-64 waits for the queue when a window closes. A phone ends the app without asking, so a change behind a slow write was never handed over. Before the campaign every write reached the store at once.
 
 **Trigger.** Changing a setting twice on Android or iOS while a write is slow, and leaving the app.
 
-**Reproduction.** `go out when a phone app becomes …` in `app_window_test.dart`, for inactive, hidden, paused and detached, and `go out for a new room when a phone app is left` (GLM-FLUTTER-13). No device was used.
+**Reproduction.** `go out when a phone app becomes …` in `app_window_test.dart`, for inactive, hidden, paused and detached, `go out again for a change made while the app is left`, and the tests for contacts and rooms beside them (GLM-FLUTTER-13). `turn_queue_test.dart` covers the queue. No device was used.
 
-**Fix.** When the app leaves the front, every waiting write goes to the store at once. Each is written again in its turn if the app lives on, so an older write that ends late does not win. Contacts and rooms are included, unless a change to the profiles is under way. The desktop is left out, because its stores write one shared file, and two writes at once can damage it.
+**Fix.** When the app leaves the front, every waiting write goes to the store at once, in its order, and later ones wait until it has finished. Each write runs once. Contacts and rooms are included, except in a browser and while a change to the profiles is under way. The desktop is left out, because its stores write one shared file, and two writes at once can damage it.
+
+**Why the design changed.** The first version ran an early write a second time in its turn, in case an older write ended after it. That second run was itself not safe. KIMI-FLUTTER-09 showed an early write that ended after everything else and replaced a newer value. `a9ede0a0` answered with a wait of up to five seconds and a list of writes to repeat, and GLM-LATE-01 found an order in which the repeat put the older value back. GLM-LATE-02 found that the repeats could double with each late write.
+
+All of this guarded against a store that finishes writes in another order than it got them. The stores of a phone do not do that, by the source of the versions in `pubspec.lock`. Nothing was run on a device.
+
+| Store | Version | Why the order holds |
+| --- | --- | --- |
+| Settings on Android | `shared_preferences_android` 2.5.5 with DataStore 1.2.1 | The call from Dart enters the plugin without a wait. The plugin hands it to a dispatcher that runs one task at a time, first in, first out, and that task puts the write into the serial queue of DataStore. |
+| Settings on iOS | `shared_preferences_foundation` 2.6.2 | The value is set before the call returns. |
+| Contacts and rooms on Android | `flutter_secure_storage` 11.2.0 | One worker thread runs all calls. |
+| Contacts and rooms on iOS | `flutter_secure_storage_darwin` 0.4.3 | One serial queue runs all calls. |
+| Settings in a browser | `shared_preferences_web` 2.4.3 | The value is set during the call. |
+| Contacts and rooms in a browser | `flutter_secure_storage_web` 2.1.1 | **It does not hold.** Each value is encrypted first, which takes a while of its own. These writes wait for their turn there. `a browser gets the contacts and rooms one write at a time` in `general_web_test.dart` checks it. |
+
+Version 2.4.23 of the Android plugin kept the order by other means, a background thread that blocked until each write was done, so the mechanism does change between versions. An update of these plugins has to be checked for this again.
+
+The order holds for writes, and not for operations that make several of them with waits between. Choosing a microphone wrote its ID and then its name, and a new name that started early could end up below the older one. `ed8f37eb` therefore gives every write of the audio, codec and overlay settings a turn of its own. The test is `a new device name that starts early is not replaced by the older one` in `audio_settings_controller_test.dart`. A write that never ends holds up the ones after it, as it did before MS-FLUTTER-70, but no longer keeps them from going out when the app is left.
 
 ### MS-FLUTTER-71. A ringtone that can never be read is not reported
 
@@ -1211,7 +1130,7 @@ Options 2 and 4 together would tell the user and keep the data, with the least c
 | Kind | bug |
 | Severity | low |
 | Location | `lib/controllers/audio_settings_controller.dart` and `lib/screens/settings/sections/audio_settings.dart` |
-| Status | Fixed in `ebb25e91` |
+| Status | Fixed in `ebb25e91` and `37a660bf` |
 
 **Mechanism.** The model was stored and shown before it was loaded, and nothing waited for the result. When it could not be loaded or the backend refused it, the page named a model that was not in use.
 
@@ -1221,6 +1140,8 @@ Options 2 and 4 together would tell the user and keep the data, with the least c
 
 **Fix.** The page goes back to the model in use, or to Off, and shows the error. At startup the stored choice is kept for the next start, the page names the built-in model, and a dialog says so.
 
+**Correction (KIMI-FLUTTER-11).** `ebb25e91` went back at once, while an earlier model could still be on its way to the backend. With Hogwash in use, a switch to Vanilla under way and a second choice of Hogwash that could not be loaded, Hogwash stayed selected and stored although Vanilla was then in use. Since `37a660bf` the way back waits for the earlier changes and is taken only while the failed choice is the latest. The tests are `a failed choice makes room for a change that was still under way` and `a failed choice leaves one alone that was made after it` in `denoise_model_test.dart`.
+
 ### MS-FLUTTER-73. A stored number outside its range shows as another value than the one in use
 
 | | |
@@ -1228,7 +1149,7 @@ Options 2 and 4 together would tell the user and keep the data, with the least c
 | Kind | bug |
 | Severity | low |
 | Location | `lib/controllers/audio_settings_controller.dart` and `lib/controllers/network_settings_controller.dart` |
-| Status | Fixed in `a64e22c4` |
+| Status | Fixed in `a64e22c4` and `1491eff2` |
 
 **Mechanism.** A slider stops at its end, while the backend was given the stored number. A stored volume of 100 dB showed as 15 and was used as 100. Codec bits that are not a number showed as 8.0, and the core used 2.0. An overlay place that is not finite ended the start, because `main` rounds it.
 
@@ -1238,24 +1159,148 @@ Options 2 and 4 together would tell the user and keep the data, with the least c
 
 **Fix.** The numbers are brought within the limits when they are loaded, and the sliders use the same limits. The listen port, the volume of a contact and the screenshare options already agreed.
 
+**Correction (KIMI-FLUTTER-10).** `a64e22c4` left a finite overlay width or height of zero or less in place, and `main` gave it to the overlay window while the preview showed a box. Since `1491eff2` a size below one pixel becomes the default one. A negative place stays, because a screen can lie left of or above the main one. The cases are in `stored overlay numbers that cannot be drawn become the default ones`.
+
+## Weak and missing tests
+
+| ID | Kind | What was open | Tests | Commit |
+| --- | --- | --- | --- | --- |
+| MS-FLUTTER-15 | missing test | The accent setting, the layout breakpoints and the choice of denoise model had no test. | `interface_controller_test.dart`, `layout_context_test.dart`, `asset_loader_test.dart` | `66197823` |
+| MS-FLUTTER-16 | weak test | The helper tests checked one happy path each. Room details, the update check, the console, long file extensions and the restore of error handlers were open at their boundaries. | `test/core/utils/` | `8df0f07d` |
+| MS-FLUTTER-17 | weak test | Nothing closed the incoming-call prompt from outside, rang without a navigator, or checked that the ringtone stops. | `dialog_utils_test.dart`, `core_event_handler_test.dart` | `80fec069` |
+| MS-FLUTTER-23 | weak test | No test read an audio setting, the codec range or the overlay settings back after a restart. The chat controller's send claim, generation and attachment results were only reached through widgets. | `audio_settings_controller_test.dart`, `network_settings_controller_test.dart`, `chat_controller_test.dart` | `939dc2cb`, `b635ac2a` |
+| MS-FLUTTER-24 | weak test | Ctrl+V was pressed once in a focused composer. Listening without focus, after disposal, twice, or to other keys survived. | `chat_paste_race_test.dart` | `54e59742` |
+| MS-FLUTTER-25 | missing test | `runOutgoingCallStartLifecycle` had no test of its own. Its sound handle, its late-sound paths and its refusal report survived. | `call_start_lifecycle_test.dart` | `0f9d26be` |
+| MS-FLUTTER-26 | weak test | The call state tests follow the lifecycle. Dropped notifications, leftovers after a call and a start request settling twice survived. | `state_controller_announces_test.dart` | `2194ca1d, 1c24d972` |
+| MS-FLUTTER-27 | missing test | No test opened a profile named on the command line or loaded a damaged contact or room record. | `profiles_controller_stored_data_test.dart` | `a24c9de2`, `6f32cfa4` |
+| MS-FLUTTER-28 | weak test | A renamed room and a changed contact volume were checked in memory only. No call button was pressed during an audio test or right after a call. | `contact_room_dialogs_test.dart` | `f084b9af` |
+| MS-FLUTTER-29 | missing test | The chat was never given oversized or hostile text and file names. | `chat_hostile_content_test.dart` | `8f425ce1` |
+| MS-FLUTTER-31 | missing test | Nothing built the room panel with a real room or read the call details. The chips, the "n/m online" count, the 240 px chart threshold, the latency and bandwidth tiles and the call header could all be changed. | `call_panels_test.dart`, `call_controls_test.dart` | `a02655c5` |
+| MS-FLUTTER-32 | missing test | The messages with which the add dialog refuses an entry had no test, and neither had pasting a peer ID or adding a contact with Enter. `SnapScrollPhysics` was only constructed. | `add_entry_dialog_test.dart`, `snap_scroll_physics_test.dart` | `3569e10e` |
+| MS-FLUTTER-33 | missing test | The tests of the network form only reached the refusals of the backend. Every check the form makes itself, for the listen port, the bind addresses, the relay URLs, the DNS endpoint, the DNS origin domain and the pkarr relay, could be removed or moved by one. | `networking_test.dart` | `647beb94` |
+| MS-FLUTTER-34 | weak test | No test picked an overlay color. The drags went so far past an edge that the checks for the right and bottom sides passed with their sums turned into differences. Nothing closed the section, looked at the box at its smallest size or reported a screen with a zero side. | `overlay_settings_test.dart` | `ed54d26a` |
+| MS-FLUTTER-36 | missing test | The End Test branch of the audio section, the 100 ms guard against a double click, the choice of the Hogwash model and the custom ringtone switch had no test. | `audio_settings_test.dart` | `639ed844` |
+| MS-FLUTTER-37 | missing test | No test sent a window event to the app. The shutdown before the window closes, the forced close on a second click, the statistics pause while minimized and the update check at startup could be removed. | `app_window_test.dart` | `80df4340`, `151fdab9` |
+| MS-FLUTTER-38 | missing test | A message the backend refuses, a clipboard that refuses room details, and a manual update check that finds a newer release or none had no test. | `chat_send_race_test.dart`, `contact_room_dialogs_test.dart`, `general_test.dart` | `9ca861c9` |
+| MS-FLUTTER-39 | weak test | The settings page was never resized across its breakpoint, the home page was not tested at the breakpoint itself, a duplicate profile name was only tried in lower case, and the screenshare options were only saved after a change of framerate. | `view_test.dart`, `home_page_layout_test.dart`, `profiles_test.dart`, `screenshare_settings_test.dart` | `c0433f3e` |
+
+**Tests written for the survivors of the second pass.** They closed gaps in tests and have no ID of their own.
+
+| Area | What could change unnoticed | Commits |
+| --- | --- | --- |
+| Profiles | The order of the writes of a new or deleted profile. The power is now cut between any two of them. | `fb89436f` |
+| Startup | The stored ringtone, screenshare options and sensitivity on their way to the backend | `e83e30c9`, `bf43d936` |
+| Settings | Late failures, cleared errors, the overlay entry, VBR effort Off, a second visit to the network page during a save, and the noise suppression model that works | `c6862c95`, `a2923cea`, `cb347817`, `d5f03e33` |
+| Leaving the app | Network, screenshare and ringtone changes when a window closes, and every change to contacts and rooms on a phone | `3d216300`, `9ba111b4`, `872a9d45` |
+| Calls | The ringing after an answer and after hanging up, the call-ended sound, the reason for each ended screen share, the Stop icon | `9a5156a6`, `2298e0e5`, `60d5c8d3` |
+| Chat | The keys and platforms of a paste, a message of files alone, the buttons of a disabled chat | `7f94a6cf`, `60d5c8d3` |
+| Contacts | The focus of the add dialog, refusals that no longer hold, the Restart button, an added contact that shows at once | `3b2a03ac`, `2298e0e5`, `d1fd60c7`, `52ca4474` |
+| Design system | The painted controls, checked by their pixels, and the keys, menus, labels, tooltips, toasts and color picker | `68980e54`, `9db8b409`, `c1be3fa1`, `887441dc`, `eb09d7f6`, `60d5c8d3`, `a0de0f96` |
+
+## Stress runs
+
+All runs used `flutter test` on Linux with the debug `telepathy_core` library. The machine was shared. It ran at a load of 50 to 60 on 20 cores for the first part and of about 20 to 35 later, which slows timers and file I/O and is itself part of the stress.
+
+| Run | Command or test | Result |
+| --- | --- | --- |
+| Baseline | `flutter test --coverage --concurrency=6` at `a485f97b` | 611 passed, 2 skipped, 4 min 36 s. Line coverage 6,112 of 6,788 (90.0%). |
+| Hostile and oversized chat content | `test/widgets/chat/chat_hostile_content_test.dart` puts long unbroken text, bidirectional overrides, stacked combining marks, whitespace-only text and file names with an override that hides an extension through the chat at 400 px and 1280 px. | 4 tests pass. No overflow and no exception, and a saved file name carries no override. No finding. |
+| Drafts in one millisecond | `chat_controller_test.dart` attaches 30 files of one name inside one clock tick. | Failed before MS-FLUTTER-10 with shared names, passes after. |
+| Loss window | `statistics_controller_test.dart` feeds 250 samples with a spike that leaves the window. | Failed before MS-FLUTTER-01, passes after. |
+| Writes held by the store | `test/support/parked_preferences.dart` holds every write until the test lets it through. The controller tests check that one write is out at a time and that a change is done once it is on the disk. | Failed before MS-FLUTTER-30 for four controllers, passes after. |
+| Held steps | Every race reproduction holds the awaited step with a `Completer` and makes the change before it releases the step. Sound assets, playback start, the clipboard, `listDevices`, the overlay switch, the screenshare check, the send of a message and the restart of the session manager were held this way. | The reproductions among them failed before their fix and pass after. |
+| Repeats | `flutter test --concurrency=4` on the 13 test files whose result depends on an order or on time, ten rounds in a row at a load of 52 to 61. They are the tests of the four controllers with a write queue, `turn_queue_test.dart`, `core_event_handler_test.dart`, `chat_controller_test.dart`, `statistics_controller_test.dart`, `chat_hostile_content_test.dart`, `app_window_test.dart`, `screenshare_settings_test.dart`, `call_controls_test.dart` and `call_start_lifecycle_test.dart`. | 10 of 10 rounds passed, 141 to 144 tests each, 33 to 50 s per round. |
+| Full suite | `flutter test --coverage --concurrency=6 test` at `6f32cfa4` | 830 passed, 2 skipped, 93 s. `dart format .` changed nothing and `flutter analyze --fatal-infos --fatal-warnings` found no issues. |
+| Power cut | `profiles_controller_power_cut_test.dart` creates and deletes profiles, saves rooms and contacts, and cuts the power after every possible number of writes, then starts again. | Every restart finds complete profiles and one that is active. No finding. |
+| Early writes on a phone | A scratch run ended three writes, two of them started early, in every possible order. | It found the older value on top (KIMI-FLUTTER-09). It was dropped with the change of design, because no store of a phone ends writes in another order than it got them. |
+| Real app | The Linux debug build of `ed8f37eb` on a virtual display and loopback only. The store held a volume of 100 dB and a sensitivity of -30. | Both showed at the end of their slider. A sensitivity changed in the moment before the window closed was stored. The log had no framework exception. |
+| Full suite, last code commit | `flutter test --coverage --concurrency=6 test` and the three browser suites in Chrome, at `872a9d45` | 1,128 passed in 70 s, and 14 passed. `dart format` changed nothing and `flutter analyze --fatal-infos --fatal-warnings` found no issues. |
+
+## Review
+
+A second model reviewed the first 22 commits (`dfd069b1` to `6cb12577`). It reversed each production change and ran the new tests against the old code. It accepted 19 commits and asked for changes to three. All three were reproduced here and fixed.
+
+| Review ID | Commit reviewed | Problem | What was done |
+| --- | --- | --- | --- |
+| KIMI-FLUTTER-01 | `f7995492` (MS-FLUTTER-06) | The check for a next call ran before playback was started. Starting playback waits for the output device, so a sound could still start in the next call and replace its handle. | `9ff8e559` checks again once playback has started and cancels a stale sound. Two tests hold the playback open. |
+| KIMI-FLUTTER-02 | `dd7005bf` (MS-FLUTTER-11) | Two writes of one audio setting had no order, so an older value could be the one stored. | `67f06033`, then the same fix for three more controllers. Recorded as MS-FLUTTER-30. |
+| KIMI-FLUTTER-03 | `6cb12577` (MS-FLUTTER-18) | The test of a second ringtone selection could pass without the queue when the conversion took longer than the 300 ms it watched. | `b73af34c` moves the turns into `TurnQueue`, tests it on its own, and the overlap tests read a state that shows the turn. |
+
+Four more reviews followed. They cover `6cb12577` to `7ce057be`, `7ce057be` to `c1be3fa1`, `c1be3fa1` to `9ba111b4`, and the ones after that to `03992215`.
+
+| Review ID | Problem | What was done |
+| --- | --- | --- |
+| KIMI-FLUTTER-04 | A closing window did not wait for settings in the queue. | MS-FLUTTER-64 |
+| KIMI-FLUTTER-05 | A click on the hidden remove button of a draft file removed it. | MS-FLUTTER-68 |
+| KIMI-FLUTTER-06 | A failed read replaced the stored overlay. | MS-FLUTTER-65 |
+| KIMI-FLUTTER-07 | The backend could take over two noise suppression models in either order. | MS-FLUTTER-67 |
+| KIMI-FLUTTER-08 | A screenshare save that fails had no test. | `beb9c39e` |
+| GLM-FLUTTER-10 | A start on which the stored overlay cannot be read fails like any other failed read. | A note. No change. |
+| GLM-FLUTTER-11 | A ringtone that can never be read was only logged. | MS-FLUTTER-71 |
+| GLM-FLUTTER-12 | A model that fails stayed selected. | MS-FLUTTER-72 |
+| GLM-FLUTTER-13 | A phone got no chance to store waiting settings. | MS-FLUTTER-70 |
+| GLM-FLUTTER-14 | Three of the queues had no test for the closing window. | `3d216300` |
+| GLM-FLUTTER-15 | A cancelled drag of the overlay would not be stored. | It is. Flutter reports such a drag as ended, and `bb203a8b` shows it. |
+| KIMI-FLUTTER-09 | An early write on a phone could replace a newer value. | Reproduced. Fixed in `a9ede0a0`, which `ed8f37eb` replaced. See MS-FLUTTER-70. |
+| KIMI-FLUTTER-10 | A stored overlay size of zero or less was kept. | Reproduced and fixed in `1491eff2`. See MS-FLUTTER-73. |
+| KIMI-FLUTTER-11 | A failed model choice could go back to a model that an earlier choice was just replacing. | Reproduced and fixed in `37a660bf`. See MS-FLUTTER-72. |
+| GLM-LATE-01 | After a wait that ran out, a repeated write could still replace a newer value. | The repeats are gone. See MS-FLUTTER-70. |
+| GLM-LATE-02 | The number of repeated writes doubled with each late one. | The repeats are gone. |
+
+The last review accepted `37a660bf`, `1491eff2` and the test commits. `ed8f37eb`, which changes the queue and its five callers, and the test commits `b5176c93` and `872a9d45` came after it and have not been reviewed.
+
+## Candidates from the first reading
+
+A reading pass before the campaign left five candidates for this area.
+
+| Candidate | Claim | Verdict |
+| --- | --- | --- |
+| F1 | A volume slider waits for its preference write before the call hears it. | Confirmed for a slow and for a failing write (MS-FLUTTER-11). The claim that the store completes writes out of order was confirmed later with a store that parks writes (MS-FLUTTER-30). On a real platform channel the writes of one isolate are answered in order, so reaching it on a device is not shown. |
+| F2 | The reason a call ended and its sound arrive after the sound asset loads, into whatever call is on screen. | Confirmed (MS-FLUTTER-06). |
+| F3 | A device list that arrives after `AudioDevices` is disposed crashes. | The mechanism is confirmed (MS-FLUTTER-08). The crash is refuted. The assertion was caught and logged, and the app never disposes this controller. |
+| F4 | The loss window holds 101 samples and can scale to a stale maximum. | Confirmed (MS-FLUTTER-01). |
+| F5 | Two changes of the custom ringtone can run at once. | Confirmed (MS-FLUTTER-18). It is reachable because the guard is a flag in the State of the settings section, which a new State does not have. |
+
+## Stored rooms and contacts that cannot be read
+
+This question came from the review of the rooms area. The behavior is as it was before the campaign, and what to do about it is a decision for the owner.
+
+**What happens now.** A one-off probe on the current code with the real bridge gave this.
+
+| What is stored | After a start | After the next save of that kind |
+| --- | --- | --- |
+| One contact with an unreadable peer ID beside a good one | The good one loads. | The damaged one is gone from storage. |
+| One room with an unreadable member ID beside a good one | The good one loads. | The damaged one is gone from storage. |
+| Text that is not a JSON object, such as a file cut short | The profile loads without any contacts or without any rooms. | All of them are gone from storage. |
+
+- **When the next save comes.** Any change to a contact, such as a new name or a moved volume slider, writes all contacts of the profile. Any change to a room writes all rooms. Closing the edit dialog of a contact is enough.
+- **What the user sees.** Nothing on screen. The log names the record, its storage key and the reason (MS-FLUTTER-44).
+- **What it costs.** The backend admits only the contacts it was given, so a contact that is left out can no longer call. A room can be put back with its details from another member.
+- **What can cause it.** A damaged disk, another program, or a version that stored something this one cannot read. The app itself does not store a record it cannot read.
+
+**Options.**
+
+| Option | What it gives | What it costs |
+| --- | --- | --- |
+| 1. Leave it | No work. | Data is lost without a word to the user. |
+| 2. Say so at startup, as the app does for a lost custom ringtone | The user knows which contacts or rooms are missing and can add them again. | The data is still lost with the next save. One more dialog and its tests. |
+| 3. Keep the records that cannot be read, and write them back with every save | Nothing is lost, and a later version or a repaired record is read again. | The profile holds the raw records beside the loaded ones. There has to be a way to delete one, or it stays forever. Text that is not JSON cannot be merged this way. |
+| 4. Copy the stored text to a second key before the first save that would drop something | Covers the damaged record and the damaged text alike, and leaves the save as it is. | The copy holds contacts, so deleting a profile has to delete it too. Someone has to restore it by hand unless the app offers it. |
+
+Options 2 and 4 together would tell the user and keep the data, with the least change to the save itself.
+
 ## What was not covered
 
-- **Web-only code.** `lib/core/utils/file_utils_web.dart`, `io_shim_stub.dart`, `shell_runner_web.dart` and `lib/core/rust_init_web.dart` compile only for the web. The three `*_web_test.dart` files find no tests on the Dart VM, so nothing here ran them. Every branch behind `kIsWeb` is in the same position, and so is every branch behind `Platform.isWindows`, `isMacOS`, `isAndroid` or `isIOS`. Their mutants are listed as unreachable on this platform.
-- **Entry points.** `lib/main.dart`, `mock_main.dart` and `driver_main.dart` need the real bridge and a window. No widget test starts them. `shell_runner_native.dart` starts a process.
-- **The session-only warning at startup.** `app.dart` shows a dialog when the profiles could not be read from secure storage. The app tests start from a working store, so its three lines have no test.
-- **The mobile branches of the microphone permission** and the native side of the Windows overlay.
-- **The fourth mutation group** (`lib/ui/**`, the mock backend and the small index files) ran with the condition, logic, equality, deletion and boundary operators only, and each mutant met at most the six test files closest to its line. The number, arithmetic, boolean and await operators were not run there. The machine ran at a load of about 55 on 20 cores for the whole campaign, and those operators hit mostly paddings, sizes and colors in these files. A survivor in this group can therefore be caught by a test file that was not tried.
-- **The last pass** ran every open mutant of the first three groups against the test files that changed after it survived, at most three per mutant. It assumes that a test file which did not change still passes on a mutant it passed on before. A mutant that only the fourth or a later test file would catch is still listed as open.
-- **Styling values.** Numbers inside paddings, sizes, radii and colors were sampled one in eight. The rest were not run.
+- **Devices.** No phone, Mac or Windows machine was used. Platform branches ran on Linux with the platform overridden where Flutter allows it. The native overlay, the ending of an app by a phone and the keychains of the systems were not tried. That the stores of a phone keep the order of their writes was read in their source and not measured.
+- **Entry points.** `main.dart`, `mock_main.dart` and `driver_main.dart` need the real bridge and a window, and `rust_init_web.dart` needs the WebAssembly build. Only `startBackend` has tests. The Linux app was started and used briefly.
+- **Showing a file in its folder.** The commands for Explorer, Finder and `xdg-open` start another program, and no test runs them.
+- **Limits of the last mutation pass.** The open mutants of `lib/ui/`, whose files have not changed since the second pass, met only test files that changed themselves, and not those of which only a shared helper changed. A few of them may be caught by now and still be listed as open.
+- **Styling values.** Most did not run, as the table shows.
 
 ## Suspected and not fixed
 
+Nothing is left from the first part of the campaign. Its seven suspicions were confirmed later and are fixed as MS-FLUTTER-40 to 43 and 45 to 47.
+
 | Where | What | Why it is open |
 | --- | --- | --- |
-| `lib/screens/settings/sections/audio_settings.dart`, End Test | End Test awaits `endCall` and then sets the state to "not in a test". A call accepted during that wait would have its status set to Inactive. | Read only. It needs an incoming call inside the few milliseconds of `endCall`, and calls are refused during a test. |
-| `lib/ui/components/tp_color_picker.dart` | The picker adopts the color it was opened with again when its route rebuilds with a new `pickerColor`. | Read only. Only the Windows overlay section opens it, and that section passes the same color until the dialog closes. |
-| `lib/screens/settings/sections/networking.dart` | `int.tryParse` reads `0x50` as port 80, so a hex port is accepted and saved as its decimal value. | Confirmed by reading. Harmless, and left as it is. |
-| `lib/core/utils/format_utils.dart`, `formatBandwidth` | A value just below a unit change shows four digits, such as `100.0`. | Cosmetic. |
-| `lib/core/utils/dialog_utils.dart`, `acceptCallPrompt` | The title does not scroll or cut a very long nickname. | The nickname is local data. Not reproduced. |
-| `lib/screens/settings/sections/overlay/overlay_position_widget.dart` | At its smallest size the box lies fully under its resize corner, so it can only be resized until it is larger. | Seen while writing MS-FLUTTER-34. Minor, Windows only. |
-| `lib/screens/settings/sections/profiles.dart` | `_profileNameInput` is never disposed. | Left alone, because the create dialog can outlive the page and still uses it. |
+| `lib/controllers/profiles_controller.dart` | Stored contacts and rooms that cannot be read are dropped by the next save. | A decision for the owner. The options are in the section on them. |

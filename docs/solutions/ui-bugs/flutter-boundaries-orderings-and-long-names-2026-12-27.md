@@ -73,7 +73,7 @@ These defects sat at a boundary value, in an ordering, or behind an input that t
 | MS-FLUTTER-66 | Every error while restoring the ringtone deleted it | Only a ringtone the backend refuses is deleted |
 | MS-FLUTTER-68 | A button that is hidden but still built took clicks | A cover takes the first tap and shows the button |
 | MS-FLUTTER-71 | A ringtone that is never readable was only logged | The start says that the default one is in use |
-| MS-FLUTTER-73 | A stored number beyond the end of its slider was shown as the end and used as stored | It is brought within the limits when it is loaded |
+| MS-FLUTTER-73 | A stored number beyond the end of its slider was shown as the end and used as stored | It is brought within the limits when it is loaded. An overlay size that no window can have becomes the default one |
 
 ## Prevention
 
