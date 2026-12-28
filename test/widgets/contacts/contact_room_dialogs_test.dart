@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
@@ -124,6 +126,73 @@ void main() {
     await tester.pump();
   }
 
+  /// Lets the profile controller's queue of saves run. It started outside the
+  /// test's fake clock, so it moves on only when both clocks run.
+  Future<void> letSavesFinish(WidgetTester tester) async {
+    for (int turn = 0; turn < 10; turn++) {
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+    }
+  }
+
+  group('a call button', () {
+    late FakeContact ada;
+    late Room room;
+    Finder call() => buttonOf(find.bySemanticsLabel('Call icon'));
+
+    setUp(() {
+      ada = FakeContact(id: 'peer-ada', contactNickname: 'Ada Lovelace');
+      harness.addContact(ada);
+      harness.stateController.updateSession((
+        ada.peerId(),
+        const SessionStatus.connected(
+            relayed: false, remoteAddress: '203.0.113.7:41000'),
+      ));
+      room = Room(
+          id: 'room-retro',
+          peerIds: const ['layout-peer-id', 'peer-ada'],
+          nickname: 'Friday Retro');
+      harness.addRoom(room);
+    });
+
+    for (final String kind in <String>['contact', 'room']) {
+      Widget row() => kind == 'contact'
+          ? ContactWidget(contact: ada)
+          : RoomWidget(room: room);
+
+      testWidgets('of a $kind says why it cannot call during an audio test',
+          (WidgetTester tester) async {
+        await pumpRow(tester, row());
+        harness.stateController.setInAudioTest(true);
+
+        await tester.tap(call());
+        await tester.pumpAndSettle();
+
+        expect(find.text('Call failed'), findsOneWidget);
+        expect(find.text('Cannot make a call while in an audio test'),
+            findsOneWidget);
+        expect(harness.stateController.hasLiveCall, isFalse);
+      });
+
+      testWidgets('of a $kind ignores a press right after a call ended',
+          (WidgetTester tester) async {
+        await pumpRow(tester, row());
+        harness.stateController.setPendingContact(ada);
+        harness.stateController.endOfCall();
+        await tester.pump();
+        expect(harness.stateController.callEndedRecently, isTrue);
+
+        await tester.tap(call());
+        await tester.pumpAndSettle();
+
+        expect(harness.stateController.hasLiveCall, isFalse,
+            reason: 'the press was meant for the End button that was there');
+        expect(find.text('Call failed'), findsNothing);
+        await tester.pump(const Duration(seconds: 1));
+      });
+    }
+  });
+
   group('contact edit dialog', () {
     late _VolumeContact grace;
 
@@ -158,6 +227,9 @@ void main() {
       expect(telepathy.outputVolumeUpdates, greaterThan(0),
           reason: 'each change is pushed to the live session');
       expect(tester.getSemantics(slider), isSemantics(value: '7.50 db'));
+      await letSavesFinish(tester);
+      expect(telepathy.updated.last.$2, closeTo(7.5, 0.01),
+          reason: 'the new volume is saved while the editor is still open');
 
       // Esc closes the dialog like Save, and the changes are saved.
       await tester.enterText(find.byType(TpTextField), 'Rear Admiral Hopper');
@@ -518,6 +590,12 @@ void main() {
       expect(room.nickname, 'Retro (renamed)');
       expect(find.text('Retro (renamed)'), findsOneWidget,
           reason: 'the row shows the new name');
+
+      await letSavesFinish(tester);
+      final String? stored = await tester.runAsync<String?>(() =>
+          const FlutterSecureStorage().read(key: 'layout-test-profile-rooms'));
+      expect(jsonDecode(stored!)['room-retro']['nickname'], 'Retro (renamed)',
+          reason: 'the new name is there after a restart');
     });
 
     testWidgets('a room keeps its name when the new one is blank or too long',
