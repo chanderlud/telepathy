@@ -1,10 +1,8 @@
 # Replays and repeated runs
 
-These commands use the local runner. `run-privileged.sh` takes the same arguments.
-
 ## Replay a failure
 
-Reuse the seed of the failed run. The local runner records it in `manifest.json`. The privileged runner writes no manifest, but pytest prints `system_test_order_seed=...` in its header and beside each failure.
+Reuse the seed of the failed run. The local runner records it in `manifest.json`. A CI run has no manifest, but pytest prints `system_test_order_seed=...` in its header and beside each failure.
 
 Rerun the whole collection with that seed first, then only the failing test:
 
