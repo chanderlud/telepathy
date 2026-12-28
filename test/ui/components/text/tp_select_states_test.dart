@@ -181,7 +181,9 @@ void main() {
 
     await showValue(null);
     await tester.pumpAndSettle();
-    expect(labelTop(), greaterThan(10));
+    expect(tester.getCenter(find.text('Input Device')).dy,
+        closeTo(tester.getCenter(trigger()).dy, 1),
+        reason: 'it rests where the choice will stand');
     await tester.tap(trigger());
     await tester.pumpAndSettle();
     expect(labelTop(), lessThan(2));

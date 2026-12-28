@@ -65,6 +65,45 @@ void main() {
       expect(_state(tester).events, <String>['start 0.0', 'end -7.5']);
     });
 
+    testWidgets('each key moves it by its own step, both ways',
+        (WidgetTester tester) async {
+      // Without divisions a step is 5% of 30 dB, and a page is four steps. With
+      // 30 divisions a step is 1 dB, and a page is a fifth of them.
+      for (final (int? divisions, double step, double page)
+          in <(int?, double, double)>[
+        (null, 1.5, 6),
+        (30, 1, 6),
+        (6, 5, 10),
+      ]) {
+        await tester.pumpWidget(const SizedBox());
+        await tester
+            .pumpWidget(tpTestApp(home: _VolumeHarness(divisions: divisions)));
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        for (final (LogicalKeyboardKey key, double change)
+            in <(LogicalKeyboardKey, double)>[
+          (LogicalKeyboardKey.arrowLeft, -step),
+          (LogicalKeyboardKey.arrowRight, step),
+          (LogicalKeyboardKey.arrowDown, -step),
+          (LogicalKeyboardKey.arrowUp, step),
+          (LogicalKeyboardKey.pageDown, -page),
+          (LogicalKeyboardKey.pageUp, page),
+        ]) {
+          final double before = _state(tester).value;
+          await tester.sendKeyEvent(key);
+          await tester.pump();
+          expect(_state(tester).value - before, closeTo(change, 0.001),
+              reason: '${key.keyLabel} with $divisions divisions');
+        }
+        await tester.sendKeyEvent(LogicalKeyboardKey.home);
+        await tester.pump();
+        expect(_state(tester).value, -15);
+        await tester.sendKeyEvent(LogicalKeyboardKey.end);
+        await tester.pump();
+        expect(_state(tester).value, 15);
+      }
+    });
+
     testWidgets('drag follows the pointer, clamps, and shows the label',
         (WidgetTester tester) async {
       await tester.pumpWidget(tpTestApp(home: const _VolumeHarness()));
