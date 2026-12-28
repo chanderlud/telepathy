@@ -631,6 +631,50 @@ void main() {
     expect(find.text('peer-ada'), findsNothing);
   });
 
+  testWidgets('add room takes a refusal back once the members change',
+      (tester) async {
+    final harness = await Harness.create();
+    harness.addContact(FakeContact(
+        id: 'contact-ada',
+        peerId: 'peer-ada',
+        contactNickname: 'Ada Lovelace'));
+    await tester.pumpWidget(buildDialogApp(harness));
+    await tester.tap(find.text('Room'));
+    await tester.pumpAndSettle();
+    final Finder refusal = find.text('This peer ID is already in the room');
+
+    Future<void> addMember(String peerId) async {
+      await tester.enterText(textFieldLabelled('Peer ID'), peerId);
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump();
+    }
+
+    Future<void> addTwice(String peerId) async {
+      await addMember(peerId);
+      await addMember(peerId);
+      expect(refusal, findsOneWidget);
+    }
+
+    await addTwice('peer-bob');
+    // Typing takes it back too, so this member comes from the select.
+    await tester.tap(buttonOf(find.bySemanticsLabel('Add contact to room')));
+    await tester.pump();
+    expect(find.bySemanticsLabel('Remove Ada Lovelace'), findsOneWidget);
+    expect(refusal, findsNothing);
+
+    await addTwice('peer-zoë');
+    await tester.tap(buttonOf(find.bySemanticsLabel('Remove peer-zoë')));
+    await tester.pump();
+    expect(refusal, findsNothing);
+
+    await addTwice('peer-inês');
+    putOnClipboard(serializeRoomDetails('Retro', <String>['peer-ada']));
+    await tester.tap(find.text('Paste room details'));
+    await tester.pumpAndSettle();
+    expect(refusal, findsNothing);
+    expect(find.byType(TpChip), findsOneWidget);
+  });
+
   testWidgets('add room refuses the members of a room that exists',
       (tester) async {
     final harness = await Harness.create();

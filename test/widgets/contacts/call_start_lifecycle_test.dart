@@ -51,6 +51,7 @@ void main() {
     stubRootBundle(emptyAsset);
     FakeMicrophonePermission().install();
     outgoingSoundHandle = null;
+    otherSoundHandle = null;
     state = StateController();
     sound = RecordingSoundHandle();
     player = _SlowPlayer(sound);
@@ -59,6 +60,7 @@ void main() {
   });
   tearDown(() {
     outgoingSoundHandle = null;
+    otherSoundHandle = null;
     state.dispose();
   });
 
@@ -108,6 +110,9 @@ void main() {
     await tester.pumpAndSettle();
     await hangUp;
     expect(state.callLifecycle, CallLifecycle.idle);
+    expect(player.playCalls, 2, reason: 'the call-ended sound');
+    expect(sound.cancelCalls, 1, reason: 'it plays to its end');
+    expect(otherSoundHandle, same(sound), reason: 'a next call can stop it');
     await tester.pump(const Duration(seconds: 1));
   });
 
