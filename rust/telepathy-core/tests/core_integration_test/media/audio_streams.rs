@@ -1,7 +1,7 @@
 use crate::common::{
-    CallbackCapturingAudioHost, CallbackSpec, DEFAULT_SAMPLE_RATE, ManagerLifecycle,
-    PendingAcceptProbe, RecordingOutput, RoomEventKind, SequencedInput, StreamErrorProbe,
-    TwoClientShutdownGuard, assert_call_slot_idle, assert_no_call_ended_contains,
+    CallbackCapturingAudioHost, CallbackSpec, DEFAULT_SAMPLE_RATE, InputSampleRateGate,
+    ManagerLifecycle, PendingAcceptProbe, RecordingOutput, RoomEventKind, SequencedInput,
+    StreamErrorProbe, TwoClientShutdownGuard, assert_call_slot_idle, assert_no_call_ended_contains,
     assert_room_event_sequence, build_client, build_client_with, build_client_with_accept_probe,
     call_state_snapshot, init_test_tracing, observe, shared_relay_map, simulated_device_changed,
     simulated_realtime_denied, simulated_stream_error, simulated_xrun, sorted_room_members,
@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::CpalError;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
+use telepathy_core::internal::error::{Error, ErrorKind};
 use telepathy_core::types::Contact;
 use telepathy_core::types::{CallState, CodecConfig};
 
@@ -309,6 +310,73 @@ async fn audio_test_ended_before_it_runs_never_opens_a_device() {
     result.expect("a later audio test runs until end_call");
     assert_call_slot_idle(&client, "the later audio test releases the slot");
 
+    client.telepathy.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_audio_test_during_a_room_is_refused_and_leaves_the_room_open() {
+    init_test_tracing();
+    let call_states = Arc::default();
+    let client = build_client(
+        shared_relay_map(),
+        SecretKey::generate(),
+        vec![],
+        &CodecConfig::new(false, false, 5.0),
+        CallbackCapturingAudioHost::new(StreamErrorProbe::new(), StreamErrorProbe::new()),
+        Arc::clone(&call_states),
+    )
+    .await;
+    client.telepathy.join_room(vec![]).await.unwrap();
+    let room = client.telepathy.current_room_generation().await;
+    assert!(room.is_some());
+
+    let refused = client.telepathy.audio_test().await;
+
+    let error = refused.expect_err("the room has the microphone");
+    let already_active = Error::from(ErrorKind::CallAlreadyActive);
+    assert_eq!(error.to_string(), already_active.to_string());
+    assert_eq!(client.telepathy.current_room_generation().await, room);
+    client.telepathy.end_call().await;
+    assert_call_slot_idle(&client, "the room ends as usual");
+    let ended = |state: &CallState| matches!(state, CallState::CallEnded(..));
+    assert!(!call_state_snapshot(&call_states).iter().any(ended));
+    // The refused request leaves nothing behind that could refuse or end the next one.
+    let next =
+        tokio::time::timeout(Duration::from_millis(300), client.telepathy.audio_test()).await;
+    assert!(
+        next.is_err(),
+        "the next test runs until it is ended: {next:?}"
+    );
+    client.telepathy.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_audio_test_whose_microphone_disappears_fails_and_can_be_repeated() {
+    init_test_tracing();
+    let microphone = InputSampleRateGate::default();
+    let input_probe = StreamErrorProbe::new();
+    let client = build_client(
+        shared_relay_map(),
+        SecretKey::generate(),
+        vec![],
+        &CodecConfig::new(false, false, 5.0),
+        CallbackCapturingAudioHost::new(input_probe.clone(), StreamErrorProbe::new())
+            .with_input_sample_rate_gate(microphone.clone()),
+        Arc::default(),
+    )
+    .await;
+
+    microphone.release_failing_one();
+    let failed = client.telepathy.audio_test().await;
+
+    let error = failed.expect_err("the microphone is gone");
+    assert!(error.to_string().contains("not found"), "{error}");
+    assert_call_slot_idle(&client, "the failed test releases the slot");
+    let (repeated, ()) = tokio::join!(client.telepathy.audio_test(), async {
+        input_probe.wait_captured().await;
+        client.telepathy.end_call().await;
+    });
+    repeated.expect("the next test runs until it is ended");
     client.telepathy.shutdown().await;
 }
 

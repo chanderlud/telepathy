@@ -63,18 +63,6 @@ impl From<ManagerState> for Observation {
     }
 }
 
-impl From<VideoLifecycleEvent> for Observation {
-    fn from(event: VideoLifecycleEvent) -> Self {
-        Self::Video(event)
-    }
-}
-
-impl From<Statistics> for Observation {
-    fn from(sample: Statistics) -> Self {
-        Self::Statistics(sample)
-    }
-}
-
 /// What a state is about. While the frontend has not answered one state of a subject, only
 /// the latest later one is kept.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

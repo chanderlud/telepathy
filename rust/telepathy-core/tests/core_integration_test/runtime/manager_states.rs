@@ -5,10 +5,12 @@ use crate::common::{
     MANAGER_BOUND, ManagerLifecycle, RecordingTelepathyHandle, SessionStatusProbe,
     StreamErrorProbe, build_client, build_client_with, call_state_snapshot,
     in_process_network_config, init_test_tracing, observe, shared_address_lookup, shared_relay_map,
-    unstarted_handle, wait_for_connected, wait_for_sessions, wait_for_slot_idle,
+    unstarted_handle, wait_for_call_ended_contains, wait_for_connected, wait_for_sessions,
+    wait_for_slot_idle,
 };
 use crate::signals::{EventLog, Gate};
 use iroh::SecretKey;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::types::{CallState, CodecConfig, Contact, ManagerState, NetworkConfig};
@@ -194,6 +196,54 @@ async fn a_session_that_panics_restarts_the_manager_and_every_session() {
     client.telepathy.shutdown().await;
     caller_client.telepathy.shutdown().await;
     bystander_client.telepathy.shutdown().await;
+}
+
+/// The call is active when its devices open, and the manager lifetime that ends with the
+/// panic leaves active calls to their controllers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_driver_that_panics_on_the_speaker_ends_the_call_and_the_next_one_connects() {
+    init_test_tracing();
+    let (key_a, key_b) = (SecretKey::generate(), SecretKey::generate());
+    let contact_a = Contact::new("Bảo Trân".into(), key_a.public().to_string()).unwrap();
+    let contact_b = Contact::new("Emre Yıldız".into(), key_b.public().to_string()).unwrap();
+    let client = async |key, contact: &Contact, host, calls: &Arc<Mutex<Vec<CallState>>>| {
+        build_client_with(
+            shared_relay_map(),
+            key,
+            vec![contact.clone()],
+            &CodecConfig::new(true, true, 5.0),
+            host,
+            Arc::clone(calls),
+            CallbackSpec {
+                lifecycle: ManagerLifecycle::Restartable,
+                ..Default::default()
+            },
+        )
+        .await
+    };
+    let host = || CallbackCapturingAudioHost::new(StreamErrorProbe::new(), StreamErrorProbe::new());
+    let (host_a, calls_a, calls_b) = (host(), Arc::default(), Arc::default());
+    let client_a = client(key_a, &contact_b, host_a.clone(), &calls_a).await;
+    let client_b = client(key_b, &contact_a, host(), &calls_b).await;
+    client_a.telepathy.start_session(&contact_b).await;
+    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+
+    host_a.panic_output_open.store(true, Relaxed);
+    client_a.telepathy.start_call(&contact_b).await.unwrap();
+
+    let ended = "The call ended unexpectedly";
+    wait_for_call_ended_contains(&calls_a, ended, false, "the call").await;
+    wait_for_slot_idle(&client_a, "the caller").await;
+    wait_for_slot_idle(&client_b, "the callee").await;
+    calls_a.lock().unwrap().clear();
+    client_a.telepathy.start_manager_and_wait().await.unwrap();
+    client_a.telepathy.start_session(&contact_b).await;
+    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    client_a.telepathy.start_call(&contact_b).await.unwrap();
+    wait_for_connected(&calls_a, "the next call").await;
+
+    client_a.telepathy.shutdown().await;
+    client_b.telepathy.shutdown().await;
 }
 
 /// Without the waits, a manager that cannot start would report failures without a pause.

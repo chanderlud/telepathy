@@ -40,6 +40,8 @@ Base: `origin/master` a485f97b. Branch: `codex/msc-rooms`. Scope: `internal/room
 | MS-ROOMS-21 | Growth | Medium | Fixed | So does a contact that calls again and again, with up to 4 MiB for each call |
 | MS-ROOMS-22 | Growth | Low | Fixed | Each session of a call had its own limit of video events that wait for the frontend |
 | MS-ROOMS-23 | Flaky test | Low | Fixed, cause suspected | The video transport tests connect over every network of the machine |
+| MS-ROOMS-24 | Bug | Medium | Fixed | An audio driver that panics in a room keeps the call slot taken until the app is restarted |
+| MS-ROOMS-25 | Bug | Medium | Fixed | So does one that panics as a direct call opens its devices |
 
 ### MS-ROOMS-01: a room published between two manager lifetimes holds shutdown forever
 
@@ -421,6 +423,29 @@ public preset and every address of the machine. That was one network card and ei
 come and go with other test runs, and no loopback address. That a bridge changed at that moment is a
 guess. dcbba6c9 binds loopback alone, as the other tests do.
 
+### MS-ROOMS-24 and MS-ROOMS-25: a driver that panics keeps the call slot
+
+**Location.** `RoomController::run` in `room/controller.rs`, `DirectCalls::call_handshake` in
+`call/controller/mod.rs`.
+
+**Mechanism.** The room controller opens the microphone and the speakers on its own task, and released the
+slot after its loop had returned. A panic of the driver skipped that. A direct call opens its devices on
+its session's task, when the call is already active. The panic restarts the manager, whose drain leaves
+active calls to their controllers.
+
+**Effect.** The room or call stays on screen, a hang-up runs into its time limit, and every later call or
+room is refused as already active. Whether a real driver panics while it opens a device is not known. The
+panic of a device query was already tested, and it frees the slot.
+
+**Reproduction.** The two `a_driver_that_panics_on_` tests in `room/controller.rs` found the slot taken.
+`a_driver_that_panics_on_the_speaker_ends_the_call_and_the_next_one_connects` in
+`runtime/manager_states.rs` waited 60 seconds for the end of the call between two real clients.
+
+**Fix.** dd34a8fb and 7a067631. Both catch the panic and release the slot, and the user reads "The call ended
+unexpectedly". A room then cleans up as after any other end. A direct call lets the panic go on, so the
+manager still restarts. The web build aborts on a panic and is unchanged.
+[Write-up](../../solutions/runtime-errors/audio-driver-panic-keeps-the-call-slot-2026-12-28.md).
+
 ### What a peer can send to a frontend that sleeps
 
 | Event | Caused by a peer | Bound |
@@ -548,6 +573,126 @@ The one that was left reported `Inactive` also for a session that was replaced o
 `a_removed_contacts_session_ends_without_a_status`, as MS-CALLS-20. The test was run against this branch
 too. It passes, and fails with the mutant.
 
+## Bodies of `select!` and line coverage
+
+cargo-mutants does not look into macros. A coverage run of the merged code at 75c4b004 showed what no test
+reached in five files. This is the count of production lines that no test runs. The second run had the unit
+and integration tests of the core, without the other packages.
+
+| File | Before | Now |
+|---|---|---|
+| room/controller.rs | 90 of 441 | 50 of 435 |
+| room/join.rs | 14 of 159 | 5 of 159 |
+| runtime/manager/iteration.rs | 18 of 241 | 3 of 241 |
+| internal.rs | 12 of 418 | 10 of 418 |
+| frontend_events.rs | 9 of 402 | 3 of 396 |
+
+2ccfa4a8 removed code that cannot run. The controller holds a sender of its own stream errors, so it never
+sees that channel close. A leg that is refused reads no controls, so the goodbye sent to it reached nobody.
+Two conversions in `frontend_events.rs` had no caller.
+
+These lines are left:
+
+| Lines | Why |
+|---|---|
+| Controller: the errors of `retire_leg`, the join errors and time limits in the cleanup, the end of the microphone's task | They need a panic or a hang in the core's own I/O tasks. A driver that fails or panics reports a stream error first. The unit tests of `join_room_io_tasks_bounded` cover the panic and the time limit themselves |
+| Controller: the closed room channel | Cannot run, see 9143 |
+| Controller: `teardown_pending` before a state, the `end_call` signal by itself | A hang-up sets a token and a signal, one right after the other. These lines run only when the controller looks between the two or between two of its own checks |
+| Controller: `Ok(false)` after a completion, `deref` | The leg was looked up just before. `DerefMut` requires `deref`, which nothing calls |
+| `join.rs` and `internal.rs`: a cancellation right after the publication, the readiness wait, the directory's answer or the audio test's slot | There is no await in between, so only another thread can cancel there. The next wait sees the same token |
+| `internal.rs`: `end_call` that finds nothing to end | A room or test that ends between two lookups. It only logs |
+| `internal.rs`: a second audio test while one is registered | The campaign's run covered it, with packages that the second run left out |
+| `internal.rs` and `iteration.rs`: log lines and their fields, closing braces | Only log |
+| `frontend_events.rs`: an answer for an unknown subject | A subject is forgotten only with its last answer |
+| `frontend_events.rs`: two lines of `Heard` | Test code |
+
+75 changes to the `select!` bodies of these files were written by hand, as branches in one build, and run
+against the tests that reach them. "Before" is the result with the tests of 75c4b004, on the changed code.
+They caught 36, missed 31 and did not reach 8. The tests now catch 58. Of the other 17, ten change
+nothing that anyone could see, two cannot run, and five were not forced.
+
+| Mutant | Before | Now | Test that fails, or why none does |
+|---|---|---|---|
+| 9101, microphone: a hang-up while it opens is ignored | missed | missed | equivalent: the microphone opens without a wait, and the next step looks for the hang-up |
+| 9102, microphone: a cancelled join while it opens is ignored | missed | missed | equivalent for the same reason |
+| 9103, publication: a hang-up while waiting for it is ignored | missed | missed | equivalent: before the publication a room can only be cancelled, not hung up |
+| 9104, publication: a cancelled join while waiting for it is ignored | missed | missed | equivalent: a cancelled join drops the publication, which ends the wait too |
+| 9105, publication: a join that was dropped counts as published | missed | missed | equivalent: a join that drops the publication has cancelled the room, which the next check sees |
+| 9106, room: a hang-up is ignored | missed | missed | equivalent: every hang-up also sends the signal of 9139 |
+| 9107, room: a cancelled join is ignored once the room is open | caught | caught | `room::lifecycle::cancelled_room_join_while_queuing_members_resolves_and_tears_down` |
+| 9108, stream error: one of a speaker that was given up ends the room | missed | caught | `room::controller::tests::a_speaker_that_fails_while_its_member_leaves_keeps_the_room_open` |
+| 9109, stream error: no member gets a goodbye | missed | caught | `room::controller::tests::a_speaker_that_fails_ends_the_room_for_every_member` |
+| 9110, stream error: a goodbye that cannot be delivered stops the others | unreached | caught | `room::controller::tests::a_speaker_that_fails_ends_the_room_for_every_member` |
+| 9111, stream error: the user is not told | caught | caught | `frontend::parked_callbacks::race_audit_room_media_shutdown_pinned_by_parked_room_call_ended` |
+| 9112, join: a session that was replaced before the join is let in | missed | caught | `room::controller::tests::a_join_on_an_outdated_session_opens_no_speaker` |
+| 9113, join: a second join on an installed connection is let in | caught | caught | `room::controller::tests::an_admission_that_nobody_takes_leaves_the_room_as_it_was` |
+| 9114, speaker: a hang-up while it waits to open is ignored | missed | caught | `room::controller::tests::a_room_ends_while_a_speaker_still_waits_to_open` |
+| 9115, speaker: a cancelled join while it waits to open is ignored | missed | caught | `room::controller::tests::a_room_ends_while_a_speaker_still_waits_to_open` |
+| 9116, speaker: when it cannot open, the other members get no goodbye | unreached | caught | `room::controller::tests::a_member_whose_speaker_cannot_open_ends_the_room_for_the_others` |
+| 9117, speaker: a goodbye that cannot be delivered stops the others | unreached | caught | `room::controller::tests::a_member_whose_speaker_cannot_open_ends_the_room_for_the_others` |
+| 9118, speaker: when it cannot open, the user is not told | caught | caught | `media::device_failures::room_output_setup_synchronous_failure_clears_state_and_releases_slot` |
+| 9119, speaker: when it cannot open, the room goes on | caught | caught | `media::device_failures::room_output_setup_synchronous_failure_clears_state_and_releases_slot` |
+| 9120, join: a session that was replaced while the speaker opened is let in | caught | caught | `room::join_races::roomx_03_a_session_replaced_while_its_speaker_opens_is_not_admitted` |
+| 9121, join: Connected is never reported | caught | caught | `room::lifecycle::two_client_room_join_connects_and_reports_join` |
+| 9122, join: Connected is reported for every member | missed | caught | `room::controller::tests::a_member_whose_connection_breaks_gives_its_speaker_up_and_can_return` |
+| 9123, join: a hang-up before Connected is not looked for | missed | missed | not forced: needs a hang-up from another thread between two polls. The frontend gets one state too many |
+| 9124, join: the member is not added to the microphone's connections | caught | caught | `call::accepted_offers::a_member_that_left_a_room_gets_no_more_of_its_audio` |
+| 9125, join: the legs are not numbered | caught | caught | `room::join_races::a_member_that_rejoins_on_its_session_is_heard_again` |
+| 9126, join: an admission nobody takes forgets the member's earlier connection | caught | caught | `room::controller::tests::an_admission_that_nobody_takes_leaves_the_room_as_it_was` |
+| 9127, join: an admission nobody takes stays the member's connection | caught | caught | `room::controller::tests::an_admission_that_nobody_takes_leaves_the_room_as_it_was` |
+| 9128, join: an admission nobody takes leaves the connection open | caught | caught | `room::controller::tests::an_admission_that_nobody_takes_leaves_the_room_as_it_was` |
+| 9129, join: an admission nobody takes stays in the room | caught | caught | `room::controller::tests::an_admission_that_nobody_takes_leaves_the_room_as_it_was` |
+| 9130, join: the leg a newer one replaces stays in the room | missed | caught | `room::controller::tests::a_newer_connection_of_a_member_replaces_the_earlier_one` |
+| 9131, join: a member that is back on its connection replaces its own leg | unreached | unreached | not reached: needs a new connection at the memory address of one that broke |
+| 9132, join: a hang-up before RoomJoin is not looked for | missed | missed | not forced, as 9123 |
+| 9133, join: RoomJoin is not reported | caught | caught | `room::controller::tests::an_admission_that_nobody_takes_leaves_the_room_as_it_was` |
+| 9134, leave: one of an earlier connection takes the member out | caught | caught | `room::controller::tests::an_admission_that_nobody_takes_leaves_the_room_as_it_was` |
+| 9135, leave: a hang-up before RoomLeave is not looked for | missed | missed | not forced, as 9123 |
+| 9136, leave: RoomLeave is not reported | caught | caught | `room::controller::tests::an_admission_that_nobody_takes_leaves_the_room_as_it_was` |
+| 9137, leave: the member's connection is not forgotten | missed | caught | `room::controller::tests::a_newer_connection_of_a_member_replaces_the_earlier_one` |
+| 9138, leave: the leg keeps its speaker | caught | caught | `call::accepted_offers::a_member_that_left_a_room_gets_no_more_of_its_audio` |
+| 9139, room: the signal that ends the call is ignored | missed | missed | equivalent: every hang-up also cancels the token of 9106 |
+| 9140, completion: the end of an earlier leg takes out the later one | caught | caught | `room::join_races::a_member_that_rejoins_on_its_session_is_heard_again` |
+| 9141, completion: a leg whose connection broke keeps its speaker | missed | caught | `room::controller::tests::a_member_whose_connection_breaks_gives_its_speaker_up_and_can_return` |
+| 9142, microphone: the end of its task is ignored | missed | missed | cannot run: the stream error of a microphone that ends is handled first |
+| 9143, room: a closed channel ends the room without a word | unreached | unreached | cannot run: the registry holds a sender until this controller has removed the room |
+| 9151, join: a cancellation while the microphone is planned is ignored | missed | caught | `room::join::tests::a_join_cancelled_while_the_user_selects_a_microphone_returns_at_once` |
+| 9152, join: a failed setup returns before the controller has cleaned up | missed | missed | not forced: the controller cleans up without a further wait, a moment later |
+| 9153, join: a cancellation while the controller sets up is ignored | caught | caught | `room::lifecycle::cancelled_room_join_while_queuing_members_resolves_and_tears_down` |
+| 9154, join: a cancellation during the setup returns before the slot is free | caught | caught | `room::join_races::a_cancelled_join_returns_once_its_room_has_released_the_slot` |
+| 9155, members: a cancellation while they are told is ignored | missed | missed | equivalent: the controller sees the same cancellation, and its end ends the wait |
+| 9156, members: a cancellation while they are told does not wait for the room's end | unreached | caught | `room::join::tests::a_join_cancelled_at_any_step_releases_the_slot_and_the_microphone` |
+| 9157, members: a hang-up while they are told is ignored | missed | caught | `room::join::tests::a_hang_up_while_the_members_are_told_ends_the_join_with_its_room` |
+| 9158, members: a hang-up while they are told returns before the slot is free | unreached | caught | `room::join::tests::a_hang_up_while_the_members_are_told_ends_the_join_with_its_room` |
+| 9159, members: they are not told | caught | caught | `session::trace_file::an_unexpected_message_from_a_room_member_is_traced_without_its_content` |
+| 9160, registration: a cancellation while a shutdown holds the list is ignored | missed | caught | `room::join::tests::a_join_cancelled_behind_a_shutdown_starts_no_controller` |
+| 9171, manager: a shutdown is ignored | caught | caught | `call::lifecycle::cancelled_start_call_before_acquisition_leaves_slot_idle` |
+| 9172, manager: a replaced runtime is ignored | caught | caught | `room::join_races::a_room_published_between_two_manager_lifetimes_ends_at_shutdown` |
+| 9173, manager: the end of the directory is ignored | missed | caught | `runtime::manager::iteration::tests::an_iteration_whose_directory_fails_ends_and_releases_its_endpoint` |
+| 9174, manager: the end of the directory counts as a normal end | unreached | caught | `runtime::manager::iteration::tests::an_iteration_whose_directory_fails_ends_and_releases_its_endpoint` |
+| 9175, manager: a worker that panicked is ignored | caught | caught | `runtime::manager_states::a_session_that_panics_restarts_the_manager_and_every_session` |
+| 9176, manager: a dial that ended still counts as running | caught | caught | `contact_removal::contact_removal_with_a_dial_in_flight_then_re_add_connects` |
+| 9177, manager: a start that waits for the end of a dial is forgotten | caught | caught | `runtime::manager::iteration::tests::a_start_right_after_a_failed_dial_is_dialed_once_the_worker_exits` |
+| 9178, manager: the end of a room dial is not passed on | caught | caught | `room::lifecycle::room_reconciles_a_missing_session_without_another_join` |
+| 9179, manager: incoming connections are not taken | caught | caught | `call::lifecycle::accept_prompt_cancellation_is_visible_only_after_pending_slot_release` |
+| 9180, manager: a room's request to dial waits for the timer | caught | caught | `room::lifecycle::room_peer_disconnect_emits_room_leave_once` |
+| 9181, manager: the timer does not dial members again | caught | caught | `call::accepted_offers::the_later_leg_of_a_rejoined_member_is_retired_once_with_its_connection` |
+| 9182, manager: queued starts are not taken | caught | caught | `runtime::manager::iteration::tests::a_start_right_after_a_failed_dial_is_dialed_once_the_worker_exits` |
+| 9191, call: a cancellation while the microphone is staged is ignored | missed | missed | equivalent here: only the browser build waits for the microphone at this point |
+| 9192, call: a cancellation while it waits for a session is ignored | missed | caught | `runtime::manager::iteration::tests::requests_the_user_takes_back_do_not_wait_for_what_holds_them` |
+| 9193, call: a session that arrives while it waits is not seen | caught | caught | `call::hang_up_delivery::a_hang_up_right_before_a_restart_stops_the_ringing` |
+| 9194, audio test: its end before it has the slot is ignored | missed | caught | `runtime::readiness::an_audio_test_ended_while_the_manager_starts_returns_at_once` |
+| 9195, audio test: a manager that is not ready is ignored | caught | caught | `runtime::readiness::fresh_handle_rejects_all_runtime_dependent_starts` |
+| 9196, audio test: its end while the microphone is planned is ignored | missed | caught | `runtime::manager::iteration::tests::requests_the_user_takes_back_do_not_wait_for_what_holds_them` |
+| 9201, events: an answer of the frontend releases nothing that waits | caught | caught | `frontend_events::tests::a_sleeping_frontend_gets_three_prompts_and_then_the_one_that_still_rings` |
+| 9202, events: a delivery whose cause is over is still waited for | caught | caught | `frontend_events::tests::no_state_of_a_room_follows_its_end_and_the_next_room_starts_afresh` |
+| 9203, events: a delivery whose cause is over counts as answered | missed | missed | equivalent: no event has both a cause that can end and a caller that waits for the answer |
+| 9204, events: a delivery that nobody waits for any more is kept | caught | caught | `room::lifecycle::cancelled_room_join_while_queuing_members_resolves_and_tears_down` |
+
+One effect was seen and left as it is. A room reports `Connected` when the speaker of its first member opens.
+If that member's session gives up at this moment, no `RoomJoin` follows, and the room shows as connected with
+nobody in it, as it also does after its last member has left.
+
 ## Stress and random histories
 
 | Run | Result |
@@ -575,6 +720,10 @@ too. It passes, and fails with the mutant.
 | All integration tests | 395 of 395, 188 s |
 | Integration tests in `media::video_sessions::`, `frontend::` and `session::`, `--stress-count 10` | 10 of 10 rounds of 52 tests, 288 s |
 | Unit tests of the video, session and frontend event modules, `--stress-count 10` | 10 of 10 rounds of 135 tests, 27 s. The run before had the failure of MS-ROOMS-23 |
+| After MS-ROOMS-24 and 25, at 2f1b2bce with retries off: main suite | 705 of 705, 25 s |
+| All integration tests | 411 of 411, 193 s |
+| The new integration tests, `--stress-count 10` | 10 of 10 rounds of 6 tests, 109 s |
+| Unit tests of the room controller, the room join and the manager iteration, `--stress-count 10` | 10 of 10 rounds of 24 tests, 5 s |
 | Random directory histories, 120 steps each with three peers | 3,000 and 60,000 histories without a missed wake-up or a session left running. With one wake-up removed the probe failed at history 7 |
 | Random scheduler histories, 400 steps each with up to 24 members, before 32018751 | 20,000 histories with 1.6 million dials, 535 s. No member starved and the limit on dials held |
 | The same with the final scheduler, seeds 11 to 14 | 4 runs of 5,000 histories, 190 s each, all passed |

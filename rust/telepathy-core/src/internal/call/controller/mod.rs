@@ -5,7 +5,9 @@ use crate::internal::call::chat::chat_is_within_limits;
 use crate::internal::call::port::{CallInbox, OutgoingChat};
 use crate::internal::call::slot::{Activation, CallId, CallSlot};
 use crate::internal::directory::{DirectoryHandle, SessionRelation};
-use crate::internal::error::{AudioStreamError, CallEndMessage, Error, ErrorKind};
+use crate::internal::error::{
+    AudioStreamError, CALL_END_GENERIC, CallEndMessage, Error, ErrorKind,
+};
 use crate::internal::frontend_events::{ChatBacklog, FrontendEvents};
 use crate::internal::media::EarlyCallState;
 use crate::internal::media::audio::AudioDevices;
@@ -16,7 +18,9 @@ use crate::internal::video::call::CallVideo;
 use crate::overlay::Overlay;
 use crate::types::{ChatMessage, ScreenshareConfig};
 use chrono::Local;
+use futures_util::FutureExt;
 use iroh::PublicKey;
+use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::sync::Arc;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
@@ -140,12 +144,17 @@ where
         }
         self.overlay.show();
 
-        let result = self
-            .run_direct_call(io, call_state, call, accepted_offer)
-            .await;
+        let running = self.run_direct_call(io, call_state, call, accepted_offer);
+        let result = AssertUnwindSafe(running).catch_unwind().await;
 
         info!(event = "call_handshake_ended");
         self.overlay.hide();
+        let result = result.unwrap_or_else(|panic| {
+            // The manager restarts after a panic, and that leaves active calls alone.
+            let notice = (CALL_END_GENERIC.to_string(), false);
+            call_slot.end(call, Some(notice));
+            resume_unwind(panic)
+        });
         // A stopped session stays silent here. `HandshakeDispatch::SessionStopped`
         // handles it.
         let notice = match result.as_ref() {

@@ -1324,3 +1324,56 @@ async fn a_session_through_a_relay_is_shown_as_relayed_under_the_relays_name() {
         "{shown:?} for a session through {relay_name}"
     );
 }
+
+/// The frontend shows a contact as connecting from its request on, so it needs an answer
+/// also when the contact is connected already.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_for_a_connected_contact_reports_its_session_again() {
+    init_test_tracing();
+    let (key_a, key_b) = (SecretKey::generate(), SecretKey::generate());
+    let contact_a = Contact::new("Aoife Byrne".into(), key_a.public().to_string()).unwrap();
+    let contact_b = Contact::new("Władysław".into(), key_b.public().to_string()).unwrap();
+    let client = async |key, contact: &Contact| {
+        let host = MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        );
+        let codec_config = CodecConfig::new(true, true, 5.0);
+        let contacts = vec![contact.clone()];
+        build_client(
+            shared_relay_map(),
+            key,
+            contacts,
+            &codec_config,
+            host,
+            Arc::default(),
+        )
+        .await
+    };
+    let client_a = client(key_a, &contact_b).await;
+    let client_b = client(key_b, &contact_a).await;
+    client_a.telepathy.start_session(&contact_b).await;
+    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    let peer_b = contact_b.get_peer_id();
+    let statuses = &client_a.session_status_probe;
+    let reports =
+        |count, within| statuses.wait_for_connected_count(peer_b.as_bytes(), count, within);
+    // The path can still change shortly after the start, which is reported too.
+    let mut settled = reports(1, Duration::from_secs(5)).await;
+    while reports(settled + 1, Duration::from_millis(2_500)).await > settled {
+        settled += 1;
+    }
+    let session = client_a.telepathy.session_id(&peer_b).await;
+    let dials = statuses.connecting_count(peer_b.as_bytes());
+
+    client_a.telepathy.start_session(&contact_b).await;
+
+    let answered = reports(settled + 1, Duration::from_secs(5)).await;
+    assert_eq!(answered, settled + 1, "the request is not answered");
+    assert_eq!(client_a.telepathy.session_id(&peer_b).await, session);
+    assert_eq!(statuses.connecting_count(peer_b.as_bytes()), dials);
+    client_a.telepathy.shutdown().await;
+    client_b.telepathy.shutdown().await;
+}

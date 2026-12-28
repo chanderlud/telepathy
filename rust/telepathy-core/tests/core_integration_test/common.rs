@@ -486,6 +486,8 @@ pub(super) struct CallbackCapturingAudioHost {
     pub(super) fail_input_synchronously: Arc<AtomicBool>,
     pub(super) fail_input_immediately: Arc<AtomicBool>,
     pub(super) panic_input: Arc<AtomicBool>,
+    /// The next `open_output` panics.
+    pub(super) panic_output_open: Arc<AtomicBool>,
     input_sample_rate_gate: Option<InputSampleRateGate>,
     output_open_gate: Option<OutputOpenGate>,
     input_close_gate: Option<OutputOpenGate>,
@@ -504,6 +506,7 @@ impl CallbackCapturingAudioHost {
             fail_input_synchronously: Arc::new(AtomicBool::new(false)),
             fail_input_immediately: Arc::new(AtomicBool::new(false)),
             panic_input: Arc::new(AtomicBool::new(false)),
+            panic_output_open: Arc::new(AtomicBool::new(false)),
             input_sample_rate_gate: None,
             output_open_gate: None,
             input_close_gate: None,
@@ -615,6 +618,10 @@ impl AudioHost for CallbackCapturingAudioHost {
     > {
         self.device_selection_probe
             .record(DeviceSelectionOperation::OpenOutput, device_id);
+        assert!(
+            !self.panic_output_open.swap(false, Relaxed),
+            "the audio driver failed"
+        );
         if let Some(gate) = &self.output_open_gate {
             gate.wait();
         }

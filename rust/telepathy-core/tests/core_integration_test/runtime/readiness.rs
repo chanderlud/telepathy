@@ -13,6 +13,7 @@ use telepathy_core::internal::error::{Error, ErrorKind};
 use telepathy_core::internal::runtime::PreparedIdentitySwitch;
 use telepathy_core::types::{Contact, NetworkConfig};
 use tokio::time::{Duration, timeout};
+use tokio_util::sync::CancellationToken;
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -507,4 +508,39 @@ async fn assert_superseded_start(start: impl Future<Output = Result<(), Error>>)
         error.to_string(),
         Error::from(ErrorKind::RuntimeSuperseded).to_string()
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_cancelled_while_the_manager_starts_returns_at_once() {
+    init_test_tracing();
+    let (handle, gate) = stalled_starting_manager().await;
+    let contact = new_contact("Håkon Lie");
+    let operation = CancellationToken::new();
+    let mut call = Box::pin(handle.start_call_with_operation(&contact, &operation));
+    assert_pending(call.as_mut(), "the call should wait for readiness").await;
+
+    operation.cancel();
+    let cancelled = timeout(TEST_TIMEOUT, call).await;
+
+    gate.release();
+    handle.shutdown().await;
+    let call = cancelled.expect("a cancelled call must not wait for the manager");
+    assert_eq!(call.unwrap(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_audio_test_ended_while_the_manager_starts_returns_at_once() {
+    init_test_tracing();
+    let (handle, gate) = stalled_starting_manager().await;
+    let mut audio_test = Box::pin(handle.audio_test());
+    assert_pending(audio_test.as_mut(), "the test should wait for readiness").await;
+
+    handle.end_call().await;
+    let ended = timeout(TEST_TIMEOUT, audio_test).await;
+
+    gate.release();
+    handle.shutdown().await;
+    ended
+        .expect("an ended test must not wait for the manager")
+        .unwrap();
 }

@@ -22,6 +22,7 @@ use iroh::PublicKey;
 use iroh::endpoint::{Connection, VarInt};
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::Ordering::Relaxed;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
@@ -98,15 +99,22 @@ where
             audio_session: None,
         };
         let stop_io = CancellationToken::new();
-        let outcome = self
-            .drive(
-                receiver,
-                ready_sender,
-                publication_receiver,
-                &stop_io,
-                &mut workers,
-            )
-            .await;
+        let driving = self.drive(
+            receiver,
+            ready_sender,
+            publication_receiver,
+            &stop_io,
+            &mut workers,
+        );
+        // An audio driver can panic while it opens a device. The room still has to release
+        // the call slot, and no other task does that for it.
+        let outcome = AssertUnwindSafe(driving)
+            .catch_unwind()
+            .await
+            .unwrap_or_else(|_| {
+                error!(event = "room_controller_panicked");
+                RoomControllerOutcome::generic_terminal()
+            });
         self.cleanup_room_controller(&stop_io, workers, outcome)
             .await;
         let _ = completion.send(());
@@ -137,7 +145,6 @@ where
         let mut next_leg: u64 = 0;
         let mut peer_connections: HashMap<PublicKey, usize> = HashMap::new();
         let (stream_error_sender, mut stream_error_receiver) = unbounded_channel();
-        let mut stream_errors_open = true;
         let terminal_error = &mut workers.terminal_error;
         // Each per-peer output task reports its connection and leg here when it returns,
         // so that its entry is removed promptly.
@@ -215,9 +222,6 @@ where
             statistics.clone(),
         )));
 
-        if end_sessions.is_cancelled() || operation.is_cancelled() {
-            return RoomControllerOutcome::Silent;
-        }
         if self.teardown_pending() {
             return RoomControllerOutcome::Silent;
         }
@@ -234,33 +238,30 @@ where
                 _ = operation.cancelled() => {
                     break;
                 }
-                error = stream_error_receiver.recv(), if stream_errors_open => {
-                    if let Some(error) = error {
-                        // A leg can fail while its member leaves or reconnects.
-                        if error.is_retired() {
-                            info!(event = "room_retired_stream_error_ignored", ?error);
-                            continue;
-                        }
-                        let message = CallEndMessage::from_stream_error(&error).into_string();
-                        let remote_reason = error.remote_reason();
-                        // Each installed handshake owns the framed control writer, so terminal
-                        // commands preserve control-stream ordering without opening a new stream.
-                        for (connection_id, room_connection) in connections.iter() {
-                            if room_connection
-                                .terminal_sender
-                                .send(RoomControl::Goodbye(remote_reason))
-                                .is_err()
-                            {
-                                warn!(
-                                    event = "room_audio_error_goodbye_signal_failed",
-                                    connection.id = connection_id
-                                );
-                            }
-                        }
-                        outcome = RoomControllerOutcome::Notify { message };
-                        break;
+                Some(error) = stream_error_receiver.recv() => {
+                    // A leg can fail while its member leaves or reconnects.
+                    if error.is_retired() {
+                        info!(event = "room_retired_stream_error_ignored", ?error);
+                        continue;
                     }
-                    stream_errors_open = false;
+                    let message = CallEndMessage::from_stream_error(&error).into_string();
+                    let remote_reason = error.remote_reason();
+                    // Each installed handshake owns the framed control writer, so terminal
+                    // commands preserve control-stream ordering without opening a new stream.
+                    for (connection_id, room_connection) in connections.iter() {
+                        if room_connection
+                            .terminal_sender
+                            .send(RoomControl::Goodbye(remote_reason))
+                            .is_err()
+                        {
+                            warn!(
+                                event = "room_audio_error_goodbye_signal_failed",
+                                connection.id = connection_id
+                            );
+                        }
+                    }
+                    outcome = RoomControllerOutcome::Notify { message };
+                    break;
                 }
                 message = receiver.recv() => {
                     match message {
@@ -323,12 +324,6 @@ where
                                 Err(error) => {
                                     let _ = admission_sender.send(RoomJoinAdmission::Aborted);
                                     let reason = GoodbyeReason::AudioDeviceError;
-                                    if terminal_sender.send(RoomControl::Goodbye(reason)).is_err() {
-                                        warn!(
-                                            event = "room_audio_error_goodbye_signal_failed",
-                                            connection.id = connection_id
-                                        );
-                                    }
                                     for (installed_connection_id, room_connection) in connections.iter() {
                                         if room_connection
                                             .terminal_sender
@@ -715,5 +710,592 @@ fn abort_pending_room_joins(receiver: &mut Receiver<RoomMessage>) {
         {
             let _ = admission_sender.send(RoomJoinAdmission::Aborted);
         }
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::internal::TelepathyHandle;
+    use crate::internal::call::slot::CallSlotState;
+    use crate::internal::directory::DirectoryHandle;
+    use crate::internal::media::{CapturePlan, EarlyCallState};
+    use crate::internal::session::SessionState;
+    use crate::internal::video::VideoSessions;
+    use crate::internal::video::call::tests::iroh_pair;
+    use crate::overlay::Overlay;
+    use crate::types::{CodecConfig, CoreEvent, NetworkConfig, ScreenshareConfig};
+    use iroh::Endpoint;
+    use iroh::endpoint::ConnectionError;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize},
+    };
+    use std::time::Duration;
+    use telepathy_audio::devices::{AudioDeviceList, DeviceError, MockAudioInput, MockAudioOutput};
+    use telepathy_audio::internal::traits::{AudioInput, AudioOutput};
+    use telepathy_audio::io::StreamErrorCallback;
+    use telepathy_audio::{CpalError, CpalErrorKind};
+    use tokio::sync::mpsc::{Sender, UnboundedReceiver};
+
+    /// Devices whose failures the test decides.
+    #[derive(Clone, Default)]
+    pub(in crate::internal::room) struct Studio {
+        microphone_panics: Arc<AtomicBool>,
+        pub(in crate::internal::room) microphones_opened: Arc<AtomicUsize>,
+        pub(in crate::internal::room) microphones_in_use: Arc<AtomicUsize>,
+        speaker_missing: Arc<AtomicBool>,
+        speaker_panics: Arc<AtomicBool>,
+        /// The error callbacks of all speakers, the oldest first.
+        speakers: Arc<Mutex<Vec<StreamErrorCallback>>>,
+        speakers_in_use: Arc<AtomicUsize>,
+    }
+
+    impl Studio {
+        fn unplug_speaker(&self, index: usize) {
+            let error = CpalError::with_message(CpalErrorKind::DeviceNotAvailable, "unplugged");
+            self.speakers.lock().unwrap()[index](error);
+        }
+    }
+
+    impl AudioHost for Studio {
+        type InputStream = InUse;
+        type OutputStream = InUse;
+
+        fn list_all_devices(&self) -> std::result::Result<AudioDeviceList, DeviceError> {
+            Err(DeviceError::NoOutputDevice)
+        }
+
+        fn input_sample_rate(&self, _: Option<&str>) -> std::result::Result<u32, DeviceError> {
+            Ok(48_000)
+        }
+
+        fn open_input(
+            &self,
+            _: Option<&str>,
+            _: Option<StreamErrorCallback>,
+        ) -> std::result::Result<(impl AudioInput + Send + 'static, u32, InUse), DeviceError>
+        {
+            assert!(!self.microphone_panics.load(Relaxed), "the driver failed");
+            self.microphones_opened.fetch_add(1, Relaxed);
+            let stream = InUse::new(&self.microphones_in_use);
+            Ok((MockAudioInput::default(), 48_000, stream))
+        }
+
+        fn open_output(
+            &self,
+            _: Option<&str>,
+            on_error: Option<StreamErrorCallback>,
+        ) -> std::result::Result<(impl AudioOutput + Send + 'static, u32, InUse), DeviceError>
+        {
+            assert!(!self.speaker_panics.load(Relaxed), "the driver failed");
+            if self.speaker_missing.load(Relaxed) {
+                return Err(DeviceError::NoOutputDevice);
+            }
+            self.speakers.lock().unwrap().extend(on_error);
+            let stream = InUse::new(&self.speakers_in_use);
+            Ok((MockAudioOutput, 48_000, stream))
+        }
+    }
+
+    /// Counts the open streams of one kind.
+    pub(in crate::internal::room) struct InUse(Arc<AtomicUsize>);
+
+    impl InUse {
+        fn new(streams: &Arc<AtomicUsize>) -> Self {
+            streams.fetch_add(1, Relaxed);
+            Self(Arc::clone(streams))
+        }
+    }
+
+    impl Drop for InUse {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Relaxed);
+        }
+    }
+
+    /// A member with a session, whose handshake the test plays.
+    pub(in crate::internal::room) struct Member {
+        pub(in crate::internal::room) id: PublicKey,
+        session: Arc<SessionState>,
+        theirs: Connection,
+        pub(in crate::internal::room) ours: Connection,
+        _endpoints: (Endpoint, Endpoint),
+    }
+
+    impl Member {
+        pub(in crate::internal::room) async fn new() -> Self {
+            let (client, server, theirs, ours) = iroh_pair().await;
+            Self {
+                id: client.id(),
+                session: Arc::new(SessionState::new(VideoSessions::new(
+                    String::new(),
+                    unbounded_channel().0,
+                ))),
+                theirs,
+                ours,
+                _endpoints: (client, server),
+            }
+        }
+    }
+
+    /// The handshake's side of a leg.
+    struct Leg {
+        controls: UnboundedReceiver<RoomControl>,
+        admission: oneshot::Receiver<RoomJoinAdmission>,
+    }
+
+    impl Leg {
+        async fn admitted(mut self) -> UnboundedReceiver<RoomControl> {
+            let admission = timeout(Duration::from_secs(5), &mut self.admission).await;
+            assert_eq!(admission.unwrap(), Ok(RoomJoinAdmission::Admitted));
+            self.controls
+        }
+
+        async fn refused(mut self) {
+            let admission = timeout(Duration::from_secs(5), &mut self.admission).await;
+            assert_eq!(admission.unwrap(), Ok(RoomJoinAdmission::Aborted));
+        }
+    }
+
+    /// A joined room.
+    struct Room {
+        handle: TelepathyHandle<Studio>,
+        states: Arc<Mutex<Vec<String>>>,
+        operation: CancellationToken,
+        controller: Sender<RoomMessage>,
+        capture: Arc<CapturePlan>,
+    }
+
+    impl Room {
+        async fn open(studio: &Studio, members: &[Member]) -> Self {
+            Self::open_with(studio, members, |_| {}).await
+        }
+
+        /// The frontend runs `on_state` when it hears a state.
+        async fn open_with(
+            studio: &Studio,
+            members: &[Member],
+            on_state: impl Fn(&CallState) + Send + Sync + 'static,
+        ) -> Self {
+            let states = Arc::new(Mutex::new(Vec::new()));
+            let handle = handle(studio, &states, on_state);
+            let (directory, task) =
+                DirectoryHandle::new(handle.call_slot.clone(), Arc::clone(&handle.audio));
+            tokio::spawn(task.run());
+            handle
+                .directories
+                .install(&directory, members[0].ours.remote_id());
+            for member in members {
+                let scopes = [(); 3].map(|()| CancellationToken::new());
+                let session = Arc::clone(&member.session);
+                directory.admit(member.id, session, true, scopes).await;
+            }
+            let operation = CancellationToken::new();
+            let ids = members.iter().map(|member| member.id.to_string()).collect();
+            handle.room_joins.join(ids, &operation).await.unwrap();
+            let first = &members[0].id;
+            let room = handle.rooms.active_for(first).await.unwrap();
+            let published = handle.rooms.await_handshake(&operation, first, room).await;
+            let (controller, _) = published.unwrap().unwrap();
+            let owner = handle.call_slot.snapshot().id();
+            let capture = handle.devices.plan_room_capture(owner).await.unwrap();
+            Self {
+                handle,
+                states,
+                operation,
+                controller,
+                capture,
+            }
+        }
+
+        async fn join(&self, member: &Member) -> Leg {
+            let (admission_sender, admission) = oneshot::channel();
+            let (terminal_sender, controls) = unbounded_channel();
+            self.send_join(member, terminal_sender, admission_sender)
+                .await;
+            Leg {
+                controls,
+                admission,
+            }
+        }
+
+        async fn send_join(
+            &self,
+            member: &Member,
+            terminal_sender: UnboundedSender<RoomControl>,
+            admission_sender: oneshot::Sender<RoomJoinAdmission>,
+        ) {
+            let message = RoomMessage::Join {
+                connection: member.ours.clone(),
+                state: EarlyCallState {
+                    peer: member.id,
+                    capture: self.capture.clone(),
+                    remote_configuration: self.capture.header().clone(),
+                },
+                session_id: member.session.id(),
+                terminal_sender,
+                admission_sender,
+            };
+            self.controller.send(message).await.unwrap();
+        }
+
+        async fn leave(&self, member: &Member) {
+            let message = RoomMessage::Leave {
+                peer: member.id,
+                connection_id: member.ours.stable_id(),
+            };
+            self.controller.send(message).await.unwrap();
+        }
+
+        fn heard(&self) -> Vec<String> {
+            self.states.lock().unwrap().clone()
+        }
+
+        /// The frontend hears why the room ended, and a call can start again.
+        async fn ended_with(&self, reason: &str) {
+            wait_until("the room to end", || self.is_over()).await;
+            self.handle.events.flush_invocations().await;
+            let heard = self.heard();
+            let ends = heard.iter().filter(|state| state.starts_with("CallEnded"));
+            let expected = format!("{:?}", CallState::CallEnded(reason.into(), false));
+            assert_eq!(ends.collect::<Vec<_>>(), [&expected]);
+        }
+
+        fn is_over(&self) -> bool {
+            self.handle.call_slot.current() == CallSlotState::Idle
+        }
+    }
+
+    pub(in crate::internal::room) fn handle(
+        studio: &Studio,
+        states: &Arc<Mutex<Vec<String>>>,
+        on_state: impl Fn(&CallState) + Send + Sync + 'static,
+    ) -> TelepathyHandle<Studio> {
+        let states = Arc::clone(states);
+        TelepathyHandle::new(
+            studio.clone(),
+            &NetworkConfig::default(),
+            &ScreenshareConfig::default(),
+            &Overlay::default(),
+            &CodecConfig::new(false, false, 5.0),
+            Arc::new(move |event| {
+                if let CoreEvent::Call { state, .. } = event {
+                    on_state(&state);
+                    states.lock().unwrap().push(format!("{state:?}"));
+                }
+                Box::pin(async { Ok(()) })
+            }),
+        )
+    }
+
+    async fn wait_until(what: &str, done: impl Fn() -> bool) {
+        let waiting = async {
+            while !done() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let waited = timeout(Duration::from_secs(5), waiting).await;
+        waited.unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+    }
+
+    async fn goodbye(mut controls: UnboundedReceiver<RoomControl>) -> GoodbyeReason {
+        let control = timeout(Duration::from_secs(5), controls.recv()).await;
+        let RoomControl::Goodbye(reason) = control.unwrap().unwrap();
+        reason
+    }
+
+    fn joined(member: &Member) -> String {
+        format!("RoomJoin(\"{}\")", member.id)
+    }
+
+    fn left(member: &Member) -> String {
+        format!("RoomLeave(\"{}\")", member.id)
+    }
+
+    /// The handshake gave up before the controller could tell it of the admission.
+    #[tokio::test]
+    async fn an_admission_that_nobody_takes_leaves_the_room_as_it_was() {
+        let [first, mut second, mut third] = [
+            Member::new().await,
+            Member::new().await,
+            Member::new().await,
+        ];
+        // The three connections belong to one member.
+        (second.id, third.id) = (first.id, first.id);
+        second.session = Arc::clone(&first.session);
+        third.session = Arc::clone(&first.session);
+        let members = [first];
+        let room = Room::open(&Studio::default(), &members).await;
+        let [first] = &members;
+        let give_up = async |member: &Member| {
+            room.send_join(member, unbounded_channel().0, oneshot::channel().0)
+                .await;
+            let closed = timeout(Duration::from_secs(5), member.theirs.closed()).await;
+            let Ok(ConnectionError::ApplicationClosed(close)) = closed else {
+                panic!("the room closes the connection: {closed:?}");
+            };
+            assert_eq!(close.reason.as_ref(), b"admission canceled");
+        };
+
+        let member_states = || {
+            let mut states = room.heard();
+            states.retain(|state| state.starts_with("Room"));
+            states
+        };
+
+        // No connection of the member is in the room yet.
+        give_up(first).await;
+        room.leave(first).await;
+        // One is, and stays when a newer one is not admitted.
+        room.join(&second).await.admitted().await;
+        give_up(&third).await;
+        room.leave(&third).await;
+        // The answer to a second join on a connection shows that the room got this far.
+        room.join(&second).await.refused().await;
+        room.handle.events.flush_invocations().await;
+        assert_eq!(member_states(), [joined(first)]);
+        assert!(second.theirs.close_reason().is_none());
+
+        room.leave(&second).await;
+        wait_until("the member to leave", || member_states().len() == 2).await;
+        assert_eq!(member_states(), [joined(first), left(first)]);
+        room.handle.end_call().await;
+    }
+
+    #[tokio::test]
+    async fn a_speaker_that_fails_ends_the_room_for_every_member() {
+        let members = [
+            Member::new().await,
+            Member::new().await,
+            Member::new().await,
+        ];
+        // The room tells its members in a random order, so one round proves little.
+        for _ in 0..10 {
+            let studio = Studio::default();
+            let room = Room::open(&studio, &members).await;
+            let first = room.join(&members[0]).await.admitted().await;
+            // This member's handshake is over, and its leave is still on its way.
+            drop(room.join(&members[1]).await.admitted().await);
+            let third = room.join(&members[2]).await.admitted().await;
+
+            studio.unplug_speaker(1);
+
+            room.ended_with("Speaker error").await;
+            for controls in [first, third] {
+                assert_eq!(goodbye(controls).await, GoodbyeReason::AudioDeviceError);
+            }
+            assert_eq!(studio.speakers_in_use.load(Relaxed), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_member_whose_speaker_cannot_open_ends_the_room_for_the_others() {
+        let members = [
+            Member::new().await,
+            Member::new().await,
+            Member::new().await,
+            Member::new().await,
+        ];
+        // The room tells its members in a random order, so one round proves little.
+        for _ in 0..10 {
+            let studio = Studio::default();
+            let room = Room::open(&studio, &members).await;
+            let first = room.join(&members[0]).await.admitted().await;
+            drop(room.join(&members[1]).await.admitted().await);
+            let third = room.join(&members[2]).await.admitted().await;
+
+            studio.speaker_missing.store(true, Relaxed);
+            room.join(&members[3]).await.refused().await;
+
+            room.ended_with("Audio device error").await;
+            for controls in [first, third] {
+                assert_eq!(goodbye(controls).await, GoodbyeReason::AudioDeviceError);
+            }
+            assert!(!room.heard().contains(&joined(&members[3])));
+        }
+    }
+
+    /// The room hears of the failure once it has given the speaker up.
+    #[tokio::test]
+    async fn a_speaker_that_fails_while_its_member_leaves_keeps_the_room_open() {
+        let studio = Studio::default();
+        let members = [Member::new().await, Member::new().await];
+        let room = Room::open_with(&studio, &members, {
+            let studio = studio.clone();
+            move |state| {
+                if matches!(state, CallState::RoomLeave(_)) {
+                    studio.unplug_speaker(0);
+                }
+            }
+        })
+        .await;
+        room.join(&members[0]).await.admitted().await;
+        let stays = room.join(&members[1]).await.admitted().await;
+
+        room.leave(&members[0]).await;
+        wait_until("the member to leave", || room.heard().len() == 5).await;
+        // A second join on the connection is answered once the failure has been handled.
+        room.join(&members[1]).await.refused().await;
+
+        assert!(!room.is_over());
+        assert_eq!(room.heard()[4], left(&members[0]));
+        assert!(stays.is_empty() && !stays.is_closed());
+        room.handle.end_call().await;
+    }
+
+    #[tokio::test]
+    async fn a_join_on_an_outdated_session_opens_no_speaker() {
+        let studio = Studio::default();
+        let members = [Member::new().await];
+        let room = Room::open(&studio, &members).await;
+        let mut outdated = Member::new().await;
+        outdated.id = members[0].id;
+
+        room.join(&outdated).await.refused().await;
+        room.join(&members[0]).await.admitted().await;
+
+        assert_eq!(studio.speakers.lock().unwrap().len(), 1);
+        room.handle.end_call().await;
+    }
+
+    #[tokio::test]
+    async fn a_newer_connection_of_a_member_replaces_the_earlier_one() {
+        let studio = Studio::default();
+        let members = [Member::new().await];
+        let room = Room::open(&studio, &members).await;
+        let [earlier] = &members;
+        let mut newer = Member::new().await;
+        newer.id = earlier.id;
+        newer.session = Arc::clone(&earlier.session);
+        room.join(earlier).await.admitted().await;
+
+        room.join(&newer).await.admitted().await;
+
+        let closed = timeout(Duration::from_secs(5), earlier.theirs.closed()).await;
+        let Ok(ConnectionError::ApplicationClosed(close)) = closed else {
+            panic!("the room keeps the earlier connection: {closed:?}");
+        };
+        assert_eq!(close.reason.as_ref(), b"replaced");
+        assert!(newer.theirs.close_reason().is_none());
+        room.leave(earlier).await;
+        room.leave(&newer).await;
+        room.leave(&newer).await;
+        // The answer shows that the room has seen every leave.
+        room.join(&newer).await.admitted().await;
+        assert_eq!(studio.speakers_in_use.load(Relaxed), 1);
+        room.handle.events.flush_invocations().await;
+        let mut heard = room.heard();
+        heard.retain(|state| *state == left(&newer));
+        assert_eq!(heard.len(), 1, "the member left once");
+        room.handle.end_call().await;
+    }
+
+    #[tokio::test]
+    async fn a_member_whose_connection_breaks_gives_its_speaker_up_and_can_return() {
+        let studio = Studio::default();
+        let mut members = vec![Member::new().await, Member::new().await];
+        let room = Room::open(&studio, &members).await;
+        room.join(&members[0]).await.admitted().await;
+        let stays = room.join(&members[1]).await.admitted().await;
+
+        members[0].theirs.close(VarInt::from_u32(0), b"offline");
+        let speakers = || studio.speakers_in_use.load(Relaxed);
+        wait_until("its speaker to close", || speakers() == 1).await;
+        // It is back before its old session has reported its leave.
+        let mut returned = Member::new().await;
+        returned.id = members[0].id;
+        returned.session = Arc::clone(&members[0].session);
+        room.join(&returned).await.admitted().await;
+        room.leave(&members[0]).await;
+        returned.theirs.close(VarInt::from_u32(0), b"offline");
+        wait_until("its next speaker to close", || speakers() == 1).await;
+        room.leave(&returned).await;
+        wait_until("the member to leave", || {
+            room.heard().contains(&left(&returned))
+        })
+        .await;
+
+        assert_eq!(
+            room.heard(),
+            [
+                "Waiting",
+                "Connected",
+                &joined(&returned),
+                &joined(&members[1]),
+                &joined(&returned),
+                &left(&returned)
+            ]
+        );
+        assert!(stays.is_empty() && !stays.is_closed());
+        members.push(returned);
+        room.handle.end_call().await;
+    }
+
+    #[tokio::test]
+    async fn a_room_ends_while_a_speaker_still_waits_to_open() {
+        for hang_up in [true, false] {
+            let members = [Member::new().await, Member::new().await];
+            let room = Room::open(&Studio::default(), &members).await;
+            let selecting_a_speaker = room.handle.audio.output_device.lock().await;
+            let first = room.join(&members[0]).await;
+            for _ in 0..100 {
+                tokio::task::yield_now().await;
+            }
+            let second = room.join(&members[1]).await;
+
+            if hang_up {
+                room.handle.end_call().await;
+            } else {
+                room.operation.cancel();
+            }
+
+            first.refused().await;
+            second.refused().await;
+            wait_until("the room to end", || room.is_over()).await;
+            room.handle.events.flush_invocations().await;
+            assert_eq!(room.heard()[0], "Waiting");
+            assert!(!room.heard().contains(&"Connected".to_string()));
+            drop(selecting_a_speaker);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_driver_that_panics_on_a_speaker_ends_the_room() {
+        let studio = Studio::default();
+        let members = [Member::new().await, Member::new().await];
+        let room = Room::open(&studio, &members).await;
+        room.join(&members[0]).await.admitted().await;
+
+        studio.speaker_panics.store(true, Relaxed);
+        drop(room.join(&members[1]).await);
+
+        room.ended_with("The call ended unexpectedly").await;
+        assert_eq!(studio.speakers_in_use.load(Relaxed), 0);
+        assert_eq!(room.handle.current_room_generation().await, None);
+    }
+
+    #[tokio::test]
+    async fn a_driver_that_panics_on_the_microphone_ends_the_join() {
+        let studio = Studio::default();
+        studio.microphone_panics.store(true, Relaxed);
+        let states = Arc::default();
+        let handle = handle(&studio, &states, |_| {});
+        let operation = CancellationToken::new();
+        let heard = || states.lock().unwrap().clone();
+
+        let joined = handle.room_joins.join(vec![], &operation).await.unwrap();
+        assert!(joined.is_some());
+        assert_eq!(handle.call_slot.current(), CallSlotState::Idle);
+        handle.events.flush_invocations().await;
+        let ended = CallState::CallEnded("The call ended unexpectedly".into(), false);
+        assert_eq!(heard(), [format!("{ended:?}")]);
+
+        studio.microphone_panics.store(false, Relaxed);
+        let joined = handle.room_joins.join(vec![], &operation).await.unwrap();
+        assert!(joined.is_some());
+        wait_until("the next room to open", || heard().len() == 2).await;
+        assert_eq!(heard()[1], "Waiting");
+        handle.end_call().await;
     }
 }
