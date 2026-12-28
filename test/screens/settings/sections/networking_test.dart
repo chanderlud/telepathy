@@ -398,6 +398,190 @@ void main() {
     skip: kIsWeb,
   );
 
+  group('the form refuses, before the backend is asked,', () {
+    late _FakeTelepathy telepathy;
+
+    Future<void> open(WidgetTester tester) async {
+      telepathy = _FakeTelepathy();
+      await tester.pumpNetworkSettings(
+        controller: _controller(),
+        stateController: StateController(),
+        telepathy: telepathy,
+      );
+    }
+
+    Future<void> switchOn(WidgetTester tester, String label) async {
+      final Finder toggle = toggleIn(
+          find.ancestor(of: find.text(label), matching: find.byType(Row)));
+      await tester.ensureVisible(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(toggle, warnIfMissed: false);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> save(WidgetTester tester) async {
+      final Finder button = buttonOf(find.text('Save Changes'));
+      await tester.ensureVisible(button);
+      await tester.pumpAndSettle();
+      await tester.tap(button, warnIfMissed: false);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> enterAndSave(
+        WidgetTester tester, String label, String value) async {
+      await tester.ensureVisible(textFieldLabelled(label));
+      await tester.enterText(textFieldLabelled(label), value);
+      await tester.pump();
+      await save(tester);
+    }
+
+    /// Enters each value and checks the message the form answers a save with.
+    Future<void> expectRefused(WidgetTester tester, String label,
+        Map<String, String> messageByValue) async {
+      for (final MapEntry<String, String> entry in messageByValue.entries) {
+        await enterAndSave(tester, label, entry.key);
+        expect(find.text(entry.value), findsOneWidget,
+            reason: '"${entry.key}" in $label');
+      }
+      expect(telepathy.applied, isEmpty);
+    }
+
+    testWidgets('a listen port that is no port', (WidgetTester tester) async {
+      await open(tester);
+      await expectRefused(tester, 'Listen Port', <String, String>{
+        '': 'Listen port must be a number',
+        'any': 'Listen port must be a number',
+        '-1': 'Listen port must be between 0 and 65535',
+        '65536': 'Listen port must be between 0 and 65535',
+      });
+
+      await enterAndSave(tester, 'Listen Port', '65535');
+      expect(telepathy.applied.single.listenPort, 65535);
+      await tester.pump(const Duration(seconds: 2));
+      await enterAndSave(tester, 'Listen Port', '0');
+      expect(telepathy.applied.last.listenPort, 0);
+      await tester.pump(const Duration(seconds: 2));
+    }, skip: kIsWeb);
+
+    testWidgets('a list of bind addresses with nothing in it',
+        (WidgetTester tester) async {
+      await open(tester);
+      await expectRefused(tester, 'Bind Addresses', <String, String>{
+        ' , ': 'Enter at least one bind address',
+      });
+
+      await enterAndSave(tester, 'Bind Addresses', '127.0.0.1 ,, ::1');
+      expect(
+          telepathy.applied.single.bindAddresses, <String>['127.0.0.1', '::1']);
+      await tester.pump(const Duration(seconds: 2));
+    }, skip: kIsWeb);
+
+    testWidgets('relay URLs that are missing or are no web addresses',
+        (WidgetTester tester) async {
+      await open(tester);
+      await switchOn(tester, 'Use Custom Relays');
+      await save(tester);
+      expect(find.text('Enter at least one relay URL'), findsOneWidget);
+
+      await expectRefused(tester, 'Relay URLs', <String, String>{
+        'ftp://relay.example':
+            'URL must use http or https: ftp://relay.example',
+        'https://': 'URL is missing a host: https://',
+        'http://[::1': 'Invalid URL: http://[::1',
+        'https://a.example\nrelay.example':
+            'URL must use http or https: relay.example',
+      });
+
+      await enterAndSave(
+          tester, 'Relay URLs', 'https://a.example\n\n http://b.example ');
+      expect(telepathy.applied.single.relays,
+          <String>['https://a.example', 'http://b.example']);
+      await tester.pump(const Duration(seconds: 2));
+    });
+
+    testWidgets('a DNS endpoint that is no host and port',
+        (WidgetTester tester) async {
+      await open(tester);
+      await switchOn(tester, 'Use Custom DNS');
+      await save(tester);
+      expect(find.text('DNS endpoint is required'), findsOneWidget);
+      expect(find.text('DNS origin domain is required'), findsOneWidget);
+
+      await tester.enterText(
+          textFieldLabelled('DNS Origin Domain'), '_iroh.example.');
+      await expectRefused(tester, 'DNS Endpoint', <String, String>{
+        'localhost': 'DNS endpoint must be host:port',
+        ':53': 'DNS endpoint must be host:port',
+        'localhost:': 'DNS endpoint must be host:port',
+        'localhost:dns': 'DNS endpoint port must be a number',
+        'localhost:-1': 'DNS endpoint port must be between 0 and 65535',
+        'localhost:65536': 'DNS endpoint port must be between 0 and 65535',
+      });
+      expect(find.text('DNS origin domain is required'), findsNothing);
+
+      await enterAndSave(tester, 'DNS Endpoint', ' a:0 ');
+      expect(telepathy.applied.single.dns,
+          const DnsSettings(endpoint: 'a:0', originDomain: '_iroh.example.'));
+      await tester.pump(const Duration(seconds: 2));
+      await enterAndSave(tester, 'DNS Endpoint', '[::1]:65535');
+      expect(telepathy.applied.last.dns?.endpoint, '[::1]:65535');
+      await tester.pump(const Duration(seconds: 2));
+    }, skip: kIsWeb);
+
+    testWidgets('a DNS origin domain without its final dot',
+        (WidgetTester tester) async {
+      await open(tester);
+      await switchOn(tester, 'Use Custom DNS');
+      await tester.enterText(textFieldLabelled('DNS Endpoint'), 'a:53');
+      await expectRefused(tester, 'DNS Origin Domain', <String, String>{
+        '_iroh.example': 'DNS origin domain must end with a dot',
+      });
+
+      await enterAndSave(tester, 'DNS Origin Domain', ' _iroh.example. ');
+      expect(telepathy.applied.single.dns?.originDomain, '_iroh.example.');
+      await tester.pump(const Duration(seconds: 2));
+    }, skip: kIsWeb);
+
+    testWidgets('a pkarr relay that is missing or is no web address',
+        (WidgetTester tester) async {
+      await open(tester);
+      await switchOn(tester, 'Use Custom Pkarr Relay');
+      await save(tester);
+      expect(find.text('Pkarr relay is required'), findsOneWidget);
+
+      await expectRefused(tester, 'Pkarr Relay', <String, String>{
+        'ftp://pkarr.example': 'URL must use http or https',
+        'https://': 'URL is missing a host',
+        'http://[::1': 'Invalid URL',
+      });
+
+      await enterAndSave(tester, 'Pkarr Relay', ' http://pkarr.example ');
+      expect(telepathy.applied.single.pkarrRelay, 'http://pkarr.example');
+      await tester.pump(const Duration(seconds: 2));
+    });
+  });
+
+  testWidgets('the note of a finished save goes away after two seconds',
+      (WidgetTester tester) async {
+    await tester.pumpNetworkSettings(
+      controller: _controller(),
+      stateController: StateController(),
+      telepathy: _FakeTelepathy(),
+    );
+
+    await tester.enterText(textFieldLabelled('Listen Port'), '40199');
+    await tester.pump();
+    await tester.tap(buttonOf(find.text('Save Changes')));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Settings saved'), findsOneWidget);
+
+    await tester.pump(const Duration(milliseconds: 1999));
+    expect(find.text('Settings saved'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(find.text('Settings saved'), findsNothing);
+  }, skip: kIsWeb);
+
   testWidgets('nothing can be changed or saved during an audio test',
       (WidgetTester tester) async {
     final controller = _controller();
@@ -518,6 +702,9 @@ class _FakeTelepathy implements Telepathy {
   /// The restart that a save waits for.
   Future<void>? restart;
 
+  /// The settings the core took over, oldest first.
+  final List<NetworkSettings> applied = <NetworkSettings>[];
+
   @override
   bool get isDisposed => false;
 
@@ -576,6 +763,7 @@ class _FakeTelepathy implements Telepathy {
       }
     }
     await restart;
+    applied.add(settings);
     return AppliedNetworkSettings(
         settings: written ?? settings, connectionError: connectionError);
   }
