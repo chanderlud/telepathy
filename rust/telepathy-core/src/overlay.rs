@@ -37,7 +37,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tokio::select;
 use tokio::sync::Notify;
 #[cfg(windows)]
-use tokio::time::interval;
+use tokio::time::{MissedTickBehavior, interval};
 #[cfg(windows)]
 use tracing::error;
 
@@ -182,6 +182,11 @@ impl Overlay {
         // redraw the window every second if visible & enabled
         let mut redraw = interval(Duration::from_secs(1));
         let mut ratelimit = interval(Duration::from_millis(10));
+        // Made up for, the ticks missed in a pause would switch off the limit and queue up
+        // redraws ahead of a move.
+        for interval in [&mut redraw, &mut ratelimit] {
+            interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        }
 
         loop {
             let changed = select! {
@@ -598,6 +603,36 @@ mod tests {
             overlay.disable();
             assert_eq!(open_windows(), [0; 0], "closed in round {round}");
         }
+    }
+
+    /// Time stands still while the moves are made, as if they came all at once.
+    #[cfg(windows)]
+    #[tokio::test(start_paused = true)]
+    async fn moves_that_come_at_once_after_a_pause_are_merged() {
+        use other_windows::Win32::Foundation::RECT;
+        use other_windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        let overlay = Overlay::new(true, 0, 10, 600, 38, 36, 0x8000_0000, 0xFFFF_FFFF).await;
+        let window = HWND(overlay._window.load(Relaxed) as *mut _);
+        let left = || {
+            let mut place = RECT::default();
+            unsafe { GetWindowRect(window, &mut place) }.unwrap();
+            place.left
+        };
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(5)).await;
+        overlay.show();
+
+        for x in 1..=50 {
+            overlay.move_overlay(x, 10, 600, 38);
+            for _ in 0..4 {
+                tokio::task::yield_now().await;
+            }
+        }
+
+        assert!(left() < 10, "{} moves were made at once", left());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(left(), 50, "the last move counts");
+        overlay.disable();
     }
 
     /// The latency and the loss change without anything asking for a redraw.
