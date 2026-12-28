@@ -44,7 +44,7 @@ where
             return Ok(());
         };
         let (terminal_sender, mut terminal_receiver) = unbounded_channel();
-        let (admission_sender, admission_receiver) = oneshot::channel();
+        let (admission_sender, mut admission_receiver) = oneshot::channel();
         let mut terminal_controls_open = true;
 
         let join_sent = select! {
@@ -68,9 +68,18 @@ where
             biased;
             _ = session.stop_session.cancelled() => false,
             _ = cancel.cancelled() => false,
-            result = admission_receiver => matches!(result, Ok(RoomJoinAdmission::Admitted)),
+            result = &mut admission_receiver => matches!(result, Ok(RoomJoinAdmission::Admitted)),
+        };
+        let leave = RoomMessage::Leave {
+            peer: peer_id,
+            connection_id,
         };
         if !admitted {
+            // The controller can have admitted the leg just before the session stopped.
+            admission_receiver.close();
+            if let Ok(RoomJoinAdmission::Admitted) = admission_receiver.try_recv() {
+                _ = sender.send(leave).await;
+            }
             self.abandon_room_handshake(send);
             return Ok(());
         }
@@ -141,12 +150,7 @@ where
         self.rooms.request_reconcile();
 
         // sender may already be closed at this point
-        _ = sender
-            .send(RoomMessage::Leave {
-                peer: peer_id,
-                connection_id,
-            })
-            .await;
+        _ = sender.send(leave).await;
         Ok(())
     }
 
@@ -155,5 +159,90 @@ where
     pub(super) fn abandon_room_handshake(&self, send: &mut ControlWriter) {
         _ = send.enqueue(&ProtocolMessage::goodbye());
         self.rooms.request_reconcile();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::internal::TelepathyHandle;
+    use crate::internal::video::VideoSessions;
+    use crate::internal::video::call::tests::iroh_pair;
+    use crate::overlay::Overlay;
+    use crate::types::{CodecConfig, NetworkConfig, ScreenshareConfig};
+    use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
+    use tokio::sync::{Notify, mpsc::channel};
+    use tokio_util::sync::CancellationToken;
+
+    /// The controller has admitted the member and tells the frontend, while the handshake
+    /// sees its session stop first.
+    #[tokio::test]
+    async fn a_member_whose_session_stops_at_its_admission_leaves_the_room() {
+        let (client, server, _outbound, connection) = iroh_pair().await;
+        let handle = TelepathyHandle::new(
+            MockAudioHost::new(MockAudioInput::default(), 48_000, MockAudioOutput, 48_000),
+            &NetworkConfig::default(),
+            &ScreenshareConfig::default(),
+            &Overlay::default(),
+            &CodecConfig::new(false, false, 5.0),
+            Arc::new(|_| Box::pin(async { Ok(()) })),
+        );
+        let members = [client.id(), server.id()];
+        let operation = CancellationToken::new();
+        let mut join = handle.rooms.begin_join(&members, &operation).unwrap();
+        let room = join.identity();
+        let capture = handle
+            .devices
+            .plan_room_capture(join.owner())
+            .await
+            .unwrap();
+        let (sender, mut controller) = channel(32);
+        join.controller_spawned();
+        join.publish(
+            sender,
+            CancellationToken::new(),
+            Arc::new(Notify::new()),
+            capture.clone(),
+        )
+        .await
+        .unwrap()
+        .stop_previous();
+        let session = Arc::new(SessionState::new(VideoSessions::new(
+            String::new(),
+            unbounded_channel().0,
+        )));
+        let (send, recv) = connection.open_bi().await.unwrap();
+        let mut send = ControlWriter::new(connection.clone(), send);
+        let mut recv = ControlReader::new(recv);
+
+        let handshake = handle.sessions.room_handshake(
+            &mut send,
+            &mut recv,
+            &connection,
+            EarlyCallState::new(client.id(), capture),
+            &session,
+            room,
+        );
+        let admit = async {
+            let Some(RoomMessage::Join {
+                admission_sender, ..
+            }) = controller.recv().await
+            else {
+                panic!("the member joins first");
+            };
+            session.stop_session.cancel();
+            admission_sender.send(RoomJoinAdmission::Admitted).unwrap();
+        };
+        let (ended, ()) = tokio::join!(handshake, admit);
+        ended.unwrap();
+
+        assert!(
+            matches!(
+                controller.try_recv(),
+                Ok(RoomMessage::Leave { peer, connection_id })
+                    if peer == client.id() && connection_id == connection.stable_id()
+            ),
+            "the room keeps a member whose session is over"
+        );
     }
 }
