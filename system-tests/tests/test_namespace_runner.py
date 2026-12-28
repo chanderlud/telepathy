@@ -1147,7 +1147,8 @@ def _nothing_is_left(tmp_path: Path) -> None:
 def test_launcher_whose_services_do_not_start_runs_no_tests(tmp_path: Path, launcher: str) -> None:
     _skip_if_launcher_refuses_root(launcher)
     command, environment, log = _launcher_that_logs(tmp_path, launcher)
-    _fail_docker(tmp_path, log, "up")
+    # The cleanup then begins with errexit still on, and has a step that fails too.
+    _fail_docker(tmp_path, log, "up", "down")
 
     result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=60)
 
@@ -1283,6 +1284,8 @@ def test_cleanup_goes_on_after_a_step_that_fails(tmp_path: Path, launcher: str) 
         assert after_down[:2] == ["ip addr del 100.64.0.1/32 dev lo", "sysctl -w net.ipv4.ip_forward=0"]
         assert after_down[2].startswith("chown -R ")
     _nothing_is_left(tmp_path)
+    [run] = (tmp_path / "artifacts").glob("run-*")
+    assert (run / "relay.log").is_file() and (run / "dns.log").is_file()
 
 
 @pytest.mark.parametrize("sudo_keeps_the_environment", [True, False])
