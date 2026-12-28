@@ -6,6 +6,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SYSTEM_TEST_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+source "${SYSTEM_TEST_DIR}/stop-command.sh"
 
 if [[ "$#" -eq 0 ]]; then
   printf 'usage: %s <command> [args...]\n' "$0" >&2
@@ -32,8 +33,7 @@ cleanup() {
   trap - EXIT INT TERM
   set +e
   if [[ -n "${COMMAND_PID}" ]]; then
-    kill -TERM "${COMMAND_PID}" 2>/dev/null
-    wait "${COMMAND_PID}" 2>/dev/null
+    stop_command "${COMMAND_PID}"
   fi
   bash "${SYSTEM_TEST_DIR}/capture-discovery-logs.sh" "${RUN_ROOT}"
   bash "${SYSTEM_TEST_DIR}/down.sh"

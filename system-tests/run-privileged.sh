@@ -2,6 +2,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${SCRIPT_DIR}/stop-command.sh"
 
 if [[ "${EUID}" -eq 0 ]]; then
   printf 'privileged system tests must start as the calling user; the wrapper uses sudo only for host topology and pytest.\n' >&2
@@ -49,8 +50,7 @@ cleanup() {
   set +e
   if [[ -n "${PYTEST_PID}" ]]; then
     # sudo passes the signal on to pytest.
-    sudo kill -TERM "${PYTEST_PID}" 2>/dev/null
-    wait "${PYTEST_PID}" 2>/dev/null
+    stop_command "${PYTEST_PID}" sudo
   fi
   bash "${SCRIPT_DIR}/capture-discovery-logs.sh" "${RUN_ROOT}"
   bash "${SCRIPT_DIR}/down.sh"

@@ -578,10 +578,11 @@ def test_launcher_that_finds_the_lock_held_creates_nothing(tmp_path: Path, launc
     assert list((tmp_path / "artifacts").glob("run-*")) == []
 
 
+@pytest.mark.parametrize("tests_stop", [True, False], ids=["tests stop", "tests ignore SIGTERM"])
 @pytest.mark.parametrize(("sent", "status"), [(signal.SIGTERM, 143), (signal.SIGINT, 130)])
 @pytest.mark.parametrize("launcher", ["run-privileged.sh", "browser/run.sh"])
 def test_terminated_launcher_stops_its_tests_and_cleans_up(
-    tmp_path: Path, launcher: str, sent: signal.Signals, status: int
+    tmp_path: Path, launcher: str, sent: signal.Signals, status: int, tests_stop: bool
 ) -> None:
     """Bash runs a trap only once the foreground command has ended, so a launcher that
     waited for pytest in the foreground ignored the signal until the tests were done."""
@@ -606,10 +607,16 @@ def test_terminated_launcher_stops_its_tests_and_cleans_up(
     )
     for command in ("ip", "chown"):
         _write_fake_command(commands / command, f'printf "{command} %s\\n" "$*" >> "{log}"')
+    # The launcher counts its grace period in sleeps.
+    _write_fake_command(commands / "sleep", 'exec /bin/sleep 0.01')
+    pids = tmp_path / "pids"
+    on_term = f'printf "tests stopped\\n" >> "{log}"; kill "$worker"; exit 143' if tests_stop else ""
     _write_fake_command(
         commands / "python3",
         'if [[ "$1" == *wait-for-discovery.py ]]; then exit 0; fi\n'
-        f'trap \'printf "tests stopped\\n" >> "{log}"; exit 143\' TERM\n'
+        f"trap '{on_term}' TERM\n"
+        '/bin/sleep 300 & worker=$!\n'
+        f'echo "$worker" > "{pids}"; echo $$ >> "{pids}"\n'
         f'printf "tests started\\n" >> "{log}"\n'
         "while true; do sleep 0.1; done",
     )
@@ -635,13 +642,16 @@ def test_terminated_launcher_stops_its_tests_and_cleans_up(
 
         process.send_signal(sent)
         exit_status = process.wait(timeout=30)
+        survivors = [pid for pid in _read_pids(pids) if _process_is_running(pid)]
     finally:
         process.kill()
         process.wait()
+        _kill_all(_read_pids(pids))
 
     lines = log.read_text(encoding="utf-8").splitlines()
     assert exit_status == status
-    assert "tests stopped" in lines
+    assert survivors == [], "the tests outlived their launcher"
+    assert ("tests stopped" in lines) == tests_stop
     assert list(tmp_path.glob("telepathy-*-tests-*")) == [], "the state folder is left"
     if launcher == "run-privileged.sh":
         # The host gets back what the launcher changed.
@@ -650,9 +660,10 @@ def test_terminated_launcher_stops_its_tests_and_cleans_up(
             "sysctl -w net.ipv4.ip_forward=0"
         )
         assert any(line.startswith("chown -R ") for line in lines)
-    assert lines.index("tests stopped") < lines.index("docker compose -f "
-        f"{Path(__file__).parents[1] / 'docker-compose.yml'} down")
-
+    compose_down = f"docker compose -f {Path(__file__).parents[1] / 'docker-compose.yml'} down"
+    assert compose_down in lines
+    if tests_stop:
+        assert lines.index("tests stopped") < lines.index(compose_down)
 
 
 def _read_pids(path: Path) -> list[int]:
