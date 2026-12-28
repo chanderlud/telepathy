@@ -13,6 +13,7 @@ use crate::types::RecordingConfig;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use iroh::endpoint::{Connection, QuicTransportConfig, VarInt, presets};
+use std::net::Ipv4Addr;
 use std::time::Duration;
 use tokio::io::{AsyncWriteExt, duplex};
 use tokio::sync::oneshot;
@@ -36,18 +37,21 @@ impl IrohPair {
     }
 
     async fn with_config(config: QuicTransportConfig) -> Self {
-        let server = iroh::Endpoint::builder(presets::N0)
-            .relay_mode(iroh::RelayMode::Disabled)
+        // Loopback alone, so that the machine's other networks don't matter.
+        let loopback = || {
+            iroh::Endpoint::builder(presets::Minimal)
+                .relay_mode(iroh::RelayMode::Disabled)
+                .clear_ip_transports()
+                .bind_addr((Ipv4Addr::LOCALHOST, 0))
+                .expect("a loopback address")
+        };
+        let server = loopback()
             .transport_config(config)
             .alpns(vec![ALPN.to_vec()])
             .bind()
             .await
             .expect("server endpoint binds");
-        let client = iroh::Endpoint::builder(presets::N0)
-            .relay_mode(iroh::RelayMode::Disabled)
-            .bind()
-            .await
-            .expect("client endpoint binds");
+        let client = loopback().bind().await.expect("client endpoint binds");
         let (outbound, inbound) = tokio::join!(client.connect(server.addr(), ALPN), async {
             server.accept().await.unwrap().await
         });

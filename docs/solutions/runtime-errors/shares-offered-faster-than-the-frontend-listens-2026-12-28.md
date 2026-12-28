@@ -19,7 +19,8 @@ tags: [video, screenshare, limits, frontend-events, peer-input]
 
 # A Peer Could Queue Video Events Without Limit
 
-Findings: [MS-VIDEO-02 and MS-VIDEO-03](../../findings/2026-12-27-mutation-stress-campaign/video.md).
+Findings: [MS-VIDEO-02 and MS-VIDEO-03](../../findings/2026-12-27-mutation-stress-campaign/video.md), and
+[MS-ROOMS-22](../../findings/2026-12-27-mutation-stress-campaign/rooms.md).
 
 ## Problem
 
@@ -38,10 +39,17 @@ after the failure and waited for media until the session's deadline.
 never drops an event, because each session must report its end, and the user's own shares are not
 limited. The offers are admitted again once the frontend has caught up.
 
+The count is in `FrontendEvents` and covers every session. It was first kept by each `VideoSessions`. A caller
+can move an accepted call to a new session for ten seconds, and every new session started from zero while
+the events of the old ones still waited. A limit on what a peer can cause has to live longer than anything
+the peer can replace.
+
 `CallVideo::receive` drops the preparation of a session named by an unreadable control and answers with
 a stop, as it does for a running session.
 
 ## Test coverage
 
 - `a_peer_that_keeps_offering_shares_fills_no_queue_behind_a_stalled_frontend` in `video/call/tests.rs`.
+- `the_sessions_a_call_moves_through_share_one_limit_of_waiting_events` in `video/call/tests/shares.rs`, over the
+  wire.
 - `an_unreadable_control_ends_a_share_that_is_still_being_prepared` in `video/call/tests.rs`.

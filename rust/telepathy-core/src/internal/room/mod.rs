@@ -3,7 +3,9 @@ mod join;
 mod registry;
 
 pub(crate) use join::{MAX_ROOM_MEMBERS, RoomJoins};
-pub(crate) use registry::{RoomIdentity, RoomRegistry, room_hash};
+#[cfg(feature = "flutter")]
+pub(crate) use registry::room_hash;
+pub(crate) use registry::{RoomIdentity, RoomRegistry};
 
 use crate::internal::Result;
 use crate::internal::call::slot::CallId;
