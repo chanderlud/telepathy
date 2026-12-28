@@ -792,3 +792,72 @@ def test_preflight_cleanup_failure_is_reported_unless_a_probe_already_failed() -
     with pytest.raises(PreflightError, match="tc netem capability"):
         run_preflight(ProbeAndCleanupFail(), supported_context())
 
+
+
+def _launcher_with_fake_commands(tmp_path: Path, launcher: str, tests_body: str) -> tuple[list[str], dict]:
+    """The launcher's command line and environment, with stand-ins for what it calls."""
+    commands = tmp_path / "commands"
+    commands.mkdir()
+    for command in ("cargo", "docker", "ip", "chown"):
+        _write_fake_command(commands / command, "exit 0")
+    _write_fake_command(commands / "sysctl", "echo 0")
+    _write_fake_command(
+        commands / "sudo",
+        'if [[ "$1" == -n ]]; then exit 0; fi\n'
+        'if [[ "$1" == -E ]]; then shift; while [[ "$1" == *=* ]]; do shift; done; fi\n'
+        'exec "$@"',
+    )
+    _write_fake_command(
+        commands / "python3",
+        f'if [[ "$1" == *wait-for-discovery.py ]]; then exit 0; fi\n{tests_body}',
+    )
+    environment = os.environ | {
+        "PATH": f"{commands}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "TMPDIR": str(tmp_path),
+        "SYSTEM_TEST_ARTIFACTS_DIR": str(tmp_path / "artifacts"),
+        "BROWSER_TEST_ARTIFACTS_DIR": str(tmp_path / "artifacts"),
+    }
+    return [str(Path(__file__).parents[1] / launcher), "python3", "-m", "pytest"], environment
+
+
+@pytest.mark.parametrize("launcher", ["run-privileged.sh", "browser/run.sh"])
+def test_launcher_hands_its_input_to_the_tests(tmp_path: Path, launcher: str) -> None:
+    """A debugger in the tests reads the terminal the launcher was started from."""
+    if launcher == "run-privileged.sh" and os.geteuid() == 0:
+        pytest.skip("the privileged launcher refuses to start as root")
+    typed = tmp_path / "typed"
+    command, environment = _launcher_with_fake_commands(
+        tmp_path, launcher, f'read -r line; printf "%s" "$line" > "{typed}"; exit 7'
+    )
+
+    result = subprocess.run(
+        command, env=environment, input="continue\n", capture_output=True, text=True, timeout=60
+    )
+
+    assert result.returncode == 7, result.stderr
+    assert typed.read_text(encoding="utf-8") == "continue"
+
+
+@pytest.mark.parametrize("launcher", ["run-privileged.sh", "browser/run.sh"])
+def test_launcher_without_an_input_still_runs_the_tests(tmp_path: Path, launcher: str) -> None:
+    if launcher == "run-privileged.sh" and os.geteuid() == 0:
+        pytest.skip("the privileged launcher refuses to start as root")
+    ran = tmp_path / "ran"
+    command, environment = _launcher_with_fake_commands(
+        tmp_path, launcher, f'touch "{ran}"; exit 0'
+    )
+
+    result = subprocess.run(
+        command,
+        env=environment,
+        # Closed, as "<&-" leaves it.
+        preexec_fn=lambda: os.close(0),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert ran.exists()
+
