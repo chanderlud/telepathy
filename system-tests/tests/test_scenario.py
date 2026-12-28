@@ -420,6 +420,58 @@ async def test_expect_absent_after_an_event_ignores_what_came_before_it() -> Non
         await _run(_steps(step), alice=alice)
 
 
+async def test_expect_absent_after_an_event_does_not_count_that_event() -> None:
+    connected = {"type": "call_state", "call_id": 3, "state": "Connected"}
+    alice = _ScriptedActor(events={"start_call": [connected]})
+
+    await _run(
+        _steps(
+            {
+                "actor": "alice",
+                "send": {"cmd": "start_call"},
+                "expect_ack": {"ok": True},
+                "expect_event": {"type": "call_state", "timeout": 1.0, "match": {"state": "Connected"}},
+                # The call must not connect a second time.
+                "expect_absent": {"type": "call_state", "timeout": 0, "match": {"state": "Connected"}},
+            }
+        ),
+        alice=alice,
+    )
+
+
+async def test_expect_absent_finds_the_event_behind_a_reply_and_other_events() -> None:
+    class Callee(_ScriptedActor):
+        """Emits what happens after the reply to a command."""
+
+        later: list[dict] = []
+
+        async def send(self, command: dict) -> dict:
+            reply = await super().send(command)
+            for event in self.later:
+                self.emit(event)
+            return reply
+
+    scenario = _steps(
+        {
+            "actor": "alice",
+            "send": {"cmd": "start_call"},
+            "expect_ack": {"ok": True},
+            "expect_absent": {"type": "call_state", "timeout": 0, "match": {"state": "CallEnded"}},
+        }
+    )
+    alice = Callee()
+    alice.later = [
+        {"type": "statistics", "loss": 0},
+        {"type": "call_state", "call_id": 3, "state": "Connected"},
+    ]
+
+    await _run(scenario, alice=alice)
+
+    alice.later.append({"type": "call_state", "call_id": 3, "state": {"CallEnded": ["", False]}})
+    with pytest.raises(AssertionError, match="unexpected event for actor 'alice'"):
+        await _run(scenario, alice=alice)
+
+
 async def test_concurrent_step_sends_to_every_actor_before_any_answers() -> None:
     both_dialed = asyncio.Event()
 
