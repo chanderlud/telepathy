@@ -107,10 +107,40 @@ void main() {
     chat.discardFile(_attachment(chat, 0));
     await save(0);
 
-    expect(_attachment(chat, 0).state, AttachmentState.deleted);
+    expect(_attachment(chat, 0).state, AttachmentState.discarded);
     expect(_attachment(chat, 0).preview, isNull);
     expect(chat.waitingFiles, isEmpty);
     expect(downloads.savedNames, isEmpty);
+  });
+
+  test('a file deleted elsewhere is shown as deleted in the chat', () async {
+    receive([
+      message('The notes', attachments: [('notes.txt', _bytes('monday'))]),
+    ]);
+    await save(0);
+    chat.fileDeletedAt(_attachment(chat, 0).file!.path);
+
+    expect(_attachment(chat, 0).state, AttachmentState.deleted);
+    expect(_attachment(chat, 0).file, isNull);
+  });
+
+  test('a file attached in place of one being sent stays in the composer',
+      () async {
+    Future<void> attach(String content) =>
+        chat.addAttachment('notes.txt', () => Stream.value(_bytes(content)),
+            generation: chat.callGeneration);
+    await attach('old');
+    await attach('other');
+    expect([for (final draft in chat.attachments) draft.$1],
+        ['notes.txt', 'notes (1).txt']);
+
+    final List<DraftAttachment> sent = List.of(chat.attachments);
+    chat.removeAttachment('notes.txt');
+    await attach('new');
+    chat.messageSent(_sent(''), sentText: '', sentAttachments: sent);
+
+    expect(chat.attachments.single.$1, 'notes.txt');
+    expect(chat.attachments.single.$2, _bytes('new'));
   });
 
   test('saving twice at once writes one file', () async {

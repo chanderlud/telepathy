@@ -247,7 +247,8 @@ class WebApp:
         async with self.page.expect_file_chooser() as chooser:
             await self.page.get_by_role("button", name="Attach file").click()
         await (await chooser.value).set_files(path)
-        await expect(self.page.get_by_text(path.stem)).to_be_visible(timeout=UI_TIMEOUT_MS)
+        remove = self.page.get_by_role("button", name=f"Remove attachment {path.name}")
+        await expect(remove).to_be_visible(timeout=UI_TIMEOUT_MS)
 
     async def save_file(self, stem: str) -> Download:
         """Accepts the received file whose name starts with `stem`."""

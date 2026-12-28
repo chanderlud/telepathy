@@ -74,7 +74,7 @@ void main() {
     await Directory(p.join(downloads.telepathy.path, 'Old')).create();
 
     expect([
-      for (final (:File file, :int size) in await listSavedFiles())
+      for (final (:File file, :int size, savedAt: _) in await listSavedFiles())
         (p.basename(file.path), size),
     ], [
       ('pier.png', received.length),

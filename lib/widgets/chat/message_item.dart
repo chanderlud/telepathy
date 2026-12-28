@@ -24,11 +24,15 @@ class MessageItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Wide enough for comfortable reading on a large window.
+    const double maxBubbleWidth = 560;
+    // Keeps the two sides apart where a message would fill the width.
+    final double gutter = context.tp.space.gutter * 2;
     final children = <Widget>[
       if (entry.text.isNotEmpty)
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          margin: const EdgeInsets.symmetric(vertical: 5),
+          constraints: const BoxConstraints(maxWidth: maxBubbleWidth),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
           decoration: BoxDecoration(
             color: isSender
                 ? context.tp.colors.accentHover
@@ -74,6 +78,7 @@ class MessageItem extends StatelessWidget {
         AttachmentList(
           attachments: entry.attachments,
           received: !isSender,
+          time: entry.text.isEmpty ? entry.time : null,
           onShowAttachmentMenu: onShowAttachmentMenu,
           onShowImagePreview: onShowImagePreview,
           onSaveFile: onSaveFile,
@@ -81,12 +86,19 @@ class MessageItem extends StatelessWidget {
         ),
     ];
 
-    return Align(
-      alignment: isSender ? Alignment.centerRight : Alignment.centerLeft,
-      child: Column(
-        crossAxisAlignment:
-            isSender ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-        children: children,
+    return Padding(
+      padding: EdgeInsets.only(
+        left: isSender ? gutter : 0,
+        right: isSender ? 0 : gutter,
+        bottom: context.tp.space.lg,
+      ),
+      child: Align(
+        alignment: isSender ? Alignment.centerRight : Alignment.centerLeft,
+        child: Column(
+          crossAxisAlignment:
+              isSender ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+          children: children,
+        ),
       ),
     );
   }

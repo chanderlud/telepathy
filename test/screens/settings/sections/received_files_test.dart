@@ -80,16 +80,16 @@ void main() {
     app.state.endOfCall();
     await pumpSection(tester, app);
     await waitFor(
-        tester, () => shows('Files you save during a call appear here.'));
-    expect(find.text('From Ada Lovelace'), findsOneWidget);
+        tester, () => shows('Files you save from a chat appear here.'));
+    expect(find.textContaining('From Ada Lovelace'), findsNWidgets(2));
 
     await tester.tap(find.text('Save').first);
     await waitFor(tester, () => shows('Delete All'));
     await tester.tap(find.text('Discard'));
     await settle(tester);
 
-    expect(find.text('Waiting for you'), findsNothing);
-    expect(find.text('Attachment: minutes.pdf'), findsOneWidget);
+    expect(find.text('Unsaved files'), findsNothing);
+    expect(find.text('minutes.pdf'), findsOneWidget);
     expect(downloads.savedNames, ['minutes.pdf']);
   });
 
@@ -102,14 +102,14 @@ void main() {
       }
     });
     await pumpSection(tester, app);
-    await waitFor(tester, () => shows('Attachment: pier.png'));
+    await waitFor(tester, () => shows('pier.png'));
 
-    await tester.tap(find.text('Attachment: pier.png'));
+    await tester.tap(find.text('pier.png'));
     await settle(tester);
     await tester.tap(find.text('Delete'));
     await settle(tester);
     await tester.tap(find.text('Delete').last);
-    await waitFor(tester, () => !shows('Attachment: pier.png'));
+    await waitFor(tester, () => !shows('pier.png'));
     expect(downloads.savedNames, ['minutes.pdf', 'notes.txt']);
 
     await tester.tap(find.text('Delete All'));
@@ -118,7 +118,7 @@ void main() {
         find.text('2 files will be deleted from this device.'), findsOneWidget);
     await tester.tap(find.text('Delete All').last);
     await waitFor(
-        tester, () => shows('Files you save during a call appear here.'));
+        tester, () => shows('Files you save from a chat appear here.'));
     expect(downloads.savedNames, isEmpty);
   });
 }

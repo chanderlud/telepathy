@@ -3,17 +3,15 @@
 @TestOn('chrome')
 library;
 
-import 'dart:async';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 import 'dart:typed_data';
 
-import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/controllers/chat_controller.dart';
 import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/models/index.dart';
-import 'package:telepathy/widgets/chat/attachment_menu.dart';
+import 'package:telepathy/widgets/chat/message_item.dart';
 import 'package:web/web.dart' as web;
 
 import '../../support/fake_contact.dart';
@@ -58,25 +56,25 @@ void main() {
     return attachment;
   }
 
-  Future<void> openMenu(WidgetTester tester, ChatAttachment attachment) async {
-    await pumpPageInShell(tester, const SizedBox.expand());
-    unawaited(showChatAttachmentMenu(
-      tester.element(find.byType(TestPage)),
-      globalPosition: const Offset(240, 180),
-      file: attachment.file!,
-    ));
-    await tester.pumpAndSettle();
-  }
-
-  final Finder downloaded = find.textContaining('downloaded');
-
-  testWidgets('a download the browser took is called downloaded',
+  testWidgets(
+      'a download the browser took is called downloaded, without a menu',
       (WidgetTester tester) async {
     final ChatAttachment attachment = await receive(tester, 'notes.txt');
 
     expect(attachment.state, AttachmentState.ready);
-    await openMenu(tester, attachment);
-    expect(downloaded, findsOneWidget);
+    await pumpPageInShell(
+      tester,
+      MessageItem(
+        entry: chat.messages.last,
+        isSender: false,
+        onShowAttachmentMenu: (_, __) => fail('the browser keeps the file'),
+        onShowImagePreview: (_) {},
+        onSaveFile: (_) {},
+        onDiscardFile: (_) {},
+      ),
+    );
+    expect(find.textContaining('Downloaded'), findsOneWidget);
+    await tester.tap(find.text('notes.txt'), warnIfMissed: false);
   });
 
   testWidgets('a download the browser refused waits for another try',

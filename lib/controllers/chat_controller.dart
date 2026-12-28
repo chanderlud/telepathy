@@ -184,13 +184,27 @@ class ChatStateController extends ChangeNotifier {
   void discardFile(ChatAttachment attachment) {
     if (attachment.state != AttachmentState.waiting) return;
     _waitingFiles.remove(attachment);
-    fileDeleted(attachment);
+    _release(attachment, AttachmentState.discarded);
   }
 
   /// Shows that the file of [attachment] is gone from this device.
-  void fileDeleted(ChatAttachment attachment) {
+  void fileDeleted(ChatAttachment attachment) =>
+      _release(attachment, AttachmentState.deleted);
+
+  /// Shows that the received file at [path] is gone, in the chat that still has it.
+  void fileDeletedAt(String path) {
+    for (final ChatEntry entry in messages) {
+      for (final ChatAttachment attachment in entry.attachments) {
+        if (!entry.sent && attachment.file?.path == path) {
+          fileDeleted(attachment);
+        }
+      }
+    }
+  }
+
+  void _release(ChatAttachment attachment, AttachmentState state) {
     attachment
-      ..state = AttachmentState.deleted
+      ..state = state
       ..file = null
       ..data = null
       ..dropPreview();
@@ -234,10 +248,19 @@ class ChatStateController extends ChangeNotifier {
     return attachments.length < maxDraftFiles && used + size <= maxDraftBytes;
   }
 
-  /// Puts the time in front of the extension of [name].
-  String _uniqueName(String name) =>
-      '${p.withoutExtension(name)}-${DateTime.now().millisecondsSinceEpoch}'
-      '${p.extension(name)}';
+  /// Numbers [name] when the draft already has it, as in "notes (1).txt",
+  /// because the composer tells its files apart by name.
+  String _uniqueName(String name) {
+    final String stem = p.basenameWithoutExtension(name);
+    final String extension = p.extension(name);
+    String candidate = name;
+    for (int copy = 1;
+        attachments.any((DraftAttachment draft) => draft.$1 == candidate);
+        copy++) {
+      candidate = '$stem ($copy)$extension';
+    }
+    return candidate;
+  }
 
   void _addEntry(ChatEntry entry) {
     messages.add(entry);
@@ -253,13 +276,24 @@ class ChatStateController extends ChangeNotifier {
   /// Shows [data] in the row of [attachment] when it is an image. The oldest
   /// previews give way once there are too many to keep in memory.
   void _showPreview(ChatAttachment attachment, Uint8List data) {
-    if (!isValidImageFormat(attachment.name)) return;
-    attachment.preview = Image.memory(
-      data,
+    if (!isImageName(attachment.name)) return;
+    attachment.preview = Image(
+      image: ResizeImage(
+        MemoryImage(data),
+        width: 800,
+        height: 800,
+        policy: ResizeImagePolicy.fit,
+      ),
       fit: BoxFit.contain,
-      cacheWidth: 800,
-      cacheHeight: 800,
       filterQuality: FilterQuality.medium,
+      errorBuilder: (_, __, ___) {
+        // A peer can call anything an image. The name alone is shown then.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          attachment.dropPreview();
+          if (!_disposed) notifyListeners();
+        });
+        return const SizedBox.shrink();
+      },
     );
     attachment.previewBytes = data.length;
 
@@ -307,8 +341,9 @@ class ChatStateController extends ChangeNotifier {
       time: message.time(),
       sent: true,
       attachments: [
-        for (final (String name, _, :File? file) in sentAttachments)
-          ChatAttachment(name, file: file),
+        for (final (String name, Uint8List data, :File? file)
+            in sentAttachments)
+          ChatAttachment(name, file: file, size: data.length),
       ],
     );
     _addEntry(entry);
@@ -316,11 +351,9 @@ class ChatStateController extends ChangeNotifier {
         in sentAttachments.indexed) {
       _showPreview(entry.attachments[index], data);
     }
-    // Attachment names are unique.
-    attachments.removeWhere(
-      (DraftAttachment attachment) => sentAttachments
-          .any((DraftAttachment sent) => sent.$1 == attachment.$1),
-    );
+    // Compares the content too, because the user can have removed a file during
+    // the send and attached another one under its name.
+    attachments.removeWhere(sentAttachments.contains);
     final String current = messageInput.text;
     if (sentText.isNotEmpty && current.startsWith(sentText)) {
       final String rest = current.substring(sentText.length);
@@ -332,20 +365,6 @@ class ChatStateController extends ChangeNotifier {
       messageInput.clear();
     }
     notifyListeners();
-  }
-
-  bool isValidImageFormat(String fileName) {
-    const validExtensions = [
-      'jpg',
-      'jpeg',
-      'png',
-      'gif',
-      'bmp',
-      'webp',
-      'tiff'
-    ];
-    final extension = fileName.split('.').last.toLowerCase();
-    return validExtensions.contains(extension);
   }
 
   void removeAttachment(String name) {

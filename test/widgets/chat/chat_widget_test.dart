@@ -14,6 +14,7 @@ import 'package:telepathy/widgets/chat/chat_widget.dart';
 
 import '../../support/fake_contact.dart';
 import '../home/support/layout_harness.dart';
+import 'support/received_chat.dart';
 
 /// A 1 x 1 PNG; the preview is sized explicitly, so its pixels don't matter.
 final Uint8List _png = base64Decode(
@@ -94,7 +95,7 @@ void main() {
 
     // The menu opens on press, before the button is released.
     final TestGesture gesture = await tester.startGesture(
-        tester.getCenter(find.text('Attachment: $_notes')),
+        tester.getCenter(find.text(_notes)),
         kind: PointerDeviceKind.mouse,
         buttons: kSecondaryMouseButton);
     await tester.pumpAndSettle();
@@ -121,8 +122,7 @@ void main() {
       'hands the file to the clipboard', (WidgetTester tester) async {
     await _pumpChat(tester);
 
-    await tester.tap(find.text('Attachment: $_notes'),
-        buttons: kSecondaryMouseButton);
+    await tester.tap(find.text(_notes), buttons: kSecondaryMouseButton);
     await tester.pumpAndSettle();
     expect(tester.widget<TpMenuItem>(_menuRow('Copy')).onPressed, isNotNull);
     expect(tester.widget<TpMenuItem>(_menuRow('View in Folder')).onPressed,
@@ -199,5 +199,43 @@ void main() {
             isButton: true,
             isEnabled: true,
             hasEnabledState: true));
+  });
+
+  testWidgets('a picked file can be removed from the composer by touch',
+      (WidgetTester tester) async {
+    final ChatStateController chat = await _pumpChat(tester);
+    await chat.addAttachment(
+        'contract.pdf', () => Stream.value(utf8.encode('signed')),
+        generation: chat.callGeneration);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.bySemanticsLabel('Remove attachment contract.pdf'));
+    await tester.pumpAndSettle();
+    expect(chat.attachments, isEmpty);
+    expect(find.text('contract.pdf'), findsNothing);
+  });
+
+  testWidgets(
+      'the chat follows new messages, but not while the user reads old ones',
+      (WidgetTester tester) async {
+    final ChatStateController chat = await _pumpChat(tester);
+    Future<void> receive(String text) async {
+      chat.messageReceived(receivedChat(text: text, peerId: 'ada-lovelace'));
+      await tester.pumpAndSettle();
+    }
+
+    for (int i = 0; i < 30; i++) {
+      await receive('message $i');
+    }
+    expect(find.text('message 29'), findsOneWidget);
+
+    await tester.drag(find.byType(ListView).last, const Offset(0, 600));
+    await tester.pumpAndSettle();
+    final ScrollPosition position =
+        tester.state<ScrollableState>(find.byType(Scrollable).last).position;
+    final double reading = position.pixels;
+    await receive('message 30');
+    expect(position.pixels, reading);
+    expect(find.text('message 30'), findsNothing);
   });
 }

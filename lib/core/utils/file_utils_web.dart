@@ -7,6 +7,9 @@ import 'package:telepathy/core/utils/file_name.dart';
 import 'package:telepathy/core/utils/io_shim.dart';
 import 'package:web/web.dart' as web;
 
+/// A received file on this device.
+typedef SavedFile = ({File file, int size, DateTime savedAt});
+
 /// Custom ringtones are converted from a file path, which browsers do not
 /// provide, so there is never one to store on the web.
 Future<void> storeRingtone(Uint8List ringtone,
@@ -52,7 +55,7 @@ Future<File?> saveToDownloads(Uint8List fileBytes, String fileName) async {
 }
 
 /// The browser owns the files it downloaded, so there are none to list.
-Future<List<({File file, int size})>> listSavedFiles() async => const [];
+Future<List<SavedFile>> listSavedFiles() async => const [];
 
 Future<void> deleteSavedFile(File file) => throw _outOfReach();
 

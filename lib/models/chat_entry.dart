@@ -33,6 +33,7 @@ enum AttachmentState {
 
   /// Not kept, because too much from its sender was waiting already.
   refused,
+  discarded,
   deleted,
 }
 

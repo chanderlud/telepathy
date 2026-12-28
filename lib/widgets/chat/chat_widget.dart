@@ -21,7 +21,14 @@ class ChatWidget extends StatefulWidget {
 }
 
 class ChatWidgetState extends State<ChatWidget> {
+  /// Between the content and the edge of the panel, where the scrollbar is.
+  static const double _inset = 10;
+
   final FocusNode _focusNode = FocusNode();
+  final ScrollController _scroll = ScrollController();
+
+  /// Whether the newest message is in view, and so has to stay there.
+  bool _atNewest = true;
   late final ChatInputController _chatInputController;
   late final StateController _stateController;
 
@@ -42,7 +49,21 @@ class ChatWidgetState extends State<ChatWidget> {
   void dispose() {
     _chatInputController.dispose();
     _focusNode.dispose();
+    _scroll.dispose();
     super.dispose();
+  }
+
+  bool _trackScroll(ScrollUpdateNotification notification) {
+    _atNewest = notification.metrics.extentAfter < 40;
+    return false;
+  }
+
+  /// Runs when a message arrives, and again when its images are decoded.
+  bool _followNewest(ScrollMetricsNotification notification) {
+    if (_atNewest && notification.metrics.extentAfter > 0) {
+      _scroll.jumpTo(notification.metrics.maxScrollExtent);
+    }
+    return false;
   }
 
   void sendMessage(String text) async {
@@ -96,6 +117,7 @@ class ChatWidgetState extends State<ChatWidget> {
       // The call can end or change while the message is in flight. Its
       // conversation and draft belong to the call that sent it.
       if (generation != chatStateController.callGeneration) return;
+      _atNewest = true;
       chatStateController.messageSent(message,
           sentText: text, sentAttachments: sentAttachments);
     } on DartError catch (error) {
@@ -115,93 +137,105 @@ class ChatWidgetState extends State<ChatWidget> {
       children: [
         Flexible(
             fit: FlexFit.loose,
-            child: ListView.builder(
-                itemCount: chatStateController.messages.length,
-                itemBuilder: (BuildContext context, int index) {
-                  final ChatEntry entry = chatStateController.messages[index];
+            child: NotificationListener<ScrollUpdateNotification>(
+              onNotification: _trackScroll,
+              child: NotificationListener<ScrollMetricsNotification>(
+                onNotification: _followNewest,
+                child: ListView.builder(
+                    controller: _scroll,
+                    padding: const EdgeInsets.fromLTRB(_inset, 8, _inset, 0),
+                    itemCount: chatStateController.messages.length,
+                    itemBuilder: (BuildContext context, int index) {
+                      final ChatEntry entry =
+                          chatStateController.messages[index];
 
-                  return MessageItem(
-                    entry: entry,
-                    isSender: entry.sent,
-                    onShowAttachmentMenu: showAttachmentMenu,
-                    onShowImagePreview: showImagePreview,
-                    onSaveFile: (ChatAttachment attachment) => unawaited(
-                        saveReceivedFile(
-                            context, chatStateController, attachment)),
-                    onDiscardFile: chatStateController.discardFile,
-                  );
-                })),
+                      return MessageItem(
+                        entry: entry,
+                        isSender: entry.sent,
+                        onShowAttachmentMenu: showAttachmentMenu,
+                        onShowImagePreview: showImagePreview,
+                        onSaveFile: (ChatAttachment attachment) => unawaited(
+                            saveReceivedFile(
+                                context, chatStateController, attachment)),
+                        onDiscardFile: chatStateController.discardFile,
+                      );
+                    }),
+              ),
+            )),
         Consumer<StateController>(builder:
             (BuildContext context, StateController stateController, _) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SelectedAttachments(
-                attachments: chatStateController.attachments,
-                onRemove: chatStateController.removeAttachment,
-              ),
-              const SizedBox(height: 7),
-              Container(
-                height: 50,
-                decoration: BoxDecoration(
-                  color: context.tp.colors.bgRaised,
-                  borderRadius: BorderRadius.circular(10.0),
-                  border: Border.all(
-                      color: chatStateController.active
-                          ? context.tp.colors.borderStrong
-                          : context.tp.colors.borderMuted),
-                ),
-                padding: EdgeInsets.symmetric(
-                    horizontal: chatStateController.active ? 4 : 12),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (chatStateController.active)
-                      TpIconButton(
-                        semanticLabel: 'Attach file',
-                        onPressed: _chatInputController.chooseFile,
-                        icon: const TpIcon(
-                          TpIcons.attachment,
-                          semanticLabel: 'Attachment button icon',
-                          size: 26,
-                        ),
-                      ),
-                    Flexible(
-                        fit: FlexFit.loose,
-                        child: TpTextField.bare(
-                          focusNode: _focusNode,
-                          controller: chatStateController.messageInput,
-                          enabled: chatStateController.active,
-                          onSubmitted: (message) {
-                            sendMessage(message);
-                          },
-                          hint: chatStateController.active
-                              ? 'Message'
-                              : 'Chat disabled',
-                          padding: const EdgeInsets.symmetric(horizontal: 2),
-                        )),
-                    if (chatStateController.active)
-                      TpIconButton(
-                        semanticLabel: 'Send message',
-                        onPressed: chatStateController.sending
-                            ? null
-                            : () {
-                                String message =
-                                    chatStateController.messageInput.text;
+          return Padding(
+              padding: const EdgeInsets.symmetric(horizontal: _inset),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SelectedAttachments(
+                    attachments: chatStateController.attachments,
+                    onRemove: chatStateController.removeAttachment,
+                  ),
+                  const SizedBox(height: 7),
+                  Container(
+                    height: 50,
+                    decoration: BoxDecoration(
+                      color: context.tp.colors.bgRaised,
+                      borderRadius: BorderRadius.circular(10.0),
+                      border: Border.all(
+                          color: chatStateController.active
+                              ? context.tp.colors.borderStrong
+                              : context.tp.colors.borderMuted),
+                    ),
+                    padding: EdgeInsets.symmetric(
+                        horizontal: chatStateController.active ? 4 : 12),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (chatStateController.active)
+                          TpIconButton(
+                            semanticLabel: 'Attach file',
+                            onPressed: _chatInputController.chooseFile,
+                            icon: const TpIcon(
+                              TpIcons.attachment,
+                              semanticLabel: 'Attachment button icon',
+                              size: 26,
+                            ),
+                          ),
+                        Flexible(
+                            fit: FlexFit.loose,
+                            child: TpTextField.bare(
+                              focusNode: _focusNode,
+                              controller: chatStateController.messageInput,
+                              enabled: chatStateController.active,
+                              onSubmitted: (message) {
                                 sendMessage(message);
                               },
-                        icon: const TpIcon(
-                          TpIcons.send,
-                          semanticLabel: 'Send button icon',
-                          size: 32,
-                        ),
-                      )
-                  ],
-                ),
-              ),
-            ],
-          );
+                              hint: chatStateController.active
+                                  ? 'Message'
+                                  : 'Chat disabled',
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 2),
+                            )),
+                        if (chatStateController.active)
+                          TpIconButton(
+                            semanticLabel: 'Send message',
+                            onPressed: chatStateController.sending
+                                ? null
+                                : () {
+                                    String message =
+                                        chatStateController.messageInput.text;
+                                    sendMessage(message);
+                                  },
+                            icon: const TpIcon(
+                              TpIcons.send,
+                              semanticLabel: 'Send button icon',
+                              size: 32,
+                            ),
+                          )
+                      ],
+                    ),
+                  ),
+                ],
+              ));
         }),
       ],
     );

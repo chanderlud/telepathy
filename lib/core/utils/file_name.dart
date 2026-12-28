@@ -46,6 +46,17 @@ const Set<String> _runnableExtensions = <String>{
   'docm', 'dotm', 'potm', 'ppam', 'ppsm', 'pptm', 'xlam', 'xlsm', 'xltm',
 };
 
+/// Whether [fileName] is one of the image types the chat can preview.
+bool isImageName(String fileName) => const <String>{
+      '.jpg',
+      '.jpeg',
+      '.png',
+      '.gif',
+      '.bmp',
+      '.webp',
+      '.tiff',
+    }.contains(p.extension(fileName).toLowerCase());
+
 /// Whether opening a file called [fileName] can run code or change settings.
 bool canRunCode(String fileName) {
   final String extension = p.extension(fileName);

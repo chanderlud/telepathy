@@ -1,9 +1,11 @@
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/controllers/chat_controller.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/ui/ui.dart';
+import 'package:telepathy/widgets/chat/attachment_menu.dart';
+import 'package:telepathy/widgets/chat/file_row.dart';
 
 /// Saves a waiting file, and says so when that fails.
 Future<void> saveReceivedFile(BuildContext context, ChatStateController chat,
@@ -14,11 +16,15 @@ Future<void> saveReceivedFile(BuildContext context, ChatStateController chat,
   }
 }
 
+/// The files of one message, each on a card.
 class AttachmentList extends StatelessWidget {
   final List<ChatAttachment> attachments;
 
   /// Whether a contact sent the files, rather than the user.
   final bool received;
+
+  /// Shown on the cards when the message has no text to show it on.
+  final String? time;
   final void Function(Offset position, ChatAttachment attachment)
       onShowAttachmentMenu;
   final void Function(Image image) onShowImagePreview;
@@ -29,138 +35,147 @@ class AttachmentList extends StatelessWidget {
     super.key,
     required this.attachments,
     required this.received,
+    this.time,
     required this.onShowAttachmentMenu,
     required this.onShowImagePreview,
     required this.onSaveFile,
     required this.onDiscardFile,
   });
 
+  static const double _cardWidth = 340;
+  static const double _maxPreviewHeight = 260;
+
   @override
   Widget build(BuildContext context) {
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment:
+          received ? CrossAxisAlignment.start : CrossAxisAlignment.end,
       children: [
-        for (final ChatAttachment attachment in attachments) ...[
-          if (attachment.preview case final Image preview)
-            _buildPreview(context, attachment, preview),
-          if (received || attachment.preview == null)
-            _buildFile(context, attachment),
-        ],
+        for (final ChatAttachment attachment in attachments)
+          Padding(
+            padding: EdgeInsets.only(top: context.tp.space.xs),
+            child: SizedBox(
+              width: _cardWidth,
+              child: _buildCard(context, attachment),
+            ),
+          ),
       ],
+    );
+  }
+
+  Widget _buildCard(BuildContext context, ChatAttachment attachment) {
+    final Image? preview = attachment.preview;
+    return TpSurface(
+      tone: TpSurfaceTone.raised,
+      color: received ? null : context.tp.colors.accentHover,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (preview != null) _buildPreview(context, attachment, preview),
+          _buildFile(context, attachment),
+          // The buttons stay while the file is saved, or the keyboard focus would
+          // be lost.
+          if (attachment.state == AttachmentState.waiting ||
+              attachment.state == AttachmentState.saving)
+            Padding(
+              padding: EdgeInsets.fromLTRB(context.tp.space.base, 0,
+                  context.tp.space.base, context.tp.space.base),
+              child: WaitingFileActions(
+                name: attachment.name,
+                saving: attachment.state == AttachmentState.saving,
+                onSave: () => onSaveFile(attachment),
+                onDiscard: () => onDiscardFile(attachment),
+              ),
+            ),
+        ],
+      ),
     );
   }
 
   Widget _buildPreview(
       BuildContext context, ChatAttachment attachment, Image preview) {
-    return Container(
-      width: 500,
-      margin: const EdgeInsets.symmetric(vertical: 5),
-      child: TpPressable(
-        semanticLabel: 'Preview ${attachment.name}',
-        borderRadius: BorderRadius.circular(context.tp.radii.sm),
-        // The image is its own affordance; a tint over it would only
-        // wash out the picture.
-        showStateOverlay: false,
-        onPressed: () => onShowImagePreview(preview),
-        onSecondaryTapDown: attachment.file == null
-            ? null
-            : (details) =>
-                onShowAttachmentMenu(details.globalPosition, attachment),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(context.tp.radii.sm),
-          child: preview,
+    final BorderRadius radius =
+        BorderRadius.vertical(top: Radius.circular(context.tp.radii.lg));
+    return TpPressable(
+      semanticLabel: 'Preview ${attachment.name}',
+      borderRadius: radius,
+      // The image is its own affordance; a tint over it would only
+      // wash out the picture.
+      showStateOverlay: false,
+      onPressed: () => onShowImagePreview(preview),
+      onSecondaryTapDown: _hasMenu(attachment)
+          ? (details) =>
+              onShowAttachmentMenu(details.globalPosition, attachment)
+          : null,
+      child: ClipRRect(
+        borderRadius: radius,
+        child: ColoredBox(
+          color: context.tp.colors.bgSunken,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: _maxPreviewHeight),
+            child: preview,
+          ),
         ),
       ),
     );
   }
 
+  /// The browser keeps the files it downloads out of reach, and a phone cannot
+  /// hand the picker's copy of a sent file to other apps.
+  bool _hasMenu(ChatAttachment attachment) =>
+      !kIsWeb &&
+      attachment.file != null &&
+      (received || tpIsDesktop(defaultTargetPlatform));
+
   Widget _buildFile(BuildContext context, ChatAttachment attachment) {
     final TpThemeData theme = context.tp;
-    final bool desktop = tpIsDesktop(defaultTargetPlatform);
-    // A phone cannot hand the picker's copy of a sent file to other apps.
-    final bool hasMenu = attachment.file != null && (received || desktop);
-    final String? detail = switch (attachment.state) {
-      AttachmentState.saving => 'Saving',
+    final AttachmentState state = attachment.state;
+    final bool refused = state == AttachmentState.refused;
+    final String? status = switch (state) {
+      AttachmentState.saving => 'Saving…',
+      AttachmentState.discarded => 'Discarded',
       AttachmentState.deleted => 'Deleted',
-      AttachmentState.refused =>
-        'Not received. Save or discard waiting files, then ask for it again.',
-      AttachmentState.ready ||
-      AttachmentState.waiting =>
-        attachment.size == null ? null : formatFileSize(attachment.size!),
+      AttachmentState.ready when received => kIsWeb ? 'Downloaded' : 'Saved',
+      _ => null,
     };
+    final bool hasMenu = _hasMenu(attachment);
 
-    final Widget label = ConstrainedBox(
-      constraints: BoxConstraints(minHeight: hasMenu && !desktop ? 48 : 0),
-      child: Align(
-        alignment: AlignmentDirectional.centerStart,
-        widthFactor: 1,
-        heightFactor: 1,
-        child: Wrap(
-          crossAxisAlignment: WrapCrossAlignment.end,
-          spacing: theme.space.sm,
-          children: [
-            Text('Attachment: ${attachment.name}'),
-            if (detail != null)
-              Text(
-                detail,
-                style: theme.type.micro.copyWith(color: theme.colors.textMuted),
-              ),
-            if (hasMenu)
-              TpIcon(
-                TpIcons.dropdownDown,
+    final Widget row = Padding(
+      padding: EdgeInsets.all(theme.space.base),
+      child: FileRow(
+        name: attachment.name,
+        detail: refused
+            ? 'Not received. Save or discard unsaved files, then ask the '
+                'sender to try again.'
+            : <String>[
+                if (status != null) status,
+                if (attachment.size != null) formatFileSize(attachment.size!),
+                if (time != null) time!.trim(),
+              ].join(' · '),
+        warning: refused,
+        dimmed: state == AttachmentState.discarded ||
+            state == AttachmentState.deleted,
+        onAccent: !received,
+        trailing: hasMenu
+            ? TpIcon(TpIcons.more,
                 size: 18,
-                color: theme.colors.textMuted,
-              ),
-          ],
-        ),
+                color:
+                    received ? theme.colors.textMuted : theme.colors.onAccent)
+            : null,
       ),
     );
 
-    if (hasMenu) {
-      // The builder's context measures this row, so the menu opens below it.
-      return Builder(
-        builder: (BuildContext rowContext) => TpPressable(
-          borderRadius: BorderRadius.circular(theme.radii.sm),
-          onPressed: () {
-            final RenderBox row = rowContext.findRenderObject()! as RenderBox;
-            onShowAttachmentMenu(
-                row.localToGlobal(row.size.bottomLeft(Offset.zero)),
-                attachment);
-          },
-          onSecondaryTapDown: (details) =>
-              onShowAttachmentMenu(details.globalPosition, attachment),
-          child: label,
-        ),
-      );
-    }
     // Without its own node, a screen reader reads the names of all files at once.
-    final Widget row = Semantics(container: true, child: label);
-    if (attachment.state != AttachmentState.waiting) return row;
+    if (!hasMenu) return Semantics(container: true, child: row);
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        row,
-        Padding(
-          padding: EdgeInsets.symmetric(vertical: theme.space.sm),
-          child: Wrap(
-            spacing: theme.space.md,
-            children: [
-              TpButton(
-                label: 'Save',
-                semanticLabel: 'Save ${attachment.name}',
-                onPressed: () => onSaveFile(attachment),
-              ),
-              TpButton(
-                label: 'Discard',
-                semanticLabel: 'Discard ${attachment.name}',
-                variant: TpButtonVariant.ghost,
-                onPressed: () => onDiscardFile(attachment),
-              ),
-            ],
-          ),
-        ),
-      ],
+    return Builder(
+      builder: (BuildContext rowContext) => TpPressable(
+        onPressed: () => onShowAttachmentMenu(
+            attachmentMenuPosition(rowContext), attachment),
+        onSecondaryTapDown: (details) =>
+            onShowAttachmentMenu(details.globalPosition, attachment),
+        child: row,
+      ),
     );
   }
 }

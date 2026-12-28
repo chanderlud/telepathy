@@ -15,6 +15,9 @@ import 'package:url_launcher/url_launcher.dart';
 /// Implemented by MainActivity on Android and AppDelegate on iOS.
 const MethodChannel _files = MethodChannel('telepathy/files');
 
+/// A received file on this device.
+typedef SavedFile = ({File file, int size, DateTime savedAt});
+
 /// Where the converted custom ringtone is kept between runs.
 Future<File> _ringtoneFile() async {
   final Directory directory = await getApplicationSupportDirectory();
@@ -122,7 +125,7 @@ Future<File> _createUnused(Directory directory, String name) async {
 const Set<String> _folderMetadata = {'.DS_Store', 'desktop.ini', 'Thumbs.db'};
 
 /// The files in the folder that [saveToDownloads] uses, newest first.
-Future<List<({File file, int size})>> listSavedFiles() async {
+Future<List<SavedFile>> listSavedFiles() async {
   final Directory? directory = await _receivedFilesDirectory();
   if (directory == null || !await directory.exists()) return const [];
 
@@ -132,7 +135,10 @@ Future<List<({File file, int size})>> listSavedFiles() async {
         (file: entry, stat: await entry.stat()),
   ];
   found.sort((a, b) => b.stat.modified.compareTo(a.stat.modified));
-  return [for (final (:file, :stat) in found) (file: file, size: stat.size)];
+  return [
+    for (final (:file, :stat) in found)
+      (file: file, size: stat.size, savedAt: stat.modified),
+  ];
 }
 
 /// A file that is already gone counts as deleted.

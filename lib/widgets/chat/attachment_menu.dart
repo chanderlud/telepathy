@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
 import 'package:super_clipboard/super_clipboard.dart';
@@ -11,9 +11,17 @@ import 'package:telepathy/core/utils/io_shim.dart';
 import 'package:telepathy/core/utils/shell_runner.dart';
 import 'package:telepathy/ui/ui.dart';
 
-/// What can be done with [file], which is on this device. On the web the
-/// browser took the file, and the menu says so. Pass [onDeleted] for a received
-/// file. A sent one is the user's own, so the menu does not offer to delete it.
+const double _menuWidth = 160;
+
+/// Where the menu of the row built by [rowContext] opens, which is under its end.
+Offset attachmentMenuPosition(BuildContext rowContext) {
+  final RenderBox row = rowContext.findRenderObject()! as RenderBox;
+  return row.localToGlobal(row.size.bottomRight(const Offset(-_menuWidth, 4)));
+}
+
+/// What can be done with [file], which is on this device. Pass [onDeleted] for a
+/// received file. A sent one is the user's own, so the menu does not offer to
+/// delete it.
 Future<void> showChatAttachmentMenu(
   BuildContext context, {
   required Offset globalPosition,
@@ -25,45 +33,42 @@ Future<void> showChatAttachmentMenu(
   return showTpContextMenu(
     context: context,
     globalPosition: globalPosition,
+    minWidth: _menuWidth,
     menuChildren: <Widget>[
-      if (kIsWeb)
-        const TpMenuItem(label: "File downloaded to browser's Downloads folder")
-      else ...[
+      TpMenuItem(
+        label: 'Open',
+        onPressed: () => unawaited(_open(context, file)),
+      ),
+      if (desktop) ...[
         TpMenuItem(
-          label: 'Open',
-          onPressed: () => unawaited(_open(context, file)),
+          label: 'Copy',
+          onPressed: () => _copyToClipboard(file),
         ),
-        if (desktop) ...[
-          TpMenuItem(
-            label: 'Copy',
-            onPressed: () => _copyToClipboard(file),
-          ),
-          TpMenuItem(
-            label: 'View in Folder',
-            onPressed: () => _revealInFolder(file),
-          ),
-        ] else ...[
-          TpMenuItem(
-            label: 'Share',
-            onPressed: () => unawaited(_reportFailure(
-              context,
-              'Could not share ${p.basename(file.path)}.',
-              () => shareSavedFile(file, origin: globalPosition & _pointSize),
-            )),
-          ),
-          TpMenuItem(
-            label: 'Save to',
-            onPressed: () => unawaited(_saveCopy(context, file)),
-          ),
-        ],
-        if (onDeleted != null) ...[
-          const TpMenuDivider(),
-          TpMenuItem(
-            label: 'Delete',
-            destructive: true,
-            onPressed: () => unawaited(_delete(context, file, onDeleted)),
-          ),
-        ],
+        TpMenuItem(
+          label: 'View in Folder',
+          onPressed: () => _revealInFolder(file),
+        ),
+      ] else ...[
+        TpMenuItem(
+          label: 'Share',
+          onPressed: () => unawaited(_reportFailure(
+            context,
+            'Could not share ${p.basename(file.path)}.',
+            () => shareSavedFile(file, origin: globalPosition & _pointSize),
+          )),
+        ),
+        TpMenuItem(
+          label: 'Save to',
+          onPressed: () => unawaited(_saveCopy(context, file)),
+        ),
+      ],
+      if (onDeleted != null) ...[
+        const TpMenuDivider(),
+        TpMenuItem(
+          label: 'Delete',
+          destructive: true,
+          onPressed: () => unawaited(_delete(context, file, onDeleted)),
+        ),
       ],
     ],
   );

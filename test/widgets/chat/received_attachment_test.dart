@@ -4,6 +4,7 @@ import 'dart:math' show min;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
@@ -102,16 +103,16 @@ void main() {
       'Save',
       () =>
           find.text('Save').evaluate().isEmpty &&
-          find.text('Saving').evaluate().isEmpty);
+          find.textContaining('Saved').evaluate().isNotEmpty);
 
   testWidgets('the row of a received file ends in its real extension',
       (WidgetTester tester) async {
     await receive(tester, 'invoice\u202Efdp.exe');
 
-    final Finder name = find.textContaining('Attachment: ');
+    final Finder name = find.descendant(
+        of: find.text('invoicefdp.exe'), matching: find.byType(RichText));
     expect(_visualOrder(tester.renderObject<RenderParagraph>(name)),
         endsWith('.exe'));
-    expect(find.text('Attachment: invoicefdp.exe'), findsOneWidget);
     expect(downloads.savedNames, isEmpty);
 
     await save(tester);
@@ -126,9 +127,21 @@ void main() {
     await tester.tap(find.text('Discard'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Deleted'), findsOneWidget);
+    expect(find.textContaining('Discarded'), findsOneWidget);
     expect(find.text('Save'), findsNothing);
     expect(downloads.savedNames, isEmpty);
+  });
+
+  testWidgets('a file that only claims to be an image is shown as a file',
+      (WidgetTester tester) async {
+    await receive(tester, 'holiday.png');
+    for (int i = 0; i < 20; i++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)));
+      await tester.pump();
+    }
+    expect(find.bySemanticsLabel('Preview holiday.png'), findsNothing);
+    expect(find.bySemanticsLabel('Save holiday.png'), findsOneWidget);
   });
 
   testWidgets('a file that could not be saved says so and can be tried again',
@@ -167,7 +180,7 @@ void main() {
     Future<void> openMenu(WidgetTester tester, String name) async {
       await receive(tester, name);
       await save(tester);
-      await tester.tap(find.text('Attachment: $name'));
+      await tester.tap(find.text(name));
       await tester.pumpAndSettle();
     }
 
@@ -183,7 +196,7 @@ void main() {
               .map((TpMenuItem item) => item.label),
           ['Open', 'Share', 'Save to', 'Delete']);
       expect(
-          tester.getSemantics(buttonOf(find.text('Attachment: minutes.pdf'))),
+          tester.getSemantics(buttonOf(find.text('minutes.pdf'))),
           isSemantics(
               isButton: true,
               hasEnabledState: true,
@@ -195,7 +208,7 @@ void main() {
       await openMenu(tester, 'minutes.pdf');
       await tester.tap(find.text('Open'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Attachment: minutes.pdf'));
+      await tester.tap(find.text('minutes.pdf'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Share'));
       await tester.pumpAndSettle();
@@ -237,7 +250,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(calls, isEmpty);
 
-      await tester.tap(find.text('Attachment: login.html'));
+      await tester.tap(find.text('login.html'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Open'));
       await tester.pumpAndSettle();
@@ -269,8 +282,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(downloads.savedNames, ['minutes.pdf']);
 
-      await tapUntil(
-          tester, 'Delete', () => find.text('Deleted').evaluate().isNotEmpty);
+      await tapUntil(tester, 'Delete',
+          () => find.textContaining('Deleted').evaluate().isNotEmpty);
       expect(downloads.savedNames, isEmpty);
     });
   });
