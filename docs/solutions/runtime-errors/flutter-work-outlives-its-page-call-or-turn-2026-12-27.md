@@ -32,7 +32,7 @@ tags: [flutter, async-race, dispose, mounted, preferences, ringtone, call-lifecy
 
 # Flutter work that finishes after its page, its call or its turn
 
-Findings MS-FLUTTER-06 to 09, 11, 18 to 21, 30, 40, 47, 49 to 51, 55, 57 to 59 and 63 of the
+Findings MS-FLUTTER-06 to 09, 11, 18 to 21, 30, 40, 47, 49 to 51, 55, 57 to 59, 63, 64, 67 and 69 of the
 [mutation and stress campaign](../../findings/2026-12-27-mutation-stress-campaign/flutter.md).
 
 ## Problem
@@ -61,6 +61,9 @@ Each of these waited on something outside the widget tree and then acted as if n
 | MS-FLUTTER-58 | The backend taking network settings | The page was closed and opened again, and showed the values from before |
 | MS-FLUTTER-59 | The check of the screenshare options | Another option was changed, and the end of the check dropped it |
 | MS-FLUTTER-63 | The check of the screenshare options | The page was closed and opened again, and showed the options from before |
+| MS-FLUTTER-64 | The turn of a setting to be written | The window closed, and the process ended with the write |
+| MS-FLUTTER-67 | The backend parsing a noise suppression model | Another model was chosen and taken over first |
+| MS-FLUTTER-69 | Nothing, because the place of the overlay was written when its section closed | The app was closed with the section open |
 
 ## Solution
 
@@ -70,6 +73,7 @@ Each of these waited on something outside the widget tree and then acted as if n
 - **Report a failed save where the user still is.** A profile that could not be created shows a toast on the profiles page, because its dialog has closed by then.
 - **Let one place report the end of an operation.** A sound test reports its own end. End Test only asks the backend to stop it.
 - **Fix the race in every copy.** The three hang-up buttons each repeated the code of the call-ended sound. They now share `endCallOnScreen`.
+- **Drain the queues before the process ends.** Each settings controller has a `settled` that completes once its changes are written. The first close of the window waits for them, with a limit.
 - **Number the choices when only the last one counts.** `updateDenoiseModel` drops a file that has loaded after a newer choice.
 
 ## Tests

@@ -1068,6 +1068,108 @@ Options 2 and 4 together would tell the user and keep the data, with the least c
 
 **Fix.** The controller checks and reads the options in one queue, so a read waits for the check before it.
 
+### MS-FLUTTER-64. Closing the window loses settings that wait for the disk
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | medium |
+| Location | `lib/app.dart`, `onWindowClose` |
+| Status | Fixed in `ae77294d` |
+
+**Mechanism.** Settings are written one at a time since MS-FLUTTER-30, and the window closed once the backend was down. A write that waited for its turn ended with the process. The saves of contacts, rooms and profiles waited in the same way.
+
+**Trigger.** Changing a setting twice, or adding a room, and closing the window while the disk is slow.
+
+**Reproduction.** The group `settings that are still being saved` in `app_window_test.dart`, for a volume, a switch, the accent, the codec and a room (KIMI-FLUTTER-04).
+
+**Fix.** The first close waits for all of these queues, for three seconds at most. A second close still ends the app at once.
+
+### MS-FLUTTER-65. A failed read replaces the stored overlay by the default one
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | medium |
+| Location | `lib/controllers/network_settings_controller.dart`, `loadOverlayConfig` |
+| Status | Fixed in `d1c38f07` |
+
+**Mechanism.** The fallback of MS-FLUTTER-48 took every error for a damaged value. After a read that failed once, the default overlay was in use, and the overlay page stored it when it closed.
+
+**Trigger.** A preference store that is busy during the start.
+
+**Reproduction.** `an overlay the store cannot read right now is not taken for damaged` in `test/core/network_settings_test.dart` (KIMI-FLUTTER-06).
+
+**Fix.** Only a value of the wrong type means the default overlay. A failed read ends the start, as it does for every other setting.
+
+### MS-FLUTTER-66. A failed read deletes the custom ringtone
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | medium |
+| Location | `lib/controllers/preferences_controller.dart`, `_restoreCustomRingtone` |
+| Status | Fixed in `fbe506cc` |
+
+**Mechanism.** The same mistake as MS-FLUTTER-65, found while looking for others. Every error at the start removed the setting and the stored file, also one from the file system.
+
+**Trigger.** Another program that holds the ringtone file during the start.
+
+**Reproduction.** `a stored ringtone that cannot be read right now is kept` in `preferences_controller_test.dart`.
+
+**Fix.** Only a ringtone the backend refuses is removed. After any other error the app starts without it and tries again next time.
+
+### MS-FLUTTER-67. Two noise suppression models can be taken over in either order
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | medium |
+| Location | `lib/core/utils/asset_loader.dart`, `updateDenoiseModel` |
+| Status | Fixed in `1ab6a0bd` |
+
+**Mechanism.** MS-FLUTTER-49 dropped a model that loaded late. Once loaded, two models could still be with the backend at the same time, which parses a model before it takes it over.
+
+**Trigger.** Choosing Hogwash and then Vanilla while the backend parses the first.
+
+**Reproduction.** `the model chosen last is used, however long the backend takes one over` in `asset_loader_test.dart` (KIMI-FLUTTER-07).
+
+**Fix.** The backend gets one model at a time, and only the one chosen last.
+
+### MS-FLUTTER-68. A click on a hidden button removes a file from the composer
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/widgets/chat/selected_attachments.dart` |
+| Status | Fixed in `54a0b660` |
+
+**Mechanism.** MS-FLUTTER-52 keeps the button in place while it is hidden, for the keyboard and screen readers. It took clicks too.
+
+**Trigger.** Tapping the corner of a file on a desktop with a touch screen, which sends no hover first.
+
+**Reproduction.** `a tap on a file whose button is hidden only shows the button` in `selected_attachments_test.dart` (KIMI-FLUTTER-05).
+
+**Fix.** A cover without semantics takes the first tap and shows the button. The keyboard and a screen reader still reach the hidden button, which `a screen reader removes a file whose button is hidden` checks.
+
+### MS-FLUTTER-69. An overlay that was moved is lost when the app closes
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/screens/settings/sections/overlay/overlay_position_widget.dart` |
+| Status | Fixed in `4e45ba6d` |
+
+**Mechanism.** The place and size of the overlay were stored only when the section closed. Closing the window does not close the section.
+
+**Trigger.** Dragging the overlay box and closing the app from there, on Windows.
+
+**Reproduction.** The two dragging tests in `overlay_settings_test.dart`, which now look at the store after a drag.
+
+**Fix.** The end of a drag stores the overlay.
+
 ## What was not covered
 
 - **Web-only code.** `lib/core/utils/file_utils_web.dart`, `io_shim_stub.dart`, `shell_runner_web.dart` and `lib/core/rust_init_web.dart` compile only for the web. The three `*_web_test.dart` files find no tests on the Dart VM, so nothing here ran them. Every branch behind `kIsWeb` is in the same position, and so is every branch behind `Platform.isWindows`, `isMacOS`, `isAndroid` or `isIOS`. Their mutants are listed as unreachable on this platform.

@@ -35,7 +35,7 @@ tags: [flutter, boundary, sorting, layout-overflow, validation, stored-data, mut
 
 # Flutter boundaries, orderings and long names that no test reached
 
-Findings MS-FLUTTER-01 to 05, 10, 12 to 14, 22, 35, 41 to 46, 48, 52 to 54, 56 and 60 to 62 of the
+Findings MS-FLUTTER-01 to 05, 10, 12 to 14, 22, 35, 41 to 46, 48, 52 to 54, 56, 60 to 62, 65, 66 and 68 of the
 [mutation and stress campaign](../../findings/2026-12-27-mutation-stress-campaign/flutter.md).
 
 ## Problem
@@ -69,6 +69,9 @@ These defects sat at a boundary value, in an ordering, or behind an input that t
 | MS-FLUTTER-60 | The path of the custom ringtone had no width limit in its row | It wraps in the width that is left |
 | MS-FLUTTER-61 | The name in a member chip pushed the remove button out of the dialog | The name is cut where the chip ends |
 | MS-FLUTTER-62 | The files of a draft took all the height they needed | They take at most a third of the panel and scroll |
+| MS-FLUTTER-65 | Every error while reading the overlay meant the default one, which the next save stored | Only a value of the wrong type does |
+| MS-FLUTTER-66 | Every error while restoring the ringtone deleted it | Only a ringtone the backend refuses is deleted |
+| MS-FLUTTER-68 | A button that is hidden but still built took clicks | A cover takes the first tap and shows the button |
 
 ## Prevention
 
@@ -80,3 +83,4 @@ These defects sat at a boundary value, in an ordering, or behind an input that t
 - After a save, read back what was stored before the next edit starts from it. Let the fake in the test report the values it took. A fake that always reports nothing stored made the stale copy look right.
 - An action that appears on hover needs a way in for touch, the keyboard and a screen reader. Test it on a touch platform and with Tab.
 - When a fallback catches one error type, test it with the error the store really throws.
+- A fallback for damaged data must not catch a failed read. Test it with a store that fails once and then works.
