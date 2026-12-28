@@ -2165,14 +2165,9 @@ async fn ms_calls_13_a_call_that_ends_on_an_unreadable_message_says_goodbye() {
     );
 }
 
-/// The peer hung up in the moment the app left the call over a message it could not read.
-/// The peer's goodbye arrives during the user's next call, which it must not end.
-#[tokio::test(flavor = "multi_thread")]
-async fn ms_calls_13_a_goodbye_that_crosses_the_error_goodbye_leaves_the_next_call_ringing() {
-    /// `GoodbyeReason::None`.
-    const HUNG_UP: u32 = 3;
-    init_test_tracing();
-    let mut fixture = scripted_callee("Madis Kõiv", "Thandiwe Mokoena").await;
+/// The app leaves a call over a message it cannot read, which it tells the peer with a
+/// goodbye, and the user calls again at once. Returns the id of the next offer.
+async fn redial_after_an_unreadable_message(fixture: &mut ScriptedCallee) -> u64 {
     let caller = &fixture.caller;
     caller.telepathy.start_call(&fixture.callee).await.unwrap();
     let offer_id = next_offer(&mut fixture.recv).await;
@@ -2187,13 +2182,18 @@ async fn ms_calls_13_a_goodbye_that_crosses_the_error_goodbye_leaves_the_next_ca
     );
 
     caller.telepathy.start_call(&fixture.callee).await.unwrap();
-    let next_offer_id = next_offer(&mut fixture.recv).await;
-    send_scripted_control(
-        &mut fixture.send,
-        ScriptedControl::Goodbye { reason: HUNG_UP },
-    )
-    .await;
+    next_offer(&mut fixture.recv).await
+}
+
+/// The peer left the call in the same moment as the app, with the goodbye `reason`. That
+/// goodbye arrives during the user's next call, which it must not end.
+async fn the_next_call_starts_after_a_crossing_goodbye(reason: u32) {
+    init_test_tracing();
+    let mut fixture = scripted_callee("Madis Kõiv", "Thandiwe Mokoena").await;
+    let next_offer_id = redial_after_an_unreadable_message(&mut fixture).await;
+    send_scripted_control(&mut fixture.send, ScriptedControl::Goodbye { reason }).await;
     send_scripted_control(&mut fixture.send, ScriptedControl::hello_ack(next_offer_id)).await;
+    let caller = &fixture.caller;
     let active = || slot_state(caller) == CallSlotState::ActiveDirect;
     let answered = holds_within(active, Duration::from_secs(5)).await;
     let slot = slot_state(caller);
@@ -2204,6 +2204,71 @@ async fn ms_calls_13_a_goodbye_that_crosses_the_error_goodbye_leaves_the_next_ca
         answered,
         "the next call must start when the peer answers it, and its slot is {slot:?}"
     );
+}
+
+/// A released callee whose user accepted answers with a goodbye alone when its setup
+/// fails. The user has to read that `reason` long before the offer's deadline.
+async fn the_next_call_ends_with_the_reason_of_its_only_answer(reason: u32, because: &str) {
+    init_test_tracing();
+    let mut fixture = scripted_callee("Aroha Ngata", "Lindiwe Dlamini").await;
+    redial_after_an_unreadable_message(&mut fixture).await;
+    send_scripted_control(&mut fixture.send, ScriptedControl::Goodbye { reason }).await;
+    let ends = || {
+        call_state_snapshot(&fixture.caller_states)
+            .into_iter()
+            .filter_map(|state| match state {
+                CallState::CallEnded(message, remote) => Some((message, remote)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let ended = holds_within(|| ends().len() == 2, Duration::from_secs(5)).await;
+    let ends = ends();
+    fixture.caller.telepathy.shutdown().await;
+    fixture.endpoint.close().await;
+
+    assert!(ended, "the goodbye must end the next call, got {ends:?}");
+    let not_accepted = format!(
+        "{} did not accept the call because of {because}",
+        fixture.callee.nickname()
+    );
+    assert_eq!(ends[1], (not_accepted, true));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_13_a_goodbye_that_crosses_the_error_goodbye_leaves_the_next_call_ringing() {
+    /// `GoodbyeReason::None`.
+    const HUNG_UP: u32 = 3;
+    the_next_call_starts_after_a_crossing_goodbye(HUNG_UP).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_22_an_error_goodbye_that_crosses_ours_leaves_the_next_call_ringing() {
+    /// `GoodbyeReason::Error`.
+    const ERROR: u32 = 2;
+    the_next_call_starts_after_a_crossing_goodbye(ERROR).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_22_a_device_goodbye_that_crosses_ours_leaves_the_next_call_ringing() {
+    /// `GoodbyeReason::AudioDeviceError`.
+    const DEVICE_FAILED: u32 = 1;
+    the_next_call_starts_after_a_crossing_goodbye(DEVICE_FAILED).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_22_an_error_goodbye_that_answers_the_next_call_ends_it_with_its_reason() {
+    /// `GoodbyeReason::Error`.
+    const ERROR: u32 = 2;
+    the_next_call_ends_with_the_reason_of_its_only_answer(ERROR, "an unexpected problem").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_22_a_device_goodbye_that_answers_the_next_call_ends_it_with_its_reason() {
+    /// `GoodbyeReason::AudioDeviceError`.
+    const DEVICE_FAILED: u32 = 1;
+    the_next_call_ends_with_the_reason_of_its_only_answer(DEVICE_FAILED, "an audio device problem")
+        .await;
 }
 
 /// The peer sends every message in an order no app does, with offer ids of its own, of
