@@ -54,7 +54,7 @@ that the second pass closed. The table of findings covers both passes.
 | MS-TOOLING-26 | Bug | Low | `web/fetch_fallback_fonts.sh` | A missing `flutter` is reported as a changed font version | Fixed |
 | MS-TOOLING-27 | Missing test | - | `system-tests/conftest.py` | The run summary that the flake report reads has no test | Added |
 | MS-TOOLING-28 | Bug | Low | `telepathy-cli` `runner.rs` | SIGINT does not end a CLI that waits to write to a stdout nobody reads | Fixed in the second pass |
-| MS-TOOLING-29 | Bug | Low | core `media/controls.rs` | The core takes a level that is not finite | Open, for the audio or rooms area |
+| MS-TOOLING-29 | Bug | Low | core `media/controls.rs` | The core takes a level that is not finite | Fixed as [MS-AUDIO-16](audio.md#ms-audio-16-levels-that-are-not-finite) |
 | MS-TOOLING-30 | Bug | Low | fixtures in `test_scenarios.py` | A setup that ends by timeout writes no setup artifacts | Reproduced and fixed in the second pass |
 | MS-TOOLING-31 | Bug | Low | `run-in-user-namespace.sh` | `runner.log` is written through two handles | Reproduced and fixed in the second pass |
 | MS-TOOLING-32 | Bug | Low | `telepathy-cli` `input.rs` | A line of exactly the limit that ends in CRLF is refused | Fixed |
@@ -281,11 +281,11 @@ It is open because the fix reaches into how the runtime is shut down: a write to
 on tokio's blocking pool, and dropping the runtime waits for it. The system-test harness
 reads stdout until the end and stops a CLI with SIGTERM, so it does not depend on this.
 
-### MS-TOOLING-29: the core takes a level that is not finite (open, another area)
+### MS-TOOLING-29: the core takes a level that is not finite
 
 `TelepathyHandle::set_input_volume`, `set_rms_threshold` and `set_output_volume` take any
 `f32`. The CLI no longer passes one on, and the app's sliders cannot produce one. The check
-belongs in the core, which is outside this area.
+belongs in the core, and [MS-AUDIO-16](audio.md#ms-audio-16-levels-that-are-not-finite) added it.
 
 ## The harness
 
@@ -1339,4 +1339,3 @@ in the foreground.
   line that waits for the view is deleted. No case of the smoke tests is such a page.
 - The PowerShell and macOS installer scripts beyond the probe above, the Inno Setup
   script and every platform build, as in the first pass.
-- MS-TOOLING-29 stays open for the area that owns the core.

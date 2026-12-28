@@ -671,14 +671,14 @@ All with `--retries 0`, on a machine that five other agents loaded at the same t
 
 ## Handed over
 
-- **`CodecConfig::residual_bits` is not limited by the core (suspected, read only).**
+- **`CodecConfig::residual_bits` is not limited by the core.** Confirmed and fixed as
+  [MS-AUDIO-17](audio.md#ms-audio-17-codec-bits-that-peers-refuse).
   `CodecConfig::within_limits` in `types.rs` clamps `vbr_effort` alone, and `plan_capture` in
   `media/audio.rs` copies `residual_bits` into the `AudioHeader` of every offer and answer. The
   Flutter settings clamp the value to 2 to 8, but any other frontend can set one outside. Every
   peer then refuses the header, and an idle peer also ends the session
   (`invalid_audio_header_rejected` in `session/idle.rs`). Before MS-CALLS-04 the callee of such a
-  user also stayed in its call. Not reproduced, because `types.rs` and `media/` belong to other
-  areas.
+  user also stayed in its call.
 
 ## Not covered
 
