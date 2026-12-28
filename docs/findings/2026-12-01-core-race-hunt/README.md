@@ -31,7 +31,8 @@ each root cause has a solution doc.
 | protocol_transport-1, protocol_transport-2 | Fixed: `send_chat` returns `NoActiveCall` unless a live direct call with the receiver exists; the call controller drains stale chat when it starts | [chat-outside-active-call-parked](../../solutions/runtime-errors/chat-outside-active-call-parked-2026-12-01.md) |
 | room_controller-4 | Open (mitigated): a discarded rejoin trigger is re-driven by the room reconcile within one backoff step | [room_controller.md](room_controller.md) |
 | room_controller-5 | Not a bug for the controller maps: every id compared there belongs to a live connection | [room_controller.md](room_controller.md) |
-| video_transport-1 … -4 | Open, assessed: not reachable on Linux and no small safe fix; see the scope doc | [video_transport.md](video_transport.md) |
+| video_transport-1 | Fixed as MEDIA-01 | [write-up](../../solutions/runtime-errors/stopping-a-share-held-up-the-call-2026-12-26.md) |
+| video_transport-2 … -4 | Accepted after a second assessment | [video_transport.md](video_transport.md) |
 
 System tests in `system-tests/tests/test_scenarios.py` cover the same
 behaviour end to end. `telepathy-cli` can stall chosen frontend callbacks and

@@ -6,8 +6,8 @@ use crate::internal::ALPN;
 use crate::internal::error::{Error as CoreError, ErrorKind as CoreErrorKind};
 use crate::internal::video::platform::{Decoder, Device, Encoder, PlaybackConfig};
 use crate::internal::video::{
-    VIDEO_MEDIA_MAX_FRAME_LENGTH, VIDEO_NEGOTIATION_TIMEOUT, VIDEO_PREAMBLE_MAX_LENGTH, VideoCodec,
-    VideoMediaDescriptor, VideoPreamble, VideoSessionId, VideoWorkerStartup,
+    VIDEO_NEGOTIATION_TIMEOUT, VIDEO_PREAMBLE_MAX_LENGTH, VideoCodec, VideoMediaDescriptor,
+    VideoPreamble, VideoSessionId, VideoWorkerStartup,
 };
 use crate::types::RecordingConfig;
 use bytes::Bytes;
@@ -19,6 +19,9 @@ use tokio::sync::oneshot;
 use tokio::time::timeout;
 use tokio_util::codec::{FramedRead, FramedWrite};
 use tokio_util::sync::CancellationToken;
+
+/// The largest media frame that released apps accept.
+const LARGEST_FRAME: usize = 65_536;
 
 struct IrohPair {
     client: iroh::Endpoint,
@@ -125,10 +128,7 @@ async fn oversized_preamble_and_media_frames_fail_on_real_streams() {
     );
 
     let mut media = pair.outbound.open_uni().await.unwrap();
-    media
-        .write_u32((VIDEO_MEDIA_MAX_FRAME_LENGTH + 1) as u32)
-        .await
-        .unwrap();
+    media.write_u32((LARGEST_FRAME + 1) as u32).await.unwrap();
     media.finish().unwrap();
     let mut frames = FramedRead::new(pair.inbound.accept_uni().await.unwrap(), media_codec());
     assert!(frames.next().await.expect("frame header arrives").is_err());
@@ -137,16 +137,13 @@ async fn oversized_preamble_and_media_frames_fail_on_real_streams() {
     let writer = tokio::spawn(async move {
         let mut frames = FramedWrite::new(full.open_uni().await.unwrap(), media_codec());
         frames
-            .send(Bytes::from(vec![0x5A; VIDEO_MEDIA_MAX_FRAME_LENGTH]))
+            .send(Bytes::from(vec![0x5A; LARGEST_FRAME]))
             .await
             .unwrap();
         frames.into_inner().finish().unwrap();
     });
     let mut frames = FramedRead::new(pair.inbound.accept_uni().await.unwrap(), media_codec());
-    assert_eq!(
-        frames.next().await.unwrap().unwrap().len(),
-        VIDEO_MEDIA_MAX_FRAME_LENGTH
-    );
+    assert_eq!(frames.next().await.unwrap().unwrap().len(), LARGEST_FRAME);
     writer.await.unwrap();
     pair.close().await;
 }

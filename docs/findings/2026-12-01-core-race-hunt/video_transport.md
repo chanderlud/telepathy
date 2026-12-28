@@ -18,6 +18,20 @@ could be exercised is a hard harness limit, documented below, not a lack of tryi
 offer → Ready → worker → media-stream path cannot be reached from the integration test crate on
 Linux at all.
 
+**Reassessed on 2026-12-28** by the [mutation and stress campaign](../2026-12-27-mutation-stress-campaign/video.md):
+
+- video_transport-1 is fixed as MEDIA-01 of the backend design audit. The controller no longer waits for
+  a worker ([write-up](../../solutions/runtime-errors/stopping-a-share-held-up-the-call-2026-12-26.md)).
+- video_transport-2 is accepted. The last video events of a call can arrive after its end, and the app
+  ignores them (MEDIA-05).
+- video_transport-3 is accepted. The slot of a running controller still cannot change. If it did, the call
+  would be ending, and the only effect is that the sender's share ends as stopped instead of as torn down.
+- video_transport-4 is accepted. `CallVideo::shut_down` now stops the sessions itself, and
+  `SessionState::teardown` does the same for a session that ends.
+
+The transport can be tested on Linux now. `internal/video/call/tests/shares.rs` runs whole shares with
+scripts in place of FFmpeg and ffplay.
+
 ## Summary
 
 | ID | Status | Location | Mechanism | Test | Observed failure |

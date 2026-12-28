@@ -74,6 +74,9 @@ fn preamble_rejects_unknown_revision_codec_dimensions_and_oversize() {
         decode_preamble(&zero_width.write_to_vec().unwrap()),
         Err(VideoProtocolError::InvalidDimensions)
     );
+    let mut longest = encode_preamble(&preamble).unwrap();
+    longest.resize(VIDEO_PREAMBLE_MAX_LENGTH, 0);
+    assert_eq!(decode_preamble(&longest), Ok(preamble));
     assert_eq!(
         decode_preamble(&vec![0; VIDEO_PREAMBLE_MAX_LENGTH + 1]),
         Err(VideoProtocolError::FrameTooLarge)
@@ -273,6 +276,83 @@ async fn rejection_and_expiry_only_end_an_unanswered_offer() {
 }
 
 #[tokio::test]
+async fn a_rejected_offer_ends_once_and_frees_its_source() {
+    let (sessions, mut events) = sessions();
+    let offer = sessions.start_local(display(1920, 1080)).await.unwrap();
+
+    let rejected = sessions.rejected(offer.session_id()).await.unwrap();
+
+    assert_eq!(
+        rejected.terminal_reason,
+        Some(VideoTerminalReason::Rejected)
+    );
+    assert!(sessions.rejected(offer.session_id()).await.is_none());
+    assert!(
+        sessions.ready(offer.session_id()).await.is_none(),
+        "the peer cannot accept what it has rejected"
+    );
+    assert_eq!(
+        phases(&mut events),
+        [VideoPhase::Offering, VideoPhase::Terminal]
+    );
+    assert!(sessions.start_local(display(1920, 1080)).await.is_some());
+}
+
+/// A peer can send Ready again, or for a share that it offered itself.
+#[tokio::test]
+async fn ready_starts_only_an_unanswered_local_offer() {
+    let (sessions, mut events) = sessions();
+    let launch = ready_sender(&sessions).await;
+    let incoming = VideoSessionId::new();
+    sessions.admit(incoming, display(640, 360)).await.unwrap();
+    phases(&mut events);
+
+    assert!(sessions.ready(launch.session_id()).await.is_none());
+    assert!(sessions.install(&launch, std::future::pending()).await);
+    assert!(sessions.ready(launch.session_id()).await.is_none());
+    assert!(sessions.ready(incoming).await.is_none());
+
+    assert!(phases(&mut events).is_empty());
+}
+
+#[tokio::test]
+async fn a_worker_that_failed_to_start_is_never_reported_as_active() {
+    let (sessions, mut events) = sessions();
+    let launch = ready_sender(&sessions).await;
+    let (fail, failed) = oneshot::channel();
+    let worker = async move { failed.await.unwrap() };
+    assert!(sessions.install(&launch, worker).await);
+
+    let startup = VideoWorkerStartup::Failed;
+    assert!(sessions.complete_startup(&launch, startup).await.is_none());
+    fail.send(VideoTerminalReason::Failed).unwrap();
+    sessions.stop_all(VideoTerminalReason::Failed).await;
+
+    assert_eq!(
+        phases(&mut events),
+        [
+            VideoPhase::Offering,
+            VideoPhase::Starting,
+            VideoPhase::Terminal
+        ]
+    );
+}
+
+#[test]
+fn a_logged_envelope_shows_the_size_of_its_body_and_not_the_body() {
+    let envelope = VideoEnvelope {
+        session_id: VideoSessionId([0; 16]),
+        revision: 9,
+        opens_session: false,
+        body: vec![0xAB; 300],
+    };
+    let logged = format!("{envelope:?}");
+    assert!(logged.contains("body_bytes: 300"), "{logged}");
+    assert!(logged.contains("revision: 9"), "{logged}");
+    assert!(!logged.contains("171"), "{logged}");
+}
+
+#[tokio::test]
 async fn stale_worker_is_never_polled_and_cannot_adopt_a_reused_identity() {
     let (sessions, _) = sessions();
     let session_id = VideoSessionId::new();
@@ -399,6 +479,8 @@ async fn an_offer_that_follows_a_stop_waits_for_the_stopping_player() {
 
     let stopping = sessions.begin_stop(old, VideoTerminalReason::Stopped).await;
     assert!(stopping.unwrap().is_first());
+    let again = sessions.begin_stop(old, VideoTerminalReason::Failed).await;
+    assert!(!again.unwrap().is_first());
 
     assert_eq!(
         sessions.offer_admission(new, descriptor).await,
