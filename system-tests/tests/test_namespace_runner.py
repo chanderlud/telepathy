@@ -4,6 +4,7 @@ import contextlib
 import fcntl
 import os
 import signal
+import stat
 import subprocess
 import threading
 import time
@@ -1066,3 +1067,225 @@ def test_launcher_without_an_input_still_runs_the_tests(tmp_path: Path, launcher
     assert result.returncode == 0, result.stderr
     assert ran.exists()
 
+
+ALL_LAUNCHERS = ["run-in-user-namespace.sh", "run-privileged.sh", "browser/run.sh"]
+COMPOSE_DOWN = f"docker compose -f {Path(__file__).parents[1] / 'docker-compose.yml'} down"
+
+
+def _launcher_that_logs(
+    tmp_path: Path, launcher: str, tests_body: str = "exit 0"
+) -> tuple[list[str], dict, Path]:
+    """As _launcher_with_fake_commands, with a log of what the launcher did to the host
+    and with the two commands the user-namespace launcher reaches its tests through."""
+    log = tmp_path / "log"
+    command, environment = _launcher_with_fake_commands(
+        tmp_path, launcher, f'echo "tests started" >> "{log}"\n{tests_body}'
+    )
+    commands = tmp_path / "commands"
+    for name in ("docker", "ip", "chown"):
+        _write_fake_command(commands / name, f'echo "{name} $*" >> "{log}"')
+    _write_fake_command(
+        commands / "sysctl",
+        f'if [[ "$1" == -n ]]; then echo 0; else echo "sysctl $*" >> "{log}"; fi',
+    )
+    _write_fake_command(
+        commands / "unshare",
+        f'while [[ "$1" == --* ]]; do shift; done\necho $$ > "{tmp_path}/namespace-pid"\nexec "$@"',
+    )
+    _write_fake_command(
+        commands / "slirp4netns",
+        f'echo $$ > "{tmp_path}/slirp-pid"; echo ready >&3; while true; do sleep 0.1; done',
+    )
+    return command, environment, log
+
+
+def _fail_docker(tmp_path: Path, log: Path, *subcommands: str) -> None:
+    fails = " || ".join(f'" $* " == *" {subcommand} "*' for subcommand in subcommands)
+    _write_fake_command(
+        tmp_path / "commands" / "docker",
+        f'echo "docker $*" >> "{log}"\n'
+        f'if [[ {fails} ]]; then echo "docker cannot do that" >&2; exit 1; fi',
+    )
+
+
+def _nothing_is_left(tmp_path: Path) -> None:
+    assert list(tmp_path.glob("telepathy-*-tests-*")) == [], "the state folder is left"
+    started = _read_pids(tmp_path / "namespace-pid") + _read_pids(tmp_path / "slirp-pid")
+    assert [pid for pid in started if _process_is_running(pid)] == []
+
+
+@pytest.mark.parametrize("launcher", ALL_LAUNCHERS)
+def test_launcher_whose_services_do_not_start_runs_no_tests(tmp_path: Path, launcher: str) -> None:
+    _skip_if_launcher_refuses_root(launcher)
+    command, environment, log = _launcher_that_logs(tmp_path, launcher)
+    _fail_docker(tmp_path, log, "up")
+
+    result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=60)
+
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert result.returncode == 1, result.stderr
+    assert "docker cannot do that" in result.stderr
+    assert "tests started" not in lines
+    assert COMPOSE_DOWN in lines
+    _nothing_is_left(tmp_path)
+
+
+@pytest.mark.parametrize("launcher", ["run-privileged.sh", "browser/run.sh"])
+def test_launcher_whose_services_never_answer_runs_no_tests(tmp_path: Path, launcher: str) -> None:
+    _skip_if_launcher_refuses_root(launcher)
+    command, environment, log = _launcher_that_logs(tmp_path, launcher)
+    _write_fake_command(
+        tmp_path / "commands" / "python3",
+        f'if [[ "$1" == *wait-for-discovery.py ]]; then exit 2; fi\necho "tests started" >> "{log}"',
+    )
+
+    result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=60)
+
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert result.returncode == 2, result.stderr
+    assert "tests started" not in lines
+    assert COMPOSE_DOWN in lines
+    if launcher == "run-privileged.sh":
+        assert "sysctl -w net.ipv4.ip_forward=0" in lines
+    _nothing_is_left(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("launcher", "missing", "says"),
+    [
+        ("run-in-user-namespace.sh", "docker", "Docker Compose v2 is required"),
+        ("run-privileged.sh", "docker", "Docker Compose v2 is required"),
+        ("run-privileged.sh", "sudo", "non-interactive sudo is required"),
+    ],
+)
+def test_launcher_without_what_it_needs_says_so_and_touches_nothing(
+    tmp_path: Path, launcher: str, missing: str, says: str
+) -> None:
+    _skip_if_launcher_refuses_root(launcher)
+    command, environment, log = _launcher_that_logs(tmp_path, launcher)
+    _write_fake_command(tmp_path / "commands" / missing, f'echo "{missing} $*" >> "{log}"; exit 1')
+
+    result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=60)
+
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert result.returncode == 2, result.stderr
+    assert says in result.stderr
+    # Only the question whether the command works.
+    assert lines[-1] == {"docker": "docker compose version", "sudo": "sudo -n true"}[missing]
+    assert "tests started" not in lines
+    assert not (tmp_path / "artifacts").exists()
+    assert not (tmp_path / ".cache").exists(), "the lock was taken"
+
+
+@pytest.mark.parametrize("launcher", ALL_LAUNCHERS)
+def test_cleanup_goes_on_after_a_step_that_fails(tmp_path: Path, launcher: str) -> None:
+    _skip_if_launcher_refuses_root(launcher)
+    command, environment, log = _launcher_that_logs(tmp_path, launcher, "exit 7")
+    _fail_docker(tmp_path, log, "logs", "down")
+
+    result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=60)
+
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert result.returncode == 7, result.stderr
+    assert "docker cannot do that" in result.stderr
+    after_down = lines[lines.index(COMPOSE_DOWN) + 1 :]
+    if launcher == "run-privileged.sh":
+        assert after_down[:2] == ["ip addr del 100.64.0.1/32 dev lo", "sysctl -w net.ipv4.ip_forward=0"]
+        assert after_down[2].startswith("chown -R ")
+    _nothing_is_left(tmp_path)
+
+
+@pytest.mark.parametrize("sudo_keeps_the_environment", [True, False])
+def test_privileged_launcher_gives_the_tests_their_settings_and_keeps_its_record(
+    tmp_path: Path, sudo_keeps_the_environment: bool
+) -> None:
+    _skip_if_launcher_refuses_root("run-privileged.sh")
+    seen = tmp_path / "seen"
+    names = (
+        "SYSTEM_TEST_ARTIFACTS_DIR TELEPATHY_DISCOVERY_LOG_DIR SYSTEM_TEST_ORDER_SEED "
+        "SYSTEM_TEST_WORKERS RUST_LOG TELEPATHY_CLI_WORKER_THREADS TELEPATHY_DISCOVERY_HOST"
+    )
+    command, environment, _ = _launcher_that_logs(
+        tmp_path,
+        "run-privileged.sh",
+        f'for name in {names}; do echo "$name=${{!name-unset}}" >> "{seen}"; done; exit 7',
+    )
+    if not sudo_keeps_the_environment:
+        # Some sudo policies refuse -E and pass on only what the command line names.
+        _write_fake_command(
+            tmp_path / "commands" / "sudo",
+            'if [[ "$1" != -E ]]; then exit 0; fi\n'
+            "shift; named=()\n"
+            'while [[ "$1" == *=* ]]; do named+=("$1"); shift; done\n'
+            'exec env -i PATH="$PATH" "${named[@]}" "$@"',
+        )
+    environment |= {
+        "SYSTEM_TEST_ORDER_SEED": "seed-ø",
+        "SYSTEM_TEST_WORKERS": "3",
+        "RUST_LOG": "telepathy=debug",
+        "TELEPATHY_CLI_WORKER_THREADS": "2",
+        # Left from a run under the user-namespace launcher.
+        "TELEPATHY_DISCOVERY_HOST": "192.0.2.2",
+    }
+
+    result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=60)
+
+    assert result.returncode == 7, result.stderr
+    [run] = (tmp_path / "artifacts").glob("run-*")
+    assert seen.read_text(encoding="utf-8").splitlines() == [
+        f"SYSTEM_TEST_ARTIFACTS_DIR={run}",
+        f"TELEPATHY_DISCOVERY_LOG_DIR={run}",
+        "SYSTEM_TEST_ORDER_SEED=seed-ø",
+        "SYSTEM_TEST_WORKERS=3",
+        "RUST_LOG=telepathy=debug",
+        "TELEPATHY_CLI_WORKER_THREADS=2",
+        "TELEPATHY_DISCOVERY_HOST=unset",
+    ]
+    assert (run / "runner.log").read_text(encoding="utf-8") == "pytest exit status: 7\n"
+    assert f"system-test artifacts: {run}" in result.stderr
+    assert (run / "relay.log").is_file() and (run / "dns.log").is_file()
+    # The output of a CLI holds the keys of the test identities.
+    assert [stat.S_IMODE(path.stat().st_mode) for path in (run.parent, run)] == [0o700, 0o700]
+
+
+@pytest.mark.parametrize(
+    ("fault", "says"),
+    [
+        ("slirp4netns fails", "no tap device"),
+        ("slirp4netns never gets ready", "slirp4netns did not become ready"),
+        ("the namespace ends", "namespace runner failed; artifacts:"),
+    ],
+)
+def test_namespace_launcher_whose_network_does_not_come_up_runs_no_tests(
+    tmp_path: Path, fault: str, says: str
+) -> None:
+    _skip_if_launcher_refuses_root("run-in-user-namespace.sh")
+    command, environment, log = _launcher_that_logs(tmp_path, "run-in-user-namespace.sh")
+    commands = tmp_path / "commands"
+    # The launcher counts its patience in sleeps.
+    _write_fake_command(commands / "sleep", "exec /bin/sleep 0.002")
+    never_ready = f'echo $$ > "{tmp_path}/slirp-pid"; while true; do /bin/sleep 0.1; done'
+    if fault == "slirp4netns fails":
+        _write_fake_command(commands / "slirp4netns", 'echo "no tap device"; exit 1')
+    else:
+        _write_fake_command(commands / "slirp4netns", never_ready)
+    if fault == "the namespace ends":
+        # Reports that it started, as the real one does once it has its namespaces.
+        _write_fake_command(
+            commands / "unshare",
+            'while [[ "$1" == --* ]]; do shift; done\n'
+            'echo $$ > "$5"; echo "the namespace is gone" >&2; exit 1',
+        )
+
+    result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=60)
+
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert result.returncode == 2, result.stderr
+    assert says in result.stderr
+    assert "tests started" not in lines
+    assert COMPOSE_DOWN in lines
+    _nothing_is_left(tmp_path)
+    [run] = (tmp_path / "artifacts").glob("run-*")
+    assert [stat.S_IMODE(path.stat().st_mode) for path in (run.parent, run)] == [0o700, 0o700]
+    if fault == "the namespace ends":
+        assert "the namespace is gone" in result.stderr
