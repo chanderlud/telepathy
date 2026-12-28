@@ -243,8 +243,14 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
 
                     unawaited(
                         networkSettingsController.saveScreenshareConfig());
+                    // The form fills an edit from this copy, so an old one
+                    // would undo this save with the next.
+                    final RecordingConfig? stored =
+                        await networkSettingsController.screenshareConfig
+                            .recordingConfig();
                     if (!context.mounted) return;
                     setState(() {
+                      _recordingConfig = stored;
                       _temporaryConfig = null;
                       _loading = false;
                     });

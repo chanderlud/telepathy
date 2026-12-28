@@ -39,9 +39,37 @@ class _Config extends Fake implements ScreenshareConfig {
   Future<RecordingConfig?> recordingConfig() async => null;
 }
 
-/// A configuration the backend checks slowly, and can refuse.
+/// What the backend stored, as it reports it.
+class _Recording extends Fake implements RecordingConfig {
+  _Recording(this.values);
+
+  final (String, String, int, int, int?) values;
+
+  @override
+  String encoder() => values.$1;
+
+  @override
+  String device() => values.$2;
+
+  @override
+  int bitrate() => values.$3;
+
+  @override
+  int framerate() => values.$4;
+
+  @override
+  int? height() => values.$5;
+}
+
+/// A configuration the backend checks slowly, and can refuse. Like the
+/// backend, it reports the last values it took.
 class _SavingConfig extends _Config {
   _SavingConfig() : super(<String>['gdigrab', 'ddagrab']);
+
+  _Recording? _stored;
+
+  @override
+  Future<RecordingConfig?> recordingConfig() async => _stored;
 
   /// The values of each save: encoder, device, bitrate, framerate, height.
   final List<(String, String, int, int, int?)> saved =
@@ -60,6 +88,7 @@ class _SavingConfig extends _Config {
     saved.add((encoder, device, bitrate, framerate, height));
     await verifying?.future;
     if (refusal case final DartError error) throw error;
+    _stored = _Recording(saved.last);
   }
 
   @override
@@ -189,8 +218,30 @@ void main() {
       expect(
           await SharedPreferencesAsync().getString('screenshareConfigBuffer'),
           base64Encode(<int>[1, 60]));
-      expect(semanticsLabelled('Framerate (FPS)'), isSemantics(value: '30 FPS'),
-          reason: 'the form shows what the backend reports again');
+      expect(semanticsLabelled('Framerate (FPS)'), isSemantics(value: '60 FPS'),
+          reason: 'the form shows what the backend took');
+    });
+
+    testWidgets('a second save keeps what the first one stored',
+        (tester) async {
+      await open(tester);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(config.saved, [('h264', 'gdigrab', 2000000, 60, null)]);
+
+      await tester.tap(buttonOf(find.text('gdigrab')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('ddagrab').hitTestable());
+      await tester.pumpAndSettle();
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+
+      expect(config.saved.last, ('h264', 'ddagrab', 2000000, 60, null),
+          reason: 'only the capture device was changed');
+      expect(
+          semanticsLabelled('Capture Device'), isSemantics(value: 'ddagrab'));
+      expect(
+          semanticsLabelled('Framerate (FPS)'), isSemantics(value: '60 FPS'));
     });
 
     testWidgets('says why the backend refused, and can be pressed again',
