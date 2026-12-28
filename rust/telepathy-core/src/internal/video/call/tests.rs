@@ -75,6 +75,9 @@ mod direct_call {
     }
 }
 
+#[cfg(target_os = "linux")]
+mod shares;
+
 use super::*;
 use crate::internal::call::port::CALL_VIDEO_CAPACITY;
 use crate::internal::session::SessionState;
