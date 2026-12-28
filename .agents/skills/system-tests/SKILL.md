@@ -9,7 +9,7 @@ The browser end-to-end tests in `system-tests/browser` use the same Compose serv
 
 ## Choose a runner
 
-- `system-tests/run-in-user-namespace.sh` when `unshare --user --map-root-user true` succeeds.
+- `system-tests/run-in-user-namespace.sh` when `unshare --user --map-root-user true` succeeds. Never start it or `slirp4netns` as root, also not with stand-ins for other commands. That can unmount `/dev` and `/sys` for the whole machine, and the launcher refuses it.
 - `system-tests/run-privileged.sh` otherwise, when `sudo -n true` succeeds. CI uses this one. Start it as the normal user. It calls `sudo` itself for host topology and pytest, then restores the host state it changed.
 
 You may run either without asking, including the transient scope below. Report the suite unavailable only when neither can start pytest, with the commands and errors. If a requirement is missing or user namespaces are blocked, read [host setup](references/host-setup.md).

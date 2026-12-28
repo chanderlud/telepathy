@@ -41,12 +41,6 @@ UNSHARE = """#!{python}
 import os, sys
 
 uid = {uid}
-# The launcher made these as root. It makes them as the namespace's user otherwise.
-artifacts = os.environ["SYSTEM_TEST_ARTIFACTS_DIR"]
-state = os.path.dirname(next(value for value in sys.argv if value.endswith("/namespace-gate")))
-for folder in (os.path.dirname(artifacts), artifacts, state):
-    os.chown(folder, uid, uid)
-os.chown(os.path.join(artifacts, "runner.log"), uid, uid)
 unshared, unshared_write = os.pipe()
 mapped, mapped_write = os.pipe()
 if os.fork() == 0:
@@ -110,7 +104,7 @@ while True:
 class Launcher:
     def __init__(self, folder: Path, interface: str = "tp-slirp0") -> None:
         self.folder = folder
-        uid = int(os.environ.get("SUDO_UID") or SYSTEM_TEST_ROOT.stat().st_uid)
+        self.uid = uid = int(os.environ.get("SUDO_UID") or SYSTEM_TEST_ROOT.stat().st_uid)
         commands = folder / "commands"
         commands.mkdir()
         services = folder / "services.py"
@@ -118,7 +112,6 @@ class Launcher:
         for name, body in {
             "cargo": "#!/bin/sh\n",
             "docker": "#!/bin/sh\n",
-            "id": f"#!/bin/sh\necho {uid}\n",
             "unshare": UNSHARE.format(python=sys.executable, uid=uid),
             "slirp4netns": SLIRP.format(
                 python=sys.executable, services=services, interface_name=interface
@@ -137,8 +130,20 @@ class Launcher:
             os.chown(path, uid, uid)
 
     def start(self, *command: str) -> subprocess.Popen[str]:
+        # The launcher refuses root. The capabilities let its unshare make the namespaces
+        # on a host that blocks them for users.
+        capabilities = "+sys_admin,+setuid,+setgid"
         return subprocess.Popen(
-            [str(LAUNCHER), *command],
+            [
+                "setpriv",
+                f"--reuid={self.uid}",
+                f"--regid={self.uid}",
+                "--clear-groups",
+                f"--inh-caps={capabilities}",
+                f"--ambient-caps={capabilities}",
+                str(LAUNCHER),
+                *command,
+            ],
             env=self.environment,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

@@ -10,6 +10,13 @@ if [[ "$(uname -s)" != "Linux" ]]; then
   exit 2
 fi
 
+# The sandbox of slirp4netns detaches the old root. Started as root, that also unmounts
+# what the host has mounted below a shared /dev or /sys.
+if [[ "${EUID}" -eq 0 ]]; then
+  printf 'namespace preflight failed: start this launcher as a normal user, because as root it can unmount parts of the host.\n' >&2
+  exit 2
+fi
+
 for command in unshare python3 docker slirp4netns flock; do
   if ! command -v "${command}" >/dev/null 2>&1; then
     printf 'namespace preflight failed: required command %s is missing from PATH.\n' "${command}" >&2
