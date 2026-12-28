@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import signal
 import subprocess
 import time
 from pathlib import Path
@@ -12,7 +13,9 @@ from harness.namespace_runner import (
     CommandError,
     NamespaceContext,
     PreflightError,
+    SubprocessCommandRunner,
     _check_required_commands,
+    _run_owned_command,
     configure_discovery_bridge,
     run_preflight,
 )
@@ -635,4 +638,102 @@ def test_terminated_launcher_stops_its_tests_and_cleans_up(tmp_path: Path, launc
     assert "tests stopped" in lines
     assert lines.index("tests stopped") < lines.index("docker compose -f "
         f"{Path(__file__).parents[1] / 'docker-compose.yml'} down")
+
+
+
+def test_runner_returns_the_exit_status_of_its_command(tmp_path: Path) -> None:
+    handlers = (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT))
+    environment = dict(os.environ) | {"STATUS_FOR_THE_TEST": "9"}
+
+    status = _run_owned_command(
+        ["bash", "-c", f"pwd > '{tmp_path / 'cwd'}'; exit \"$STATUS_FOR_THE_TEST\""],
+        environment,
+    )
+
+    assert status == 9, "the command did not get the environment"
+    assert (tmp_path / "cwd").read_text().strip() == str(Path(__file__).parents[2])
+    assert (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)) == handlers
+
+
+def test_command_runner_reports_how_a_command_failed() -> None:
+    runner = SubprocessCommandRunner()
+
+    runner.run(("true",))
+    with pytest.raises(CommandError) as failed:
+        runner.run(("bash", "-c", "echo to-stdout; echo to-stderr >&2; exit 3"))
+    assert (failed.value.returncode, failed.value.stdout, failed.value.stderr) == (
+        3,
+        "to-stdout\n",
+        "to-stderr\n",
+    )
+    assert str(failed.value).endswith("(exit 3): to-stderr")
+
+    with pytest.raises(CommandError) as missing:
+        runner.run(("telepathy-no-such-command",))
+    assert missing.value.returncode is None
+    assert "telepathy-no-such-command" in str(missing.value)
+
+
+def test_command_runner_gives_up_on_a_command_that_hangs(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("harness.namespace_runner._COMMAND_TIMEOUT_SECONDS", 0.2)
+
+    with pytest.raises(CommandError) as hung:
+        SubprocessCommandRunner().run(("sleep", "30"))
+
+    assert hung.value.returncode is None
+    assert str(hung.value) == "sleep 30 (timed out): no command output"
+
+
+@pytest.mark.parametrize(
+    ("effective_uid", "uid_map", "problem"),
+    [
+        (0, "         0       1000          1\n", None),
+        (0, "0 1000 1\n1 100000 65536\n", None),
+        (1000, "         0       1000          1\n", "effective uid is 1000"),
+        (0, "         0       1001          1\n", "expected effective uid 0 mapped to host uid 1000"),
+        (0, "         0       1000      65536\n", "expected effective uid 0 mapped to host uid 1000"),
+        (0, "         1       1000          1\n", "expected effective uid 0 mapped to host uid 1000"),
+        (0, "", "expected effective uid 0 mapped to host uid 1000"),
+        (0, "zero 1000 1\n", "invalid /proc/self/uid_map"),
+    ],
+)
+def test_preflight_wants_root_mapped_to_the_calling_user(
+    effective_uid: int, uid_map: str, problem: str | None
+) -> None:
+    context = NamespaceContext(
+        host_uid=1000,
+        effective_uid=effective_uid,
+        uid_map=uid_map,
+        kernel_release="6.8.0-generic",
+        discovery_host="192.0.2.2",
+        slirp_interface="tp-slirp0",
+    )
+    runner = RecordingRunner()
+
+    if problem is None:
+        run_preflight(runner, context)
+        assert runner.commands
+        return
+    with pytest.raises(PreflightError, match="mapped root identity") as refused:
+        run_preflight(runner, context)
+    assert problem in str(refused.value)
+    assert runner.commands == []
+
+
+def test_preflight_cleanup_failure_is_reported_unless_a_probe_already_failed() -> None:
+    cleanup_fails = RecordingRunner(failing_prefix=("ip", "netns", "del"))
+    with pytest.raises(PreflightError, match="nested topology cleanup") as failure:
+        run_preflight(cleanup_fails, supported_context())
+    assert "ip netns del telepathy-preflight (exit 1)" in str(failure.value)
+    # The other cleanup steps still ran.
+    assert ("ip", "link", "del", "tp-preflight0") in cleanup_fails.commands
+
+    class ProbeAndCleanupFail(RecordingRunner):
+        def run(self, command: tuple[str, ...]) -> None:
+            self.commands.append(command)
+            if command[:3] in (("tc", "qdisc", "replace"), ("ip", "netns", "del")):
+                raise CommandError(command, 1, "", "operation not permitted")
+
+    with pytest.raises(PreflightError, match="tc netem capability"):
+        run_preflight(ProbeAndCleanupFail(), supported_context())
 
