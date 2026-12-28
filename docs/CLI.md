@@ -22,7 +22,9 @@ Discovery flags configure the iroh relay, DNS address lookup, and pkarr publishe
 Ordinary startup uses the Cpal audio host. `--system-test-audio` is a test-only option for the
 system-test harness; it substitutes the basic mock input and output for physical audio.
 `--capture-audio-frame-indices` instead selects the CLI-local sequenced input and capture output
-used by the audio ordering system test.
+used by the audio ordering system test. Its host lists one input and one output device, `mock`,
+and opens no other, so an audio test or a call with another device fails with
+`input device not found` or `output device not found`. The basic mock opens any device.
 
 Precedence:
 
@@ -64,8 +66,8 @@ For unit variants, `args` may be `{}` or may be omitted.
 | `set_deafened` | `value: bool` |
 | `set_input_volume_db` | `value: f32` (a number beyond the range of a 32-bit float is refused) |
 | `set_output_volume_db` | `value: f32` (a number beyond the range of a 32-bit float is refused) |
-| `set_rms_threshold_db` | `value: f32` (a number beyond the range of a 32-bit float is refused) |
-| `set_denoise` | `value: bool` |
+| `set_rms_threshold_db` | `value: f32` (a number beyond the range of a 32-bit float is refused). 0 dB is one step of a 16-bit sample, and full scale is about 90 dB. Frames below the threshold are dropped once 40 in a row were below it |
+| `set_denoise` | `value: bool` (applies from the next call or audio test) |
 | `set_efficiency_mode` | `value: bool` |
 | `set_play_custom_ringtones` | `value: bool` |
 | `set_custom_ringtone` | `data_b64: string \| null` (standard base64 of the SEA file sent with each call, or `null` to send none. A contact that plays custom ringtones gets it in its `accept_call_prompt`) |
