@@ -12,8 +12,9 @@ Base: `origin/master` a485f97b. Branch: `codex/msc-video`. Scope: `internal/vide
 `overlay/`, `flutter.rs`, `flutter/`, `types.rs`, `player.rs` and `lib.rs` in
 `rust/telepathy-core/src/`. The rooms area covers `internal.rs` and `room_hash`.
 
-The mutants are those of the code at 2e7cdfcc. The commits after it change only tests and documents. Runs
-from 03:55 to 08:04 UTC on 2026-12-28 were lost to a fault of the machine and are not used.
+The mutants are those of the code at 2e7cdfcc. The commits after it change tests and documents, and fix
+MS-VIDEO-13 and MS-VIDEO-14, whose code is not in the counts. Runs from 03:55 to 08:04 UTC on 2026-12-28
+were lost to a fault of the machine and are not used.
 
 ## Findings
 
@@ -31,7 +32,8 @@ from 03:55 to 08:04 UTC on 2026-12-28 were lost to a fault of the machine and ar
 | MS-VIDEO-10 | Weak tests | Low | Improved | Mutants of the session table, the call coordinator, the FFmpeg adapter and the limits passed every test |
 | MS-VIDEO-11 | Flaky test | Low | Explained, no change | Several overlay windows in one process sometimes fail under Wine |
 | MS-VIDEO-12 | Bug | Low | Fixed | A disabled overlay keeps the handle of its closed window |
-| MS-VIDEO-13 | Bug | Low | Suspected, open | The overlay's limit of one update per 10 ms has no effect |
+| MS-VIDEO-13 | Bug | Low | Fixed | The overlay's limit of one update per 10 ms has no effect |
+| MS-VIDEO-14 | Bug | Low | Fixed | An overlay that is disabled while its window opens leaves the window behind |
 
 ### MS-VIDEO-01: stored values reach FFmpeg without a check
 
@@ -146,9 +148,10 @@ The reason inside Wine was not looked up.
 Two more processes of the first row did not finish within 60 seconds. They started while another run still
 used the same Wine prefix, and none of the 25 later ones did this.
 
-**Assessment.** The production code is not at fault. The app has one overlay and opens one window at a time.
-The tests are not at fault either, because nextest gives each a process of its own. Windows itself was not
-tried.
+**Assessment.** The production code is not at fault. The app has one overlay, and normally opens one window
+at a time. Two open together only if the overlay is disabled and enabled again while its window opens, see
+MS-VIDEO-14. The tests are not at fault either, because nextest gives each a process of its own. Windows
+itself was not tried.
 
 ### MS-VIDEO-12: a disabled overlay keeps its window's handle
 
@@ -171,8 +174,35 @@ can move or redraw the old handle in between. This was found by reading, and nob
 task takes at most one tick for each update and none while the overlay is hidden, so there are always
 missed ticks and it never waits.
 
-**Assessment.** By reading only. The app moves the overlay once for each frame of a drag, and pending
-requests are merged, so no harm is known. `MissedTickBehavior::Delay` would make the limit work.
+**Evidence.** The reviewer measured the interval alone. After a pause of 300 ms it let 41 ticks through in
+the next 100 ms, and 11 with `MissedTickBehavior::Delay`. On the overlay itself,
+`moves_that_come_at_once_after_a_pause_are_merged` made all 50 moves at once on the old code, under Wine.
+
+**Impact.** Small. The app moves the overlay once for each frame of a drag, and pending requests are merged.
+Outside the settings page only the redraw of each second is left.
+
+**Fix.** a951aab3 delays missed ticks, for the redraw of each second too. With a working limit alone, the
+redraws missed in a pause wait their turn ahead of a move, and 1 of 10 runs of the test failed for it. With
+both, 40 of 40 passed.
+
+### MS-VIDEO-14: a window opens after its overlay was disabled
+
+**Location.** `Overlay::enable` and `Overlay::disable` in `overlay.rs`. Found in the review of 2e7cdfcc.
+
+**Mechanism.** `enable` waits for its window to open. A `disable` in between had no window to close, and
+`enable` then kept the new one. It stayed hidden with its thread, and the next `enable` opened another. If
+that `enable` came before the first window had opened, the second handle replaced the first one.
+
+**Trigger.** Three clicks on the button of the settings page while the window opens. It waits for `enable`
+before it offers to disable the overlay, but a second click calls `enable` again, which returns at once. This
+was found by reading and not tried in the app.
+
+**Reproduction.** `switching_the_overlay_while_its_window_opens_leaves_no_second_window`, under Wine. The old
+code kept a window after `disable`. Checking only whether the overlay is still enabled passed that part and
+left two windows when an `enable` followed at once.
+
+**Fix.** c8175a14. A lock covers `disable` and the end of `enable`. A window that has opened is kept only if
+the overlay is enabled and has no other. Passed 10 of 10 runs of 10 rounds. Same write-up as MS-VIDEO-04.
 
 ## Mutation
 
@@ -269,7 +299,7 @@ repeats, which ended at 03:30 and 03:36 UTC, before the fault.
 
 ## Checks on the final code
 
-At 6271f4e3, without retries.
+At 6271f4e3, without retries. The last three rows are for a951aab3, which changes only `overlay.rs`.
 
 | Check | Result |
 |---|---|
@@ -278,7 +308,9 @@ At 6271f4e3, without retries.
 | Core integration suite | 345 passed |
 | Bindings generated again | no difference |
 | `flutter analyze` and `flutter test test` | clean, 612 passed, 2 skipped |
-| The overlay's tests that open windows, under Wine | 5 passed |
+| The overlay's tests that open windows, under Wine | 7 passed |
+| `cargo fmt`, Clippy as above, and the bindings generated again | clean, no difference |
+| Unit tests of video, overlay and bridge, `--stress-count 10` | 10 rounds of 112 tests passed |
 
 ## Older findings
 
