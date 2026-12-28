@@ -429,6 +429,38 @@ void main() {
     expect(telepathy.customRingtones.last, isNull);
   });
 
+  test('a ringtone that cannot replace the last one leaves its name stored',
+      () async {
+    final PreferencesController preferences = await start();
+    await preferences.selectCustomRingtone(wav.path, telepathy);
+    // The setting changes before the file does, and the file cannot.
+    stored.deleteSync();
+    Directory(stored.path).createSync();
+
+    await expectLater(
+        preferences.selectCustomRingtone(
+            (File('${support.path}/other.wav')..writeAsBytesSync(silentWav()))
+                .path,
+            telepathy),
+        throwsA(isA<FileSystemException>()));
+
+    expect(preferences.customRingtoneFile, wav.path);
+    expect(await preferences.options.getString('customRingtoneFile'), wav.path);
+  });
+
+  test('choosing and removing a ringtone is announced once it is done',
+      () async {
+    final PreferencesController preferences = await start();
+    final List<String?> announced = <String?>[];
+    preferences
+        .addListener(() => announced.add(preferences.customRingtoneFile));
+
+    await preferences.selectCustomRingtone(wav.path, telepathy);
+    await preferences.clearCustomRingtone(telepathy);
+
+    expect(announced, <String?>[wav.path, null]);
+  });
+
   test('a ringtone that cannot be put in place changes nothing', () async {
     final PreferencesController preferences = await start();
     // The ringtone cannot replace a directory.

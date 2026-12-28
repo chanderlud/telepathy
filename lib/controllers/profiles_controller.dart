@@ -183,7 +183,7 @@ class ProfilesController with ChangeNotifier {
         _defaultProfileNickname,
         notify: false,
       );
-      await _setActiveProfile(defaultId, notify: false);
+      await _setActiveProfile(defaultId);
     } else {
       String selectedId = await _getStringOption(_activeProfileKey) ?? '';
       if (!profiles.containsKey(selectedId)) {
@@ -206,7 +206,7 @@ class ProfilesController with ChangeNotifier {
         }
       }
 
-      await _setActiveProfile(selectedId, notify: false);
+      await _setActiveProfile(selectedId);
     }
   }
 
@@ -253,7 +253,7 @@ class ProfilesController with ChangeNotifier {
 
     if (profile.contacts.remove(contactId) != null) {
       _safeNotifyListeners();
-      unawaited(_enqueue(() => _saveContactsFor(profile.id, notify: false)));
+      unawaited(_enqueue(() => _saveContactsFor(profile.id)));
     }
   }
 
@@ -269,7 +269,7 @@ class ProfilesController with ChangeNotifier {
           profile.contacts.containsValue(contact)) {
         telepathy.updateContact(contact: contact);
       }
-      return _saveContactsFor(profile.id, notify: false);
+      return _saveContactsFor(profile.id);
     });
   }
 
@@ -291,7 +291,7 @@ class ProfilesController with ChangeNotifier {
 
     profile.rooms[room.id] = room;
     _safeNotifyListeners();
-    unawaited(_enqueue(() => _saveRoomsFor(profile.id, notify: false)));
+    unawaited(_enqueue(() => _saveRoomsFor(profile.id)));
     return room;
   }
 
@@ -330,13 +330,13 @@ class ProfilesController with ChangeNotifier {
     }
 
     _safeNotifyListeners();
-    unawaited(_enqueue(() => _saveRoomsFor(profile.id, notify: false)));
+    unawaited(_enqueue(() => _saveRoomsFor(profile.id)));
   }
 
   Future<void> saveRooms() {
     final String profileId = _currentProfile().id;
     _safeNotifyListeners();
-    return _enqueue(() => _saveRoomsFor(profileId, notify: false));
+    return _enqueue(() => _saveRoomsFor(profileId));
   }
 
   Future<String> createProfile(String nickname) {
@@ -475,32 +475,9 @@ class ProfilesController with ChangeNotifier {
     }
   }
 
-  Future<void> _setActiveProfile(String id, {bool notify = true}) async {
-    String targetId = id;
-
-    if (!profiles.containsKey(targetId)) {
-      if (profiles.isEmpty) {
-        targetId = await _createProfile(_defaultProfileNickname, notify: false);
-      } else {
-        DebugConsole.warn(
-            'active profile id not found: $id; using first profile');
-        targetId = profiles.keys.first;
-      }
-    }
-
-    final String previousActive = activeProfile;
-    _activeProfile = targetId;
-
-    try {
-      await _setStringOption(_activeProfileKey, targetId);
-    } catch (error, stackTrace) {
-      _activeProfile = previousActive;
-      Error.throwWithStackTrace(error, stackTrace);
-    }
-
-    if (notify) {
-      _safeNotifyListeners();
-    }
+  Future<void> _setActiveProfile(String id) async {
+    await _setStringOption(_activeProfileKey, id);
+    _activeProfile = id;
   }
 
   Future<Map<String, Contact>> loadContacts(String id) async {
@@ -629,15 +606,11 @@ class ProfilesController with ChangeNotifier {
     );
   }
 
-  Future<void> _saveContactsFor(String profileId, {bool notify = true}) async {
+  Future<void> _saveContactsFor(String profileId) async {
     final Profile? profile = profiles[profileId];
     if (profile == null) {
       DebugConsole.warn('cannot save contacts for missing profile: $profileId');
       return;
-    }
-
-    if (notify) {
-      _safeNotifyListeners();
     }
 
     final Map<String, Map<String, dynamic>> contactsMap =
@@ -662,15 +635,11 @@ class ProfilesController with ChangeNotifier {
     );
   }
 
-  Future<void> _saveRoomsFor(String profileId, {bool notify = true}) async {
+  Future<void> _saveRoomsFor(String profileId) async {
     final Profile? profile = profiles[profileId];
     if (profile == null) {
       DebugConsole.warn('cannot save rooms for missing profile: $profileId');
       return;
-    }
-
-    if (notify) {
-      _safeNotifyListeners();
     }
 
     final Map<String, Map<String, dynamic>> roomMap =

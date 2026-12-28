@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui' show Color;
 
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
@@ -12,6 +13,7 @@ import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/models/overlay_config.dart';
 
 import '../support/parked_preferences.dart';
+import '../support/refusing_preferences.dart';
 
 const String _relay = 'https://relay-us.iroh.example/';
 const String _pkarr = 'https://pkarr.iroh.example/';
@@ -112,6 +114,50 @@ void main() {
 
     expectSettings(controller.networkSettings, _custom);
     expectSettings(await controller.loadNetworkSettings(), _custom);
+  });
+
+  test('settings that cannot be stored never reach the backend', () async {
+    final RefusingPreferences store = RefusingPreferences();
+    SharedPreferencesAsyncPlatform.instance = store;
+    controller = NetworkSettingsController(options: SharedPreferencesAsync());
+    addTearDown(controller.dispose);
+    const List<String> removable = <String>[
+      'relays',
+      'dnsEndpoint',
+      'dnsOriginDomain',
+      'pkarrRelay',
+    ];
+
+    Future<void> expectUnused(
+        NetworkSettings previous, NetworkSettings next, String key) async {
+      store.refused.clear();
+      controller.networkSettings = previous;
+      await controller.applyNetworkSettings(previous, telepathy: backend);
+      backend.applied.clear();
+      store.refused.add(key);
+
+      await expectLater(
+          controller.applyNetworkSettings(next, telepathy: backend),
+          throwsA(isA<PlatformException>()),
+          reason: key);
+
+      expect(backend.applied, isEmpty, reason: key);
+      expectSettings(controller.networkSettings, previous);
+    }
+
+    for (final String key in <String>[
+      'listenPort',
+      'bindAddresses',
+      'customRelaysEnabled',
+      'customDnsEnabled',
+      'customPkarrEnabled',
+      ...removable,
+    ]) {
+      await expectUnused(defaults, _custom, key);
+    }
+    for (final String key in removable) {
+      await expectUnused(_custom, defaults, key);
+    }
   });
 
   test('settings that cannot connect yet are kept', () async {

@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:telepathy/controllers/index.dart';
+import 'package:telepathy/core/constants/overlay_constants.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/frb_generated.dart';
 import 'package:telepathy/core/rust/overlay.dart';
@@ -76,6 +77,45 @@ void main() {
 
       expect(await config.recordingConfig(), isNull, reason: stored);
     }
+  });
+
+  test('a start loads every stored setting before it is announced', () async {
+    final InMemorySharedPreferencesAsync store =
+        InMemorySharedPreferencesAsync.withData(<String, Object>{
+      'listenPort': 40142,
+      'codecEnabled': false,
+      'overlayFontHeight': 24,
+    });
+    SharedPreferencesAsyncPlatform.instance = store;
+    final NetworkSettingsController controller =
+        NetworkSettingsController(options: SharedPreferencesAsync());
+    addTearDown(controller.dispose);
+    final List<(int, bool, int)> announced = <(int, bool, int)>[];
+    controller.addListener(() => announced.add((
+          controller.networkSettings.listenPort,
+          controller.codecConfig.enabled,
+          controller.overlayConfig.fontHeight,
+        )));
+
+    await controller.init();
+
+    expect(announced, <(int, bool, int)>[(40142, false, 24)]);
+    expect(await controller.screenshareConfig.recordingConfig(), isNull);
+  });
+
+  test('an unreadable stored overlay starts the app with the default one',
+      () async {
+    SharedPreferencesAsyncPlatform.instance =
+        InMemorySharedPreferencesAsync.withData(
+            <String, Object>{'overlayX': 'left', 'overlayFontHeight': 24});
+    final NetworkSettingsController controller =
+        NetworkSettingsController(options: SharedPreferencesAsync());
+    addTearDown(controller.dispose);
+
+    await controller.init();
+
+    expect(controller.overlayConfig.x, defaultOverlayX);
+    expect(controller.overlayConfig.fontHeight, defaultOverlayFontHeight);
   });
 }
 

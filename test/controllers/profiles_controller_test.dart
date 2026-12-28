@@ -407,6 +407,84 @@ void main() {
     expect(await storage.read(key: 'gamma-keypair'), isNull);
   });
 
+  test('a deletion that fails again at startup is kept for the next one',
+      () async {
+    final storage = _ThrowingStorage()..failDeleteKeys.add('gamma-contacts');
+    final fixture = await _fixture(storage: storage);
+    await storage.write(key: 'gamma-contacts', value: '{}');
+    await expectLater(
+      fixture.controller.removeProfile('gamma', telepathy: fixture.telepathy),
+      throwsStateError,
+    );
+
+    Future<List<String>?> restart() async {
+      final restarted = ProfilesController(
+        storage: storage,
+        options: fixture.options,
+        roomHasher: _roomHash,
+      );
+      await restarted.init(const <String>[]);
+      expect(restarted.profiles.keys, <String>['alpha', 'beta']);
+      return fixture.options.getStringList('profileDeletionTombstones');
+    }
+
+    expect(await restart(), <String>['gamma']);
+    expect(await storage.read(key: 'gamma-contacts'), isNotNull);
+    storage.failDeleteKeys.clear();
+    expect(await restart(), isEmpty);
+    expect(await storage.read(key: 'gamma-contacts'), isNull);
+  });
+
+  test('a session-only profile can be left, deleted and is not stored',
+      () async {
+    final _UnavailableStorage storage = _UnavailableStorage();
+    final SharedPreferencesAsync options = SharedPreferencesAsync();
+    final ProfilesController controller = ProfilesController(
+      storage: storage,
+      options: options,
+      roomHasher: _roomHash,
+    );
+    await controller.init(const <String>[]);
+    final _Telepathy telepathy = _Telepathy();
+    final int writesAtStartup = storage.writes;
+    final String first = controller.activeProfile;
+    final String second = await controller.createProfile('Mira Okafor-Ståhl');
+
+    await controller.removeProfile(first, telepathy: telepathy);
+
+    expect(controller.activeProfile, second);
+    expect(controller.profiles.keys, <String>[second]);
+    expect(await controller.loadContacts(second), isEmpty);
+    expect(storage.writes, writesAtStartup);
+    expect(await options.getStringList('profilesV2') ?? <String>[],
+        isNot(contains(second)));
+    expect(await options.getString('activeProfile'), isNull);
+  });
+
+  test('profile data cannot be used before a profile is loaded', () {
+    final ProfilesController controller = ProfilesController(
+      storage: const FlutterSecureStorage(),
+      options: SharedPreferencesAsync(),
+      roomHasher: _roomHash,
+    );
+
+    expect(controller.isInitialized, isFalse);
+    expect(controller.hasActiveProfile, isFalse);
+    expect(() => controller.contacts, throwsStateError);
+  });
+
+  test('a save that ends after the controller is gone announces nothing',
+      () async {
+    final fixture = await _fixture();
+    final Future<void> saved = fixture.controller
+        .switchActiveProfile('beta', telepathy: fixture.telepathy);
+    fixture.controller.dispose();
+
+    await saved;
+
+    expect(await fixture.options.getString('activeProfile'), 'beta');
+  });
+
   test('startup uses index as tombstone authority', () async {
     final fixture = await _fixture();
     await fixture.options.setStringList(
