@@ -407,12 +407,14 @@ mod tests {
         let offers = IncomingOffers::default();
         let peer = SecretKey::generate().public();
         let first = offers.receive(peer, OFFER);
+        // One received now would expire later.
+        tokio::time::advance(Duration::from_millis(1)).await;
         for other in 1..INCOMING_OFFERS_PER_PEER as u64 {
             offers.receive(peer, OFFER + other);
         }
         assert_eq!(offers.receive(peer, OFFER), first, "all of them are kept");
 
-        tokio::time::advance(INCOMING_OFFER_RETENTION - Duration::from_millis(1)).await;
+        tokio::time::advance(INCOMING_OFFER_RETENTION - Duration::from_millis(2)).await;
         assert_eq!(offers.receive(peer, OFFER), first);
         tokio::time::advance(Duration::from_millis(1)).await;
         assert_ne!(offers.receive(peer, OFFER), first, "it starts afresh");

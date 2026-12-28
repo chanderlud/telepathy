@@ -4371,6 +4371,8 @@ async fn a_member_that_refuses_the_room_is_offered_it_again_with_a_growing_pause
     let [user_key, member_key] = keys;
     let (user, member) = (user_key.public(), member_key.public());
     let contact = Contact::new("Amélie Dubois".to_string(), member.to_string()).unwrap();
+    let stranger = SecretKey::generate().public();
+    let stranger = Contact::new("Diego Ruiz".to_string(), stranger.to_string()).unwrap();
     let client = build_client(
         shared_relay_map(),
         user_key,
@@ -4401,9 +4403,19 @@ async fn a_member_that_refuses_the_room_is_offered_it_again_with_a_growing_pause
             }
         }
     };
-    let _ = tokio::time::timeout(Duration::from_secs(4), refuse_all).await;
+    // Removing any contact makes the manager look at the room again.
+    let reconcile = async {
+        loop {
+            client.remove_contact(&stranger).await;
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(refuse_all, reconcile)
+    })
+    .await;
 
-    // The reconcile tick runs every second, and the pauses double from 100 ms.
-    assert!((3..=9).contains(&offers), "{offers} offers in 4 seconds");
+    // The pauses double from 100 ms.
+    assert!((3..=9).contains(&offers), "{offers} offers in 3 seconds");
     client.telepathy.shutdown().await;
 }
