@@ -191,7 +191,11 @@ mod tests {
     use crate::internal::video::call::tests::iroh_pair;
     use crate::overlay::CONNECTED;
     use crate::types::CodecConfig;
+    use std::time::Duration;
+    use telepathy_audio::FRAME_SIZE;
     use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
+    use telepathy_audio::sea::codec::file::SeaFileHeader;
+    use telepathy_audio::sea::decoder::SeaDecoder;
 
     /// The next call reuses the overlay and the sequence number, so nothing of this one may
     /// still run once it has stopped.
@@ -223,5 +227,65 @@ mod tests {
         assert!(!CONNECTED.load(Relaxed), "the statistics still run");
         let sequence_holders = Arc::strong_count(&controls.audio_sequence);
         assert_eq!(sequence_holders, 1, "the uplink still runs");
+    }
+
+    /// The peer decodes both bitrate modes alike, so only the first byte of a SEA chunk
+    /// shows which one the user got.
+    #[tokio::test]
+    async fn the_peer_hears_the_microphone_in_the_selected_encoding() {
+        for (codec, chunk_type) in [
+            (CodecConfig::new(false, true, 5.0), None),
+            (CodecConfig::new(true, false, 5.0), Some(1)),
+            (CodecConfig::new(true, true, 5.0), Some(2)),
+        ] {
+            let (_client, _server, connection, peer) = iroh_pair().await;
+            let host = MockAudioHost::<MockAudioInput, MockAudioOutput>::default();
+            let controls = Arc::new(AudioControls::new(&codec));
+            let devices = AudioDevices::new(host, controls, &CallSlot::default());
+            let capture = devices.plan_call_capture(None).await.unwrap();
+            let mut call_state = EarlyCallState::new(peer.remote_id(), Arc::clone(&capture));
+            call_state.remote_configuration = capture.header().clone();
+            let mut audio = devices
+                .start_call_audio(
+                    CallId(1),
+                    &call_state,
+                    None,
+                    &Arc::default(),
+                    FrontendEvents::new(Arc::new(|_| Box::pin(async { Ok(()) }))),
+                )
+                .await
+                .unwrap();
+            audio.connect(&connection);
+
+            let packet = tokio::time::timeout(Duration::from_secs(10), peer.read_datagram())
+                .await
+                .expect("the call sends audio")
+                .unwrap();
+            audio.stop().await.unwrap();
+
+            // The sequence number comes first.
+            let frame = &packet[4..];
+            let samples = if let Some(chunk_type) = chunk_type {
+                assert_eq!(frame[0], chunk_type, "{codec:?}");
+                let mut decoder = SeaDecoder::new(SeaFileHeader {
+                    version: 1,
+                    channels: 1,
+                    chunk_size: frame.len() as u16,
+                    frames_per_chunk: FRAME_SIZE as u16,
+                    sample_rate: 48_000,
+                })
+                .unwrap();
+                let mut samples = [0; FRAME_SIZE];
+                decoder.decode_frame(frame, &mut samples).unwrap();
+                samples.to_vec()
+            } else {
+                assert_eq!(frame.len(), 2 * FRAME_SIZE);
+                let samples = frame.as_chunks::<2>().0.iter();
+                samples.map(|sample| i16::from_ne_bytes(*sample)).collect()
+            };
+            // The test microphone repeats a ramp from -0.25 to 0.25.
+            let peak = samples.iter().max().unwrap();
+            assert!((7_000..9_500).contains(peak), "{codec:?}: {peak}");
+        }
     }
 }
