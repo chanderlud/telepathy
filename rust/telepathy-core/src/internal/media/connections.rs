@@ -714,9 +714,17 @@ mod tests {
         }
         assert_eq!(played.recv().await.unwrap(), audio(20));
 
+        // An empty packet keeps its turn. The output processor refuses it and counts it.
+        send(&prepare_packet(&[], 21, false));
+        send_audio(22);
+        assert_eq!(played.recv().await.unwrap(), Bytes::new());
+        assert_eq!(played.recv().await.unwrap(), audio(22));
+        assert_eq!(loss.load(Relaxed), FRAME_SIZE);
+
         cancel.cancel();
         output.await.unwrap().unwrap();
     }
+
     fn drain(sent: &kanal::Receiver<Bytes>) -> Vec<Bytes> {
         std::iter::from_fn(|| sent.try_recv().ok().flatten()).collect()
     }
