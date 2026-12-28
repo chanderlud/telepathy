@@ -720,6 +720,10 @@ nobody in it, as it also does after its last member has left.
 | All integration tests | 395 of 395, 188 s |
 | Integration tests in `media::video_sessions::`, `frontend::` and `session::`, `--stress-count 10` | 10 of 10 rounds of 52 tests, 288 s |
 | Unit tests of the video, session and frontend event modules, `--stress-count 10` | 10 of 10 rounds of 135 tests, 27 s. The run before had the failure of MS-ROOMS-23 |
+| After MS-ROOMS-24 and 25, at 2f1b2bce with retries off: main suite | 705 of 705, 25 s |
+| All integration tests | 411 of 411, 193 s |
+| The new integration tests, `--stress-count 10` | 10 of 10 rounds of 6 tests, 109 s |
+| Unit tests of the room controller, the room join and the manager iteration, `--stress-count 10` | 10 of 10 rounds of 24 tests, 5 s |
 | Random directory histories, 120 steps each with three peers | 3,000 and 60,000 histories without a missed wake-up or a session left running. With one wake-up removed the probe failed at history 7 |
 | Random scheduler histories, 400 steps each with up to 24 members, before 32018751 | 20,000 histories with 1.6 million dials, 535 s. No member starved and the limit on dials held |
 | The same with the final scheduler, seeds 11 to 14 | 4 runs of 5,000 histories, 190 s each, all passed |
