@@ -103,7 +103,11 @@ impl DirectCall {
             }
         });
         handle
-            .set_identity(&server.secret_key().to_bytes(), vec![contact.clone()])
+            .set_identity(
+                &server.secret_key().to_bytes(),
+                vec![contact.clone()],
+                Vec::new(),
+            )
             .await
             .unwrap();
         let sessions = handle.sessions.clone();

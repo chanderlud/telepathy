@@ -57,7 +57,7 @@ fn gated_handle(starting: Option<&Gate>, stopped: &Gate, log: &ManagerStateLog) 
 async fn start_ready(handle: &mut RecordingHandle) {
     let identity = SecretKey::generate();
     handle
-        .set_identity(&identity.to_bytes(), Vec::new())
+        .set_identity(&identity.to_bytes(), Vec::new(), Vec::new())
         .await
         .expect("failed to install test identity");
     match timeout(MANAGER_BOUND, handle.start_manager_and_wait()).await {
@@ -83,7 +83,7 @@ async fn repeated_readiness_waits_follow_identity_changes_without_duplicate_star
 
     let replacement = SecretKey::generate();
     handle
-        .set_identity(&replacement.to_bytes(), Vec::new())
+        .set_identity(&replacement.to_bytes(), Vec::new(), Vec::new())
         .await
         .expect("replace identity");
     handle
@@ -232,7 +232,7 @@ async fn race_state_lifecycle_restart_during_setup_invokes_stopped_before_next_s
     let handle = gated_handle(Some(&starting_gate), &stopped_gate, &log);
     let identity = SecretKey::generate();
     handle
-        .set_identity(&identity.to_bytes(), Vec::new())
+        .set_identity(&identity.to_bytes(), Vec::new(), Vec::new())
         .await
         .expect("failed to install test identity");
     handle.start_manager().await;
@@ -289,7 +289,7 @@ async fn race_state_lifecycle_shutdown_interrupting_setup_parks_on_stopped_callb
 
     let identity = SecretKey::generate();
     handle
-        .set_identity(&identity.to_bytes(), Vec::new())
+        .set_identity(&identity.to_bytes(), Vec::new(), Vec::new())
         .await
         .expect("failed to install test identity");
     handle.start_manager().await;

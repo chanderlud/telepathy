@@ -108,7 +108,7 @@ async fn contact_removal_supersedes_a_start_recorded_before_it() {
         SessionStatusProbe::default(),
     );
     alice
-        .set_identity(&alice_key.to_bytes(), Vec::new())
+        .set_identity(&alice_key.to_bytes(), Vec::new(), Vec::new())
         .await
         .expect("configure alice's identity");
     alice.start_manager().await;

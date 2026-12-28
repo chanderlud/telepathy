@@ -45,7 +45,7 @@ async fn ready(core: &Core) -> (Receiver<(PublicKey, u64)>, DirectoryHandle) {
     let runtime = &core.runtime;
     assert!(runtime.mark_manager_started());
     runtime
-        .set_identity(SecretKey::generate(), Vec::new())
+        .set_identity(SecretKey::generate(), Vec::new(), Vec::new())
         .await;
     let (queue, starts) = channel(START_QUEUE_CAPACITY);
     let directory = directory(core);
@@ -99,8 +99,12 @@ async fn dropping_prepare_resumes_a_start_stalled_on_a_full_queue() {
     // prepare while it waits.
     let prepared = timeout(
         TEST_TIMEOUT,
-        core.runtime
-            .prepare_switch(&core.call_slot, SecretKey::generate(), Vec::new()),
+        core.runtime.prepare_switch(
+            &core.call_slot,
+            SecretKey::generate(),
+            Vec::new(),
+            Vec::new(),
+        ),
     )
     .await
     .expect("prepare must not wait behind a start stalled on the queue")
@@ -147,7 +151,12 @@ async fn committing_prepare_supersedes_a_start_stalled_on_a_full_queue() {
 
     let prepared = timeout(
         TEST_TIMEOUT,
-        runtime.prepare_switch(&core.call_slot, SecretKey::generate(), Vec::new()),
+        runtime.prepare_switch(
+            &core.call_slot,
+            SecretKey::generate(),
+            Vec::new(),
+            Vec::new(),
+        ),
     )
     .await
     .expect("prepare must not wait behind a start stalled on the queue")

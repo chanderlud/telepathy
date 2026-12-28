@@ -123,13 +123,20 @@ where
         peer_id: PublicKey,
         connection: &Connection<impl ConnectionState>,
     ) -> bool {
-        if self.runtime.contact(peer_id).is_some() {
+        // A blocked peer gets the answer a stranger gets, also while a room lists it.
+        let blocked = self.runtime.is_blocked(peer_id);
+        if !blocked && self.runtime.contact(peer_id).is_some() {
             return true;
         }
-        match self.rooms.admits(&peer_id).await {
+        let admitted = if blocked {
+            Ok(false)
+        } else {
+            self.rooms.admits(&peer_id).await
+        };
+        match admitted {
             Ok(true) => return true,
             Ok(false) => {
-                warn!(event = "unknown_peer_connected", peer.id = %peer_id);
+                warn!(event = "unknown_peer_connected", peer.id = %peer_id, blocked);
                 connection.close(VarInt::from_u32(1), b"unknown peer");
             }
             Err(error) => {
@@ -152,6 +159,10 @@ where
         // Room dials are not keyed by the contact list: a removal before this
         // launch does not affect it, one after it ends it.
         let peer_scope = self.runtime.peer_scope(peer);
+        if self.runtime.is_blocked(peer) {
+            debug!(event = "room_dial_ignored_blocked_peer", peer.id = %peer);
+            return;
+        }
         self.emit_outbound_status(
             &directory,
             peer,

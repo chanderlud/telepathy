@@ -42,14 +42,18 @@ void main() {
         }
       },
     );
-    await telepathy
-        .setIdentity(key: List<int>.filled(32, 7), contacts: <Contact>[]);
+    await telepathy.setIdentity(
+        key: List<int>.filled(32, 7),
+        contacts: <Contact>[],
+        blocked: <String>[]);
     await telepathy.startManager();
     await _waitForCount(received, 1);
 
     // A new identity stops the manager and starts it again.
-    await telepathy
-        .setIdentity(key: List<int>.filled(32, 8), contacts: <Contact>[]);
+    await telepathy.setIdentity(
+        key: List<int>.filled(32, 8),
+        contacts: <Contact>[],
+        blocked: <String>[]);
     await _waitForCount(received, 3);
     await telepathy.shutdown();
     await _waitForCount(received, 4);

@@ -255,7 +255,9 @@ class _RecordingTelepathy implements Telepathy {
 
   @override
   Future<PreparedIdentitySwitch> prepareIdentitySwitch(
-      {required List<int> targetKey, required List<Contact> targetContacts}) {
+      {required List<int> targetKey,
+      required List<Contact> targetContacts,
+      required List<String> targetBlocked}) {
     final completer = Completer<PreparedIdentitySwitch>();
     prepareIdentitySwitchCallers.add(completer);
     if (!prepareIdentitySwitchEntered.isCompleted) {
@@ -286,7 +288,9 @@ class _RecordingTelepathy implements Telepathy {
   void setEfficiencyMode({required bool enabled}) {}
   @override
   Future<void> setIdentity(
-      {required List<int> key, required List<Contact> contacts}) async {}
+      {required List<int> key,
+      required List<Contact> contacts,
+      required List<String> blocked}) async {}
   @override
   Future<void> setInputDevice({String? deviceId}) async {}
   @override

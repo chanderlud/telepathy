@@ -5,7 +5,7 @@ use crate::internal::directory::RoomSessions;
 use crate::internal::error::ErrorKind;
 use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::media::audio::AudioDevices;
-use crate::internal::runtime::{JoinHandle, spawn_task};
+use crate::internal::runtime::{JoinHandle, RuntimeIntent, spawn_task};
 use futures_util::FutureExt;
 use std::sync::Arc;
 use telepathy_audio::devices::AudioHost;
@@ -27,9 +27,7 @@ where
     sessions: RoomSessions,
     devices: AudioDevices<H>,
     events: FrontendEvents,
-    /// The handle's shutdown signal. A join that starts after shutdown has
-    /// cancelled unpublished joins cancels itself.
-    stopped: CancellationToken,
+    runtime: Arc<RuntimeIntent>,
     controllers: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -42,14 +40,14 @@ where
         sessions: RoomSessions,
         devices: AudioDevices<H>,
         events: FrontendEvents,
-        stopped: CancellationToken,
+        runtime: Arc<RuntimeIntent>,
     ) -> Self {
         Self {
             rooms,
             sessions,
             devices,
             events,
-            stopped,
+            runtime,
             controllers: Mutex::default(),
         }
     }
@@ -85,13 +83,18 @@ where
             .collect();
 
         let mut join = self.rooms.begin_join(&members, operation)?;
+        // Checked after the join is registered, so that a block which comes later finds
+        // the join and ends it.
+        if let Some(blocked) = members.iter().find(|peer| self.runtime.is_blocked(**peer)) {
+            return Err(ErrorKind::PeerBlocked(*blocked).into());
+        }
         let room_owner = join.owner();
         // A room that fails after this reports its end under this id.
         let joined = Some(room_owner.0);
         let join_cancel = join.cancellation();
         // `shutdown` cancels `stop_manager` before it cancels the pending join, so a join
         // installed after that sweep sees the stopped manager here.
-        if self.stopped.is_cancelled() {
+        if self.runtime.stop_manager.is_cancelled() {
             join_cancel.cancel();
         }
         let operation = &join_cancel;

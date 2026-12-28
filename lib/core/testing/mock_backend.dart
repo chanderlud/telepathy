@@ -152,6 +152,14 @@ class MockTelepathy implements Telepathy {
   }
 
   @override
+  Future<void> blockPeer({required String peerId}) async {
+    _stateController.updateSession((peerId, const SessionStatus.inactive()));
+  }
+
+  @override
+  void unblockPeer({required String peerId}) {}
+
+  @override
   Future<int?> startCall(
       {required Contact contact, required StartOperation operation}) async {
     await Future<void>.delayed(const Duration(milliseconds: 900));
@@ -250,7 +258,9 @@ class MockTelepathy implements Telepathy {
 
   @override
   Future<void> setIdentity(
-      {required List<int> key, required List<Contact> contacts}) async {}
+      {required List<int> key,
+      required List<Contact> contacts,
+      required List<String> blocked}) async {}
 
   @override
   void updateContact({required Contact contact}) {}
@@ -307,7 +317,8 @@ class MockTelepathy implements Telepathy {
   @override
   Future<PreparedIdentitySwitch> prepareIdentitySwitch(
           {required List<int> targetKey,
-          required List<Contact> targetContacts}) =>
+          required List<Contact> targetContacts,
+          required List<String> targetBlocked}) =>
       throw UnimplementedError('identity switch is not implemented in mock');
 
   @override

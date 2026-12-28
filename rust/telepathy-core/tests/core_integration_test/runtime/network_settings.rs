@@ -214,7 +214,7 @@ async fn a_restart_that_replaces_a_save_keeps_its_settings() {
             .expect("the save takes the settings over before it connects");
         client
             .telepathy
-            .set_identity(&SecretKey::generate().to_bytes(), Vec::new())
+            .set_identity(&SecretKey::generate().to_bytes(), Vec::new(), Vec::new())
             .await
             .expect("the save does not block a profile switch");
     };

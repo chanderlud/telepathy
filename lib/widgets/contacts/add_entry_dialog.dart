@@ -6,11 +6,14 @@ import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/utils/dialog_utils.dart';
+import 'package:telepathy/core/utils/format_utils.dart';
 import 'package:telepathy/core/utils/room_format_utils.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/ui/ui.dart';
+
+import 'peer_menu.dart';
 
 Future<void> showAddEntryDialog(BuildContext context) {
   return showTpDialog(
@@ -244,7 +247,8 @@ class _AddContactFormState extends State<_AddContactForm> {
     setState(() => _error = null);
   }
 
-  void _submit(ProfilesController profilesController, Telepathy telepathy) {
+  Future<void> _submit(
+      ProfilesController profilesController, Telepathy telepathy) async {
     final String nickname = _nicknameInput.text.trim();
     final String peerId = _peerIdInput.text.trim();
 
@@ -253,6 +257,11 @@ class _AddContactFormState extends State<_AddContactForm> {
       return;
     } else if (profilesController.peerId == peerId) {
       setState(() => _error = 'You cannot add yourself as a contact');
+      return;
+    }
+    if (!await unblockPeers(context, <String>[peerId],
+            purpose: 'add them as a contact') ||
+        !mounted) {
       return;
     }
 
@@ -291,7 +300,7 @@ class _AddContactFormState extends State<_AddContactForm> {
           focusNode: _nicknameFocusNode,
           onChanged: (_) => setState(() => _error = null),
           onSubmitted: (_) {
-            if (canSubmit) _submit(profilesController, telepathy);
+            if (canSubmit) unawaited(_submit(profilesController, telepathy));
           },
         ),
         const SizedBox(height: 14),
@@ -305,7 +314,9 @@ class _AddContactFormState extends State<_AddContactForm> {
                 hint: 'string encoded peer ID',
                 onChanged: (_) => setState(() => _error = null),
                 onSubmitted: (_) {
-                  if (canSubmit) _submit(profilesController, telepathy);
+                  if (canSubmit) {
+                    unawaited(_submit(profilesController, telepathy));
+                  }
                 },
               ),
             ),
@@ -367,7 +378,8 @@ class _AddRoomFormState extends State<_AddRoomForm> {
   static const String _nameTooLong =
       'A room name can have at most ${Room.maxNameLength} characters';
 
-  void _addPeerId(ProfilesController profilesController, String peerId) {
+  Future<void> _addPeerId(
+      ProfilesController profilesController, String peerId) async {
     final String trimmed = peerId.trim();
 
     if (trimmed.isEmpty) {
@@ -383,6 +395,11 @@ class _AddRoomFormState extends State<_AddRoomForm> {
       return;
     } else if (_peerIds.length + 1 >= Room.maxMembers) {
       setState(() => _error = _tooManyMembers);
+      return;
+    }
+    if (!await unblockPeers(context, <String>[trimmed],
+            purpose: 'add them to this room') ||
+        !mounted) {
       return;
     }
 
@@ -424,6 +441,12 @@ class _AddRoomFormState extends State<_AddRoomForm> {
         others.firstWhereOrNull((p) => !profilesController.isValidPeerId(p));
     if (invalid != null) {
       setState(() => _error = 'Room details contain an invalid peer ID');
+      return;
+    }
+    if (!mounted ||
+        !await unblockPeers(context, others,
+            purpose: 'add them to this room') ||
+        !mounted) {
       return;
     }
 
@@ -540,7 +563,7 @@ class _AddRoomFormState extends State<_AddRoomForm> {
                 tooltip: 'Add contact to room',
                 onPressed: () {
                   if (shownPeer != null) {
-                    _addPeerId(profilesController, shownPeer);
+                    unawaited(_addPeerId(profilesController, shownPeer));
                   }
                 },
               ),
@@ -558,7 +581,7 @@ class _AddRoomFormState extends State<_AddRoomForm> {
                   label: profilesController
                           .contactWithPeerId(peerId)
                           ?.nickname() ??
-                      _truncatePeerId(peerId),
+                      truncatePeerId(peerId),
                   onRemove: () => setState(() {
                     _peerIds.remove(peerId);
                     _error = null;
@@ -592,11 +615,6 @@ class _AddRoomFormState extends State<_AddRoomForm> {
       ],
     );
   }
-}
-
-String _truncatePeerId(String peerId) {
-  if (peerId.length <= 16) return peerId;
-  return '${peerId.substring(0, 8)}…${peerId.substring(peerId.length - 6)}';
 }
 
 class _MemberChip extends StatelessWidget {

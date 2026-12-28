@@ -10,7 +10,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'player.dart';
 import 'types.dart';
 
-// These functions are ignored because they are not marked as `pub`: `frontend_handler`
+// These functions are ignored because they are not marked as `pub`: `frontend_handler`, `parse_blocked`, `parse_peer_id`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<PreparedIdentitySwitch>>
 abstract class PreparedIdentitySwitch implements RustOpaqueInterface {
@@ -36,6 +36,11 @@ abstract class Telepathy implements RustOpaqueInterface {
 
   /// Blocks while an audio test is running
   Future<void> audioTest();
+
+  /// Removes the contact and refuses the peer until `unblock_peer`, directly and in
+  /// rooms. The call, room or join it is in ends as if the user hung up, without an
+  /// event, and is over when this returns.
+  Future<void> blockPeer({required String peerId});
 
   ChatMessage buildChat(
       {required Contact contact,
@@ -79,7 +84,9 @@ abstract class Telepathy implements RustOpaqueInterface {
   void pauseStatistics();
 
   Future<PreparedIdentitySwitch> prepareIdentitySwitch(
-      {required List<int> targetKey, required List<Contact> targetContacts});
+      {required List<int> targetKey,
+      required List<Contact> targetContacts,
+      required List<String> targetBlocked});
 
   Future<VideoStartOutcome> requestVideoSource(
       {required Contact contact, required VideoSource source});
@@ -105,10 +112,12 @@ abstract class Telepathy implements RustOpaqueInterface {
 
   void setEfficiencyMode({required bool enabled});
 
-  /// Sets the signing key and the contacts that belong to it. The manager dials
-  /// all of them when it starts.
+  /// Sets the signing key, and the contacts and blocked Peer IDs that belong to it. The
+  /// manager dials all contacts when it starts, except the blocked ones.
   Future<void> setIdentity(
-      {required List<int> key, required List<Contact> contacts});
+      {required List<int> key,
+      required List<Contact> contacts,
+      required List<String> blocked});
 
   Future<void> setInputDevice({String? deviceId});
 
@@ -144,6 +153,9 @@ abstract class Telepathy implements RustOpaqueInterface {
 
   Future<VideoStopOutcome> stopVideoSource(
       {required VideoSessionIdentity identity});
+
+  /// Lets the peer be added again. This does not make it a contact.
+  void unblockPeer({required String peerId});
 
   /// Records a contact that was added or changed, so the backend admits it when
   /// it connects and uses its current name. It does not dial the contact.

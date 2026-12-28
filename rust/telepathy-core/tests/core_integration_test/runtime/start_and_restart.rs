@@ -57,7 +57,7 @@ async fn race_audit_runtime_restart_manager_never_returns_without_a_started_mana
     init_test_tracing();
     let handle = mock_handle(ManagerLifecycle::Restartable);
     handle
-        .set_identity(&SecretKey::generate().to_bytes(), Vec::new())
+        .set_identity(&SecretKey::generate().to_bytes(), Vec::new(), Vec::new())
         .await
         .expect("install identity without starting the manager");
 
@@ -93,7 +93,7 @@ async fn race_audit_runtime_start_manager_and_wait_times_out_during_setup() {
         ManagerLifecycle::StartingGate(gate.clone()),
     );
     handle
-        .set_identity(&SecretKey::generate().to_bytes(), Vec::new())
+        .set_identity(&SecretKey::generate().to_bytes(), Vec::new(), Vec::new())
         .await
         .expect("install identity");
 
@@ -131,7 +131,7 @@ async fn race_audit_runtime_cancelled_join_reports_call_already_active_after_rea
     let gate = Gate::default();
     let handle = mock_handle(ManagerLifecycle::StartingGate(gate.clone()));
     handle
-        .set_identity(&SecretKey::generate().to_bytes(), Vec::new())
+        .set_identity(&SecretKey::generate().to_bytes(), Vec::new(), Vec::new())
         .await
         .expect("install identity");
     handle.start_manager().await;
@@ -147,7 +147,7 @@ async fn race_audit_runtime_cancelled_join_reports_call_already_active_after_rea
     // Another owner claims the call slot while the join is parked on readiness.
     let prepared: PreparedIdentitySwitch = timeout(
         TEST_TIMEOUT,
-        handle.prepare_identity_switch(SecretKey::generate().to_bytes(), Vec::new()),
+        handle.prepare_identity_switch(SecretKey::generate().to_bytes(), Vec::new(), Vec::new()),
     )
     .await
     .expect("prepare must not wait behind a join parked on readiness")
