@@ -632,15 +632,33 @@ A reading pass before the campaign left five candidates for this area.
 | F4 | The loss window holds 101 samples and can scale to a stale maximum. | Confirmed (MS-FLUTTER-01). |
 | F5 | Two changes of the custom ringtone can run at once. | Confirmed (MS-FLUTTER-18). It is reachable because the guard is a flag in the State of the settings section, which a new State does not have. |
 
-## A stored room with a member ID that cannot be read
+## Stored rooms and contacts that cannot be read
 
-This question came from the review of the rooms area. `Room.fromJson` asks the core for the room hash, and `room_hash` returns an error for a member ID it cannot parse.
+This question came from the review of the rooms area. The behavior is as it was before the campaign, and what to do about it is a decision for the owner.
 
-- **The other records.** `loadRooms` reads each room inside its own `try`. The damaged room is left out and the other rooms load. Contacts are stored under another key and load as before. `with a member ID the backend cannot read cost only that room` in `test/controllers/profiles_controller_stored_data_test.dart` checks this through the real bridge (`6f32cfa4`). The older test of damaged records used records of a wrong shape only, so this path had no test before.
-- **The next save.** `_saveRoomsFor` writes the rooms that loaded. The first change to any room of that profile therefore removes the damaged record from storage. A one-off probe confirmed it. After `saveRooms` the stored text held the two good rooms and nothing else.
-- **What the user sees.** Nothing on screen. The debug console gets `invalid room format for <key>: Instance of 'DartError'`, which does not name the member ID.
+**What happens now.** A one-off probe on the current code with the real bridge gave this.
 
-No record hides or loses another one, so the code was left as it is. Two things are open for a decision. A record that cannot be read could be kept in storage as it is. The warning could carry the message of the error. Damaged contacts are handled the same way.
+| What is stored | After a start | After the next save of that kind |
+| --- | --- | --- |
+| One contact with an unreadable peer ID beside a good one | The good one loads. | The damaged one is gone from storage. |
+| One room with an unreadable member ID beside a good one | The good one loads. | The damaged one is gone from storage. |
+| Text that is not a JSON object, such as a file cut short | The profile loads without any contacts or without any rooms. | All of them are gone from storage. |
+
+- **When the next save comes.** Any change to a contact, such as a new name or a moved volume slider, writes all contacts of the profile. Any change to a room writes all rooms. Closing the edit dialog of a contact is enough.
+- **What the user sees.** Nothing on screen. The log names the record, its storage key and the reason (MS-FLUTTER-44).
+- **What it costs.** The backend admits only the contacts it was given, so a contact that is left out can no longer call. A room can be put back with its details from another member.
+- **What can cause it.** A damaged disk, another program, or a version that stored something this one cannot read. The app itself does not store a record it cannot read.
+
+**Options.**
+
+| Option | What it gives | What it costs |
+| --- | --- | --- |
+| 1. Leave it | No work. | Data is lost without a word to the user. |
+| 2. Say so at startup, as the app does for a lost custom ringtone | The user knows which contacts or rooms are missing and can add them again. | The data is still lost with the next save. One more dialog and its tests. |
+| 3. Keep the records that cannot be read, and write them back with every save | Nothing is lost, and a later version or a repaired record is read again. | The profile holds the raw records beside the loaded ones. There has to be a way to delete one, or it stays forever. Text that is not JSON cannot be merged this way. |
+| 4. Copy the stored text to a second key before the first save that would drop something | Covers the damaged record and the damaged text alike, and leaves the save as it is. | The copy holds contacts, so deleting a profile has to delete it too. Someone has to restore it by hand unless the app offers it. |
+
+Options 2 and 4 together would tell the user and keep the data, with the least change to the save itself.
 
 ### MS-FLUTTER-40. A sound test and a call that starts beside it overwrite each other
 
