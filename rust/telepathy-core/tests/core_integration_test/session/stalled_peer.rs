@@ -474,11 +474,8 @@ async fn a_start_is_refused_while_the_contacts_only_session_finishes() {
     // window, so the session keeps waiting for it to arrive.
     send_scripted_control(&mut peer.send, offer).await;
     wait_for_log_line(
-        &[
-            "invalid_audio_header_rejected",
-            &peer.contact.get_peer_id().to_string(),
-        ],
-        "the client ends the session",
+        &["session_flushing", &peer.contact.get_peer_id().to_string()],
+        "the session only delivers its last messages",
     )
     .await;
     assert!(

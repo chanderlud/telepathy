@@ -87,6 +87,14 @@ pub(super) enum ScriptedControl {
     },
     #[speedy(tag = 6)]
     KeepAlive,
+    /// The fields of a `VideoEnvelope`.
+    #[speedy(tag = 7)]
+    Video {
+        session_id: [u8; 16],
+        revision: u8,
+        opens_session: bool,
+        body: Vec<u8>,
+    },
     #[speedy(tag = 8)]
     Withdraw { offer_id: u64 },
 }
@@ -361,6 +369,13 @@ pub(super) async fn send_scripted_control(send: &mut ScriptedSend, message: Scri
     ))
     .await
     .expect("send a scripted control message");
+}
+
+/// Sends `message` over and over, frame by frame, until the peer closes the stream. The
+/// reader on the other side then rarely finds the stream empty.
+pub(super) async fn write_without_pause(send: &mut ScriptedSend, message: ScriptedControl) {
+    let frame = tokio_util::bytes::Bytes::from(message.write_to_vec().unwrap());
+    while send.send(frame.clone()).await.is_ok() {}
 }
 
 /// Reads the next control message other than `KeepAlive`, within `within`.

@@ -382,6 +382,7 @@ mod tests {
             offering.on_message(&hello_ack(OWN_OFFER)),
             OfferingStep::Handle
         );
+        assert_eq!(offering.offer_id(), OWN_OFFER);
     }
 
     /// A void offer is answered once, and only a void offer is.

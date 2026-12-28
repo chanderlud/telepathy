@@ -169,11 +169,44 @@ mod tests {
     use super::*;
     use crate::internal::messages::AudioHeader;
     use crate::internal::video::call::tests::iroh_pair;
+    use futures_util::poll;
+    use std::pin::pin;
     use tokio::io::{AsyncReadExt, duplex};
     use tokio::time::{Instant, sleep};
 
     /// How much the stream takes before the peer reads.
     const WINDOW: usize = 1024;
+
+    /// A writer without its task, so that a test decides how many bytes the peer has taken.
+    struct Unwritten {
+        writer: ControlWriter,
+        taken: watch::Sender<u64>,
+        queue: UnboundedReceiver<BytesMut>,
+        local: Connection,
+        _peers: (iroh::Endpoint, iroh::Endpoint, Connection),
+    }
+
+    impl Unwritten {
+        async fn new() -> Self {
+            let (client, server, remote, local) = iroh_pair().await;
+            let (frames, queue) = unbounded_channel();
+            let (taken, written) = watch::channel(0);
+            let writer = ControlWriter {
+                connection: local.clone(),
+                codec: control_codec(),
+                frames,
+                queued: 0,
+                written,
+            };
+            Self {
+                writer,
+                taken,
+                queue,
+                local,
+                _peers: (client, server, remote),
+            }
+        }
+    }
 
     fn frame(length: usize) -> BytesMut {
         BytesMut::from_iter((0..length).map(|index| index as u8))
@@ -258,6 +291,61 @@ mod tests {
         assert!(local.close_reason().is_some());
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_largest_chat_and_offer_and_64_kib_may_wait_and_not_a_frame_more() {
+        const CHAT_FRAME_OVERHEAD: usize = 20;
+        const OFFER_FRAME_OVERHEAD: usize = 40;
+        const KEEP_ALIVE_FRAME: u64 = 12;
+        const LIMIT: u64 = (8 + 4) * 1024 * 1024 + 64 * 1024;
+        let mut stalled = Unwritten::new().await;
+        let writer = &mut stalled.writer;
+
+        writer
+            .enqueue(&chat(SESSION_MAX_FRAME_LENGTH - 12))
+            .unwrap();
+        writer.enqueue(&offer(MAX_RINGTONE_LENGTH)).unwrap();
+        let small = 64 * 1024 - (8 + OFFER_FRAME_OVERHEAD) - CHAT_FRAME_OVERHEAD;
+        let limit = writer.enqueue(&chat(small)).unwrap();
+        assert_eq!(limit, LIMIT);
+
+        // The peer takes as much as the next frame adds.
+        stalled.taken.send(KEEP_ALIVE_FRAME).unwrap();
+        let end = writer.enqueue(&ProtocolMessage::KeepAlive).unwrap();
+        assert_eq!(end, limit + KEEP_ALIVE_FRAME);
+        assert!(stalled.local.close_reason().is_none());
+
+        writer
+            .enqueue(&ProtocolMessage::KeepAlive)
+            .expect_err("twelve bytes past the limit");
+        assert!(stalled.local.close_reason().is_some());
+        let mut queued = 0;
+        while let Ok(frame) = stalled.queue.try_recv() {
+            queued += frame.len() as u64;
+        }
+        assert_eq!(queued, end, "a refused frame is not queued");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_position_is_written_once_the_peer_took_that_many_bytes() {
+        let mut stalled = Unwritten::new().await;
+        let first = stalled.writer.enqueue(&chat(100)).unwrap();
+        let last = stalled.writer.enqueue(&ProtocolMessage::goodbye()).unwrap();
+        let writer = &stalled.writer;
+        let mut first_written = pin!(writer.written(first));
+        let mut drained = pin!(writer.drained());
+        assert!(poll!(&mut first_written).is_pending());
+
+        stalled.taken.send(first).unwrap();
+        assert!(poll!(&mut first_written).is_ready());
+        assert!(poll!(&mut drained).is_pending(), "the goodbye still waits");
+        stalled.taken.send(last).unwrap();
+        assert!(poll!(&mut drained).is_ready());
+
+        // A stream that failed never gets further, and nothing waits for it.
+        drop(stalled.taken);
+        assert!(poll!(pin!(writer.written(last + 1))).is_ready());
+    }
+
     /// The session's reader learns of the failure from the closed connection.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_failed_write_closes_the_connection() {
@@ -288,5 +376,26 @@ mod tests {
         timeout(Duration::from_secs(5), remote.closed())
             .await
             .expect("nothing else holds the connection");
+    }
+
+    /// The peer does not read, so the frame behind the stream's window never arrives.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn finishing_gives_up_on_a_peer_that_does_not_read() {
+        let (_client, _server, remote, local) = iroh_pair().await;
+        let stream = local.open_uni().await.unwrap();
+        let mut writer = ControlWriter::new(local, stream);
+        writer.enqueue(&chat(SESSION_MAX_FRAME_LENGTH / 2)).unwrap();
+        let _unread = remote.accept_uni().await.unwrap();
+        let started = Instant::now();
+
+        timeout(5 * FINISH_TIMEOUT, writer.finish())
+            .await
+            .expect("the wait for the peer is bounded");
+
+        assert!(
+            started.elapsed() >= FINISH_TIMEOUT,
+            "{:?}",
+            started.elapsed()
+        );
     }
 }

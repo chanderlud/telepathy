@@ -117,6 +117,11 @@ impl Default for SessionStatusProbe {
 }
 
 impl SessionStatusProbe {
+    /// The status the frontend heard last for the peer.
+    pub(super) fn status(&self, peer_id: &[u8]) -> Option<SessionStatus> {
+        self.statuses.lock().unwrap().get(peer_id).cloned()
+    }
+
     pub(super) fn connected_count(&self, peer_id: &[u8]) -> usize {
         self.connected_counts
             .lock()
@@ -712,6 +717,8 @@ pub(super) struct PendingAcceptProbe {
     pub(super) accepted_notify: Arc<Notify>,
     /// The prompt the core opened last.
     pub(super) latest: Arc<AtomicU32>,
+    /// The ringtone that prompt came with.
+    pub(super) latest_ringtone: Arc<Mutex<Option<Vec<u8>>>>,
     /// Answers requested before any prompt was open; the next prompt takes one.
     deferred: Arc<AtomicUsize>,
     answers: PromptAnswers,
@@ -1398,6 +1405,7 @@ fn recording_callbacks(
         let probe = probe.clone();
         observe(move |call: IncomingCall| {
             info!("accept prompt {} opened", call.prompt_id);
+            *probe.latest_ringtone.lock().unwrap() = call.ringtone;
             probe.opened(call.prompt_id);
             Box::pin(async {})
         })

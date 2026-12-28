@@ -143,6 +143,44 @@ async fn contact_removal_supersedes_a_start_recorded_before_it() {
     assert!(!dialed, "C9: bob was dialed after alice removed him");
 }
 
+/// The frontend takes a deleted contact off its list itself, so the session that the
+/// removal ends reports nothing. An `Inactive` for it would name a contact that is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_contacts_session_ends_without_a_status() {
+    init_test_tracing();
+    let (alice_key, alice_contact) = identity("Alice Nakamura");
+    let (bob_key, bob_contact) = identity("Bob Okafor");
+    let alice = peer(alice_key, &bob_contact, States::default()).await;
+    let bob = peer(bob_key, &alice_contact, States::default()).await;
+    let bob_id = bob_contact.get_peer_id();
+    bob.telepathy.start_session(&alice_contact).await;
+    let connected = SessionStatus::Connected {
+        relayed: false,
+        remote_address: String::new(),
+    };
+    alice
+        .session_status_probe
+        .wait_for(bob_id.as_bytes(), connected)
+        .await;
+    let session = alice.telepathy.session_id(&bob_id).await.unwrap();
+
+    alice.remove_contact(&bob_contact).await;
+    wait_for_log_line(
+        &["session_cleaned_up", &session.to_string()],
+        "the removed contact's session ends",
+    )
+    .await;
+    // The shutdown delivers what the frontend has not heard yet.
+    alice.telepathy.shutdown().await;
+    let last_status = alice.session_status_probe.status(bob_id.as_bytes());
+    bob.telepathy.shutdown().await;
+
+    assert!(
+        matches!(last_status, Some(SessionStatus::Connected { .. })),
+        "the removed contact's session reported {last_status:?}"
+    );
+}
+
 /// The removal must end the dial in flight. Otherwise the re-add coalesces into it and
 /// never connects.
 #[tokio::test(flavor = "multi_thread")]

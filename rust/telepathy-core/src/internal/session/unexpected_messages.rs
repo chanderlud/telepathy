@@ -28,3 +28,16 @@ impl UnexpectedMessages {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_first_ten_messages_of_a_session_are_logged() {
+        let unexpected = UnexpectedMessages::default();
+        let logged: Vec<bool> = (0..12).map(|_| unexpected.may_log()).collect();
+        assert_eq!(logged[..10], [true; 10]);
+        assert_eq!(logged[10..], [false; 2]);
+    }
+}

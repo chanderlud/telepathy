@@ -993,3 +993,218 @@ async fn a_carried_call_that_nobody_reads_is_held_until_the_acceptance_ends() {
     assert_eq!(callee.slot.current(), CallSlotState::Idle);
     assert_eq!(callee.ends_heard(), 1);
 }
+
+/// The negotiation that placed the user's own call gave it up. With the session lost the
+/// call stays for a replacement to place.
+#[tokio::test(start_paused = true)]
+async fn the_users_own_call_ends_when_its_negotiation_gives_it_up_on_a_live_session() {
+    let mut caller = Callee::new();
+    caller.slot.start(caller.peer);
+    let call = caller.slot.snapshot().id();
+    let session = Uuid::new_v4();
+
+    caller.slot.settle(call, session, true, notice());
+    assert_eq!(caller.slot.current(), CallSlotState::PendingOutgoing);
+    assert_eq!(caller.ends_heard(), 0);
+
+    caller.slot.settle(call, session, false, notice());
+    assert_eq!(caller.slot.current(), CallSlotState::Idle);
+    let states = caller.heard.call_states();
+    assert!(
+        matches!(states.as_slice(), [CallState::CallEnded(message, false)] if *message == notice().0),
+        "{states:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_held_call_that_expires_ends_with_the_notice_it_was_held_with() {
+    let (mut callee, session, owner) = Callee::accepted().await;
+    let held_with: EndNotice = ("Mateo García hat aufgelegt".into(), true);
+    callee.slot.settle(owner, session, true, held_with.clone());
+    assert_eq!(callee.slot.current(), CallSlotState::AwaitingRedrive);
+
+    sleep(REDRIVE_WINDOW + TICK).await;
+
+    let states = callee.heard.call_states();
+    assert!(
+        matches!(states.as_slice(), [CallState::CallEnded(message, true)] if *message == held_with.0),
+        "{states:?}"
+    );
+}
+
+/// A goodbye names no offer, so the session that reads it says which offer its caller left.
+/// Only a call that waits for that offer ends.
+#[tokio::test(start_paused = true)]
+async fn a_caller_that_left_ends_only_the_call_that_waits_for_its_offer() {
+    let (mut callee, ringing) = Callee::ringing();
+    settle_tasks().await;
+    callee.slot.caller_left(callee.peer, OFFER + 1);
+    callee.slot.caller_left(peer(), OFFER);
+    assert_eq!(callee.slot.current(), CallSlotState::PendingIncoming);
+    callee.slot.caller_left(callee.peer, OFFER);
+    assert_eq!(callee.slot.current(), CallSlotState::Idle);
+    assert!(ringing.outcome.await.is_err());
+    assert!(callee.heard.is_closed(ringing.call));
+    assert_eq!(callee.ends_heard(), 0);
+
+    let (mut callee, ..) = Callee::accepted().await;
+    callee.slot.caller_left(callee.peer, OFFER + 1);
+    callee.slot.withdraw(callee.peer, OFFER + 1, &callee.offers);
+    assert_eq!(callee.slot.current(), CallSlotState::PendingIncoming);
+    callee.slot.caller_left(callee.peer, OFFER);
+    assert_eq!(callee.slot.current(), CallSlotState::Idle);
+    let states = callee.heard.call_states();
+    assert!(
+        matches!(states.as_slice(), [CallState::CallEnded(message, true)] if message.is_empty()),
+        "{states:?}"
+    );
+
+    // A controller ends an active call itself, but nothing re-drives it any more.
+    let (mut callee, session, owner) = Callee::accepted().await;
+    assert!(callee.slot.activate_on(owner, session));
+    callee.slot.caller_left(callee.peer, OFFER);
+    assert_eq!(callee.slot.current(), CallSlotState::ActiveDirect);
+    callee.slot.settle(owner, session, true, notice());
+    assert_eq!(callee.slot.current(), CallSlotState::Idle);
+    assert_eq!(callee.ends_heard(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_negotiation_ends_only_the_call_that_still_rings_for_it() {
+    let (callee, ringing) = Callee::ringing();
+    callee
+        .slot
+        .end_ringing(callee.peer, Some(CallId(ringing.call.0 + 1)));
+    callee.slot.end_ringing(peer(), Some(ringing.call));
+    assert_eq!(callee.slot.current(), CallSlotState::PendingIncoming);
+    callee.slot.end_ringing(callee.peer, Some(ringing.call));
+    assert_eq!(callee.slot.current(), CallSlotState::Idle);
+
+    let (callee, ..) = Callee::accepted().await;
+    callee.slot.end_ringing(callee.peer, None);
+    assert_eq!(
+        callee.slot.current(),
+        CallSlotState::PendingIncoming,
+        "the user accepted it"
+    );
+}
+
+/// The negotiation stopped waiting in the moment the user accepted, and its session is
+/// still there. No other session sends the offer again, so the call is not held.
+#[tokio::test(start_paused = true)]
+async fn an_acceptance_left_unread_on_a_live_session_ends_its_call() {
+    let (mut callee, ringing) = Callee::ringing();
+    assert!(callee.slot.answer(ringing.call, true));
+
+    ringing.outcome.leave(false);
+
+    assert_eq!(callee.slot.current(), CallSlotState::Idle);
+    assert_eq!(callee.ends_heard(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn observations_name_the_call_and_the_moment_they_were_made_for() {
+    let slot = CallSlot::default();
+    assert!(!slot.can_carry_acceptance(peer(), OFFER, Uuid::new_v4()));
+    assert!(slot.try_acquire(CallSlotState::ActiveDirect, Some(peer())));
+    let owner = slot.snapshot();
+    assert!(slot.is_current(owner.id()));
+    assert!(!slot.is_current(CallId(owner.generation + 1)));
+
+    let mut changed = pin!(slot.wait_for_change(owner));
+    assert!(poll!(&mut changed).is_pending());
+    slot.release();
+    assert!(poll!(&mut changed).is_ready());
+    assert!(!slot.is_current(owner.id()));
+    assert!(poll!(pin!(slot.wait_for_change(owner))).is_ready());
+
+    // An offer's deadline is one window after its first write, also for a call that is over.
+    let peer = peer();
+    slot.start(peer);
+    let call = slot.snapshot().id();
+    slot.own_offer(call).unwrap();
+    let written = Instant::now();
+    assert_eq!(
+        slot.own_offer_deadline(call, REDRIVE_WINDOW),
+        written + REDRIVE_WINDOW
+    );
+    advance(TICK).await;
+    assert_eq!(
+        slot.own_offer_deadline(call, REDRIVE_WINDOW),
+        written + REDRIVE_WINDOW
+    );
+    slot.hang_up(call, |_, _| {});
+    assert_eq!(
+        slot.own_offer_deadline(call, REDRIVE_WINDOW),
+        Instant::now() + REDRIVE_WINDOW
+    );
+}
+
+#[test]
+fn a_lease_holds_the_slot_until_it_is_dropped_and_frees_no_later_owner() {
+    let slot = CallSlot::default();
+    let lease = CallSlotLease::acquire(&slot, Exclusive::AudioTest).expect("the slot is idle");
+    assert_eq!(slot.current(), CallSlotState::AudioTest);
+    assert!(slot.is_current(lease.id()));
+    assert!(CallSlotLease::acquire(&slot, Exclusive::Room).is_none());
+    drop(lease);
+    assert_eq!(slot.current(), CallSlotState::Idle);
+
+    let lease = CallSlotLease::acquire(&slot, Exclusive::IdentitySwitch).expect("idle again");
+    assert_eq!(slot.current(), CallSlotState::IdentitySwitch);
+    slot.release();
+    assert!(slot.try_acquire(CallSlotState::RoomCall, None));
+    drop(lease);
+    assert_eq!(slot.current(), CallSlotState::RoomCall);
+}
+
+/// The peer moves on to another offer while its prompts are paused. The prompt that rang
+/// closes, and the new offer gets neither a prompt nor the slot.
+#[tokio::test(start_paused = true)]
+async fn an_offer_of_a_paused_peer_still_closes_the_prompt_it_replaces() {
+    let mut callee = Callee::new();
+    callee.ring(OFFER);
+    callee.ring(OFFER + 1);
+    let third = callee.ring(OFFER + 2);
+    settle_tasks().await;
+
+    let claim = callee.offer(OFFER + 3, Uuid::new_v4());
+
+    assert!(matches!(claim, IncomingClaim::Paused));
+    assert_eq!(callee.slot.current(), CallSlotState::Idle);
+    assert!(third.outcome.await.is_err());
+    assert!(callee.heard.is_closed(third.call));
+    assert_eq!(callee.heard.prompts_shown(), 3);
+    assert_eq!(callee.ends_heard(), 0);
+}
+
+/// Nobody told these calls why they are over, so the user reads that the session stopped,
+/// as something this side did.
+#[tokio::test(start_paused = true)]
+async fn a_call_that_ends_without_its_session_tells_the_user_that_the_session_stopped() {
+    fn stopped(states: &[CallState]) -> bool {
+        matches!(states, [CallState::CallEnded(message, false)] if message == "The session was stopped")
+    }
+
+    // The contact was removed while the accepted call was set up.
+    let (mut callee, ..) = Callee::accepted().await;
+    callee.slot.abandon(Some(callee.peer));
+    let states = callee.heard.call_states();
+    assert!(stopped(&states), "abandoned: {states:?}");
+
+    // The user accepted while the caller moved its offer, and the offer never came again.
+    let (mut callee, ringing) = Callee::ringing();
+    ringing.outcome.leave(true);
+    assert!(callee.slot.answer(ringing.call, true));
+    assert_eq!(callee.slot.current(), CallSlotState::AwaitingRedrive);
+    sleep(REDRIVE_WINDOW + TICK).await;
+    let states = callee.heard.call_states();
+    assert!(stopped(&states), "held from the start: {states:?}");
+
+    // The negotiation stopped waiting in the moment the user accepted.
+    let (mut callee, ringing) = Callee::ringing();
+    assert!(callee.slot.answer(ringing.call, true));
+    ringing.outcome.leave(false);
+    let states = callee.heard.call_states();
+    assert!(stopped(&states), "acceptance left unread: {states:?}");
+}

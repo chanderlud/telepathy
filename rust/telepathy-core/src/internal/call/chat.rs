@@ -146,4 +146,69 @@ mod tests {
         assert_eq!(attachments[0].data.as_ptr(), original_data);
         assert_eq!(attachments[0].data.len(), SESSION_MAX_FRAME_LENGTH * 8);
     }
+
+    /// A message with text and two attachments that encodes to exactly `length` bytes.
+    fn message_of_encoded_length(length: usize) -> (String, Vec<Attachment>) {
+        // Enum tag, text length and attachment count, then two lengths per attachment.
+        const METADATA_LENGTH: usize = (3 + 2 * 2) * size_of::<u32>();
+        let text = "Größe".to_string();
+        let name = "kürzel.txt".to_string();
+        let data_length = length - METADATA_LENGTH - text.len() - 2 * name.len();
+        let attachments = vec![
+            Attachment {
+                name: name.clone(),
+                data: vec![0x3c; data_length / 2],
+            },
+            Attachment {
+                name,
+                data: vec![0x3c; data_length - data_length / 2],
+            },
+        ];
+        (text, attachments)
+    }
+
+    #[test]
+    fn chat_frame_takes_exactly_its_limit_and_not_a_byte_more() {
+        for (length, fits) in [
+            (SESSION_MAX_FRAME_LENGTH, true),
+            (SESSION_MAX_FRAME_LENGTH + 1, false),
+        ] {
+            let (text, attachments) = message_of_encoded_length(length);
+            assert_eq!(chat_message_fits_frame(&text, &attachments), fits);
+            let encoded = ProtocolMessage::Chat { text, attachments };
+            assert_eq!(encoded.write_to_vec().unwrap().len(), length);
+        }
+    }
+
+    /// Each limit holds on its own, at its last allowed value and one past it.
+    #[test]
+    fn a_message_is_within_limits_only_if_its_text_count_and_names_all_are() {
+        let attachments = |count: usize, name_length: usize| {
+            vec![
+                Attachment {
+                    name: "ñ".repeat(name_length / 2) + &"n".repeat(name_length % 2),
+                    data: Vec::new(),
+                };
+                count
+            ]
+        };
+        let text = |length: usize| "t".repeat(length);
+        let cases = [
+            (65_536, 50, 1024, true),
+            (65_537, 50, 1024, false),
+            (65_536, 51, 1024, false),
+            (65_536, 50, 1025, false),
+            (65_537, 0, 0, false),
+            (0, 51, 0, false),
+            (0, 1, 1025, false),
+            (0, 0, 0, true),
+        ];
+        for (text_length, count, name_length, within) in cases {
+            assert_eq!(
+                chat_is_within_limits(&text(text_length), &attachments(count, name_length)),
+                within,
+                "{text_length} bytes of text, {count} attachments, names of {name_length} bytes"
+            );
+        }
+    }
 }

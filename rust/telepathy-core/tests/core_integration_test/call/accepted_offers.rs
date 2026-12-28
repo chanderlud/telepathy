@@ -8,13 +8,13 @@ use crate::common::{
     DeviceSelectionProbe, InputSampleRateGate, MOCK_DEVICE_ID, ManagerLifecycle, OutputOpenGate,
     PendingAcceptProbe, STALE_INPUT_DEVICE_ID, StreamErrorProbe, build_client_with,
     call_state_snapshot, init_test_tracing, log_lines_containing, observe, shared_relay_map,
-    wait_for_log_line, wait_for_log_line_count, wait_for_room_join_count,
+    simulated_stream_error, wait_for_log_line, wait_for_log_line_count, wait_for_room_join_count,
     wait_for_room_leave_count,
 };
 use crate::scripted_peer::{
     ScriptedControl, ScriptedRecv, ScriptedRejectReason, ScriptedSend, bind_scripted_peer,
     open_scripted_session, open_scripted_session_with, read_scripted_control,
-    read_scripted_control_within, send_scripted_control,
+    read_scripted_control_within, send_scripted_control, write_without_pause,
 };
 use crate::signals::Gate;
 use iroh::endpoint::Connection;
@@ -866,6 +866,35 @@ async fn another_offer_is_refused_while_the_accepted_call_still_connects() {
     call.shut_down().await;
 }
 
+/// The call on the replaced session takes longer to stop than the offer on the new
+/// session waits for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_that_waits_too_long_for_the_replaced_sessions_call_hears_busy() {
+    /// `SUPERSEDED_CALL_RELEASE_TIMEOUT` in `session/negotiation/incoming.rs`.
+    const RELEASE_WAIT: Duration = Duration::from_secs(2);
+    let closing = OutputOpenGate::default();
+    let mut call =
+        ScriptedCall::accepted_with(audio_host().with_input_close_gate(closing.clone())).await;
+    call.replace_session().await;
+    let entered = closing.clone();
+    tokio::task::spawn_blocking(move || entered.wait_until_entered())
+        .await
+        .unwrap();
+
+    call.send(ScriptedControl::hello(OFFER)).await;
+    let offered = Instant::now();
+    let answer = read_scripted_control_within(&mut call.recv, RELEASE_WAIT + PROMPTLY).await;
+    let waited = offered.elapsed();
+    closing.release();
+
+    assert_eq!(answer, Some(ScriptedControl::Busy { offer_id: OFFER }));
+    assert!(
+        waited >= RELEASE_WAIT - Duration::from_millis(200),
+        "the offer waits for the call before it hears busy: {waited:?}"
+    );
+    call.shut_down().await;
+}
+
 /// The controller has stopped listening and the call is not held yet.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hang_up_between_losing_the_session_and_the_hold_ends_the_call() {
@@ -1057,6 +1086,200 @@ async fn a_hang_up_during_setup_declines_the_accepted_offer() {
     call.shut_down().await;
 }
 
+/// The caller moved on to another offer without withdrawing the first one, as a caller
+/// does whose negotiation failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_03_an_offer_that_follows_an_open_prompt_asks_the_user() {
+    let mut call = ScriptedCall::connected().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+
+    let next_offer = OFFER + 1;
+    call.send(ScriptedControl::hello(next_offer)).await;
+
+    call.prompts.wait_cancelled().await;
+    call.prompts.wait_opened_count(2).await;
+    call.accept_offer(next_offer).await;
+    assert_eq!(call.ends_heard(), 0);
+    call.shut_down().await;
+}
+
+/// The caller's answers to an offer the user gave up arrive while the caller's own offer
+/// rings. They say nothing about that offer.
+#[tokio::test(flavor = "multi_thread")]
+async fn late_answers_to_the_users_own_offer_leave_the_callers_prompt_open() {
+    let mut call = ScriptedCall::connected().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+
+    let offer_id = OFFER + 1;
+    let reason = ScriptedRejectReason::Declined;
+    let late_answers = [
+        ScriptedControl::Busy { offer_id },
+        ScriptedControl::Reject { offer_id, reason },
+        ScriptedControl::hello_ack(offer_id),
+    ];
+    for answer in late_answers.clone() {
+        call.send(answer).await;
+    }
+    let closed = || call.prompts.cancelled.load(Relaxed) > 0;
+    let read = || log_lines_containing(&["stale_offer_answer_ignored"]).len() >= late_answers.len();
+    let deadline = Instant::now() + PROMPTLY;
+    while !read() && !closed() && Instant::now() < deadline {
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    assert!(
+        read() && !closed(),
+        "the prompt closed or the answers were not read"
+    );
+    call.accept_offer(OFFER).await;
+    assert_eq!(call.ends_heard(), 0);
+    call.shut_down().await;
+}
+
+/// The callee reads something it cannot decode while the caller's offer rings, and stops
+/// ringing. The caller still waits for its answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_14_a_prompt_that_closes_on_an_unreadable_message_answers_its_offer() {
+    let mut call = ScriptedCall::connected().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+
+    let no_message_has_this_tag = tokio_util::bytes::Bytes::from_static(&[0xff; 4]);
+    futures_util::SinkExt::send(&mut call.send, no_message_has_this_tag)
+        .await
+        .unwrap();
+    call.prompts.wait_cancelled().await;
+
+    let answer = read_scripted_control_within(&mut call.recv, Duration::from_secs(2)).await;
+    let declined = ScriptedControl::Reject {
+        offer_id: OFFER,
+        reason: ScriptedRejectReason::Declined,
+    };
+    assert_eq!(answer, Some(declined));
+    assert_eq!(call.slot(), CallSlotState::Idle);
+    call.shut_down().await;
+}
+
+/// A caller that says goodbye while its offer rings waits for no answer. After a plain
+/// goodbye the prompt closes, and after a lost session it waits for the offer to come
+/// again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_goodbye_during_the_prompt_gets_no_answer() {
+    for (reason, left) in [
+        (HUNG_UP, CallSlotState::Idle),
+        (SESSION_STOPPED, CallSlotState::PendingIncoming),
+        (SESSION_REPLACED, CallSlotState::PendingIncoming),
+    ] {
+        let mut call = ScriptedCall::connected().await;
+        call.send(ScriptedControl::hello(OFFER)).await;
+        call.prompts.wait_opened().await;
+
+        call.send(ScriptedControl::Goodbye { reason }).await;
+
+        call.assert_silent().await;
+        assert_eq!(call.slot(), left, "after a goodbye with reason {reason}");
+        call.shut_down().await;
+    }
+}
+
+/// The caller writes withdrawals of other offers without a pause, so the callee nearly
+/// always has one to read while its user answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_05_an_accept_is_answered_while_the_caller_keeps_writing() {
+    let mut call = ScriptedCall::connected().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+
+    let another_offer = ScriptedControl::Withdraw {
+        offer_id: OFFER + 1,
+    };
+    let answer = tokio::select! {
+        answer = async {
+            sleep(Duration::from_millis(500)).await;
+            call.prompts.accept();
+            read_scripted_control_within(&mut call.recv, Duration::from_millis(1500)).await
+        } => answer,
+        () = write_without_pause(&mut call.send, another_offer) => {
+            panic!("the callee closed the session")
+        }
+    };
+
+    assert_eq!(answer, Some(ScriptedControl::hello_ack(OFFER)));
+    call.shut_down().await;
+}
+
+/// The same while the app shuts down with the prompt open.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_05_a_shutdown_finishes_while_the_caller_keeps_writing() {
+    let mut call = ScriptedCall::connected().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+
+    let another_offer = ScriptedControl::Busy {
+        offer_id: OFFER + 1,
+    };
+    let shutdown = async {
+        sleep(Duration::from_millis(500)).await;
+        let started = Instant::now();
+        call.callee.telepathy.shutdown().await;
+        started.elapsed()
+    };
+    let (took, ()) = tokio::join!(shutdown, write_without_pause(&mut call.send, another_offer));
+
+    assert!(
+        took < Duration::from_millis(1500),
+        "the shutdown waited {took:?} for the caller to pause"
+    );
+    call.endpoint.close().await;
+}
+
+/// The first session's setup keeps the device, so the session that takes the accepted
+/// offer over waits for it until its own setup runs out of time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_setup_that_waits_too_long_ends_the_accepted_call_as_unanswered() {
+    let (mut call, setup) = ScriptedCall::setting_up().await;
+    call.replace_session().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    wait_for_log_line(
+        &[
+            "accepted_answer_transferred",
+            &call.caller.get_peer_id().to_string(),
+        ],
+        "the new session takes the accepted offer over",
+    )
+    .await;
+    let taken_over = Instant::now();
+
+    let answer = read_scripted_control_within(&mut call.recv, ACCEPTANCE_WINDOW + PROMPTLY).await;
+    let answered_after = taken_over.elapsed();
+    setup.release();
+    assert_eq!(
+        answer,
+        Some(ScriptedControl::Reject {
+            offer_id: OFFER,
+            reason: ScriptedRejectReason::Unanswered,
+        })
+    );
+    assert!(
+        answered_after >= ACCEPTANCE_WINDOW - Duration::from_millis(500),
+        "a setup without a prompt gets a whole offer window: {answered_after:?}"
+    );
+    call.hears_one_end().await;
+    let states = call_state_snapshot(&call.states);
+    assert!(
+        matches!(
+            states.as_slice(),
+            [CallState::CallEnded(message, false)] if message == "The connection timed out"
+        ),
+        "the user hears that the call timed out: {states:?}"
+    );
+    assert_eq!(call.slot(), CallSlotState::Idle);
+    call.assert_no_audio_opened();
+    call.shut_down().await;
+}
+
 /// The new session has taken the accepted offer over when the user hangs up.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hang_up_during_setup_declines_the_offer_a_new_session_took_over() {
@@ -1083,6 +1306,37 @@ async fn a_hang_up_during_setup_declines_the_offer_a_new_session_took_over() {
     );
     call.assert_no_audio_opened();
     assert_eq!(call.prompts_opened(), 1);
+    assert_eq!(call.ends_heard(), 0);
+    call.shut_down().await;
+}
+
+/// The new session's setup still waits for the microphone when the user hangs up, so the
+/// decline cannot wait for that setup either.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hang_up_while_the_new_sessions_setup_waits_declines_the_offer() {
+    let (mut call, setup) = ScriptedCall::setting_up().await;
+    call.replace_session().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    wait_for_log_line(
+        &[
+            "accepted_answer_transferred",
+            &call.caller.get_peer_id().to_string(),
+        ],
+        "the new session takes the accepted offer over",
+    )
+    .await;
+
+    let (_, answer) = tokio::join!(
+        call.callee.telepathy.end_call(),
+        read_scripted_control_within(&mut call.recv, PROMPTLY)
+    );
+    setup.release();
+
+    let declined = ScriptedControl::Reject {
+        offer_id: OFFER,
+        reason: ScriptedRejectReason::Declined,
+    };
+    assert_eq!(answer, Some(declined));
     assert_eq!(call.ends_heard(), 0);
     call.shut_down().await;
 }
@@ -1553,6 +1807,30 @@ async fn sess_03_control_crossing_offers_for_the_same_room_join_it() {
     call.shut_down().await;
 }
 
+/// A goodbye of the room's previous generation can come ahead of the member's answer, so
+/// the room offer waits a moment for that answer before it gives the member up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_offer_waits_for_the_answer_behind_a_goodbye() {
+    let mut call = ScriptedCall::connected().await;
+    let (_, own_offer) = offer_room(&mut call).await;
+    let peer = call.caller.get_peer_id().to_string();
+
+    call.send(ScriptedControl::Goodbye { reason: HUNG_UP })
+        .await;
+    // The answer is written a moment after the app has read the goodbye. No wait at all
+    // would have ended by then, and the wait of half a second has not.
+    wait_for_log_line(
+        &["room_goodbye_during_negotiation_grace", &peer],
+        "the app reads the goodbye",
+    )
+    .await;
+    sleep(Duration::from_millis(50)).await;
+    call.send(ScriptedControl::hello_ack(own_offer)).await;
+
+    wait_for_room_join_count(&call.states, &peer, 1).await;
+    call.shut_down().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn sess_03_control_an_idle_session_declines_another_rooms_offer() {
     let mut call = ScriptedCall::connected_sorting_last().await;
@@ -1724,6 +2002,15 @@ async fn sess_03_a_call_ends_when_the_peer_gave_way_to_an_offer_the_user_withdre
         ),
         "the user must hear that the call the peer is not in ended: {states:?}"
     );
+
+    // The peer answers the acceptance of its dropped offer with a goodbye, which can
+    // arrive during the user's next call.
+    let next_offer = call.place_call().await;
+    call.send(ScriptedControl::Goodbye { reason: HUNG_UP })
+        .await;
+    call.send(ScriptedControl::hello_ack(next_offer)).await;
+    call.wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
+        .await;
     call.shut_down().await;
 }
 
@@ -1754,6 +2041,15 @@ async fn sess_03_an_acceptance_of_an_offer_dropped_by_giving_way_is_answered_wit
     );
     call.hears_one_end().await;
     assert_eq!(call.slot(), CallSlotState::Idle);
+
+    // The peer hung up on that call at the same moment, and its goodbye arrives during
+    // the user's next call.
+    let next_offer = call.place_call().await;
+    call.send(ScriptedControl::Goodbye { reason: HUNG_UP })
+        .await;
+    call.send(ScriptedControl::hello_ack(next_offer)).await;
+    call.wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
+        .await;
     call.shut_down().await;
 }
 
@@ -1782,6 +2078,9 @@ async fn sess_03_an_acceptance_of_a_dropped_offer_gets_its_goodbye_during_the_ne
         ScriptedControl::Goodbye { reason: HUNG_UP }
     );
     assert_eq!(call.slot(), CallSlotState::PendingOutgoing);
+    // The peer's own goodbye for the call that does not exist crosses that one.
+    call.send(ScriptedControl::Goodbye { reason: HUNG_UP })
+        .await;
     call.send(ScriptedControl::hello_ack(live_offer)).await;
     call.wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
         .await;
@@ -2107,6 +2406,52 @@ async fn a_call_the_replacement_cannot_place_again_is_withdrawn() {
         read_scripted_control(&mut call.recv).await,
         ScriptedControl::Withdraw { offer_id }
     );
+    call.shut_down().await;
+}
+
+/// The microphone fails during a call, so the app ends the call with a goodbye. The peer
+/// hung up at the same moment, and its goodbye arrives during the user's next call.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_goodbye_that_crosses_a_device_failure_leaves_the_next_call_ringing() {
+    /// `GoodbyeReason::AudioDeviceError`.
+    const DEVICE_FAILED: u32 = 1;
+    let microphone = StreamErrorProbe::new();
+    let host = CallbackCapturingAudioHost::new(microphone.clone(), StreamErrorProbe::new());
+    let mut call = ScriptedCall::accepted_with(host).await;
+    let opened = Instant::now() + PROMPTLY;
+    while !microphone.captured() {
+        assert!(Instant::now() < opened, "the call opens the microphone");
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    microphone.trigger(simulated_stream_error("the microphone was unplugged"));
+    let device_failed = ScriptedControl::Goodbye {
+        reason: DEVICE_FAILED,
+    };
+    assert_eq!(read_scripted_control(&mut call.recv).await, device_failed);
+    call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
+
+    let next_offer = call.place_call().await;
+    call.send(ScriptedControl::Goodbye { reason: HUNG_UP })
+        .await;
+    call.send(ScriptedControl::hello_ack(next_offer)).await;
+    call.wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
+        .await;
+    call.shut_down().await;
+}
+
+/// The microphone is gone before any session sends the offer. The peer never heard of the
+/// call, so it hears nothing of its end either.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_that_no_session_offered_is_not_withdrawn() {
+    let mut call = ScriptedCall::connected().await;
+    call.use_input_device(STALE_INPUT_DEVICE_ID).await;
+
+    let caller = &call.callee.telepathy;
+    caller.start_call(&call.caller).await.unwrap();
+
+    call.hears_one_end().await;
+    call.assert_silent().await;
     call.shut_down().await;
 }
 
@@ -2516,6 +2861,71 @@ async fn a_withdrawal_of_another_offer_leaves_a_running_call_alone() {
     answered.hears_one_end().await;
     answered.shut_down().await;
     placed.shut_down().await;
+}
+
+/// The frontend plays a caller's ringtone only when the prompt carries one, and the prompt
+/// carries one only while the user allows custom ringtones.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_callers_ringtone_reaches_the_prompt_only_while_the_user_allows_it() {
+    let ringtone = vec![0x5e; 64];
+    for (allowed, shown) in [(true, Some(ringtone.clone())), (false, None)] {
+        let mut call = ScriptedCall::connected().await;
+        call.callee.telepathy.set_play_custom_ringtones(allowed);
+        let mut offer = ScriptedControl::hello(OFFER);
+        if let ScriptedControl::Hello { ringtone: sent, .. } = &mut offer {
+            *sent = Some(ringtone.clone());
+        }
+
+        call.send(offer).await;
+        call.prompts.wait_opened().await;
+
+        let came_with = call.prompts.latest_ringtone.lock().unwrap().clone();
+        assert_eq!(came_with, shown, "custom ringtones allowed: {allowed}");
+        call.shut_down().await;
+    }
+}
+
+/// An idle session checks the ringtone of an offer like a crossing offer's, and ends on
+/// one that no app sends.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_with_an_oversized_ringtone_is_declined_and_ends_the_session() {
+    const RINGTONE_LIMIT: usize = 4 * 1024 * 1024;
+    let mut call = ScriptedCall::connected().await;
+    let mut offer = ScriptedControl::hello(OFFER);
+    if let ScriptedControl::Hello { ringtone, .. } = &mut offer {
+        *ringtone = Some(vec![1; RINGTONE_LIMIT + 1]);
+    }
+
+    call.send(offer).await;
+
+    let declined = ScriptedControl::Reject {
+        offer_id: OFFER,
+        reason: ScriptedRejectReason::Declined,
+    };
+    assert_eq!(read_scripted_control(&mut call.recv).await, declined);
+    tokio::time::timeout(PROMPTLY, call.connection.closed())
+        .await
+        .expect("the session ends");
+    assert_eq!(call.prompts_opened(), 0);
+    call.shut_down().await;
+}
+
+/// An answer to an earlier offer says nothing about the call the user placed since.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_acceptance_leaves_the_call_the_user_placed_running() {
+    let mut call = ScriptedCall::connected_sorting_last().await;
+    let own = call.place_call().await;
+    call.send(ScriptedControl::hello_ack(own)).await;
+    call.wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
+        .await;
+
+    call.send(ScriptedControl::hello_ack(own + 1)).await;
+
+    // Longer than a call that is told to end needs.
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(call.slot(), CallSlotState::ActiveDirect);
+    assert_eq!(call.ends_heard(), 0);
+    call.shut_down().await;
 }
 
 /// A crossing offer is checked like any other one.

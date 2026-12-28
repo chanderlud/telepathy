@@ -285,6 +285,12 @@ where
             }
             Err(error) => {
                 error!(event = "call_controller_error", error = %error);
+                // The session outlives a message it cannot read, so only a goodbye tells
+                // the peer that this side has left the call.
+                if !error.is_session_critical() {
+                    _ = io.send.enqueue(&ProtocolMessage::error_goodbye(&error));
+                    state.expect_crossing_goodbye();
+                }
                 CallEnding::failed(&error)
             }
         };

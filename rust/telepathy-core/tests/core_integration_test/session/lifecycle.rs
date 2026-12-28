@@ -8,7 +8,8 @@ use crate::common::{
 };
 
 use crate::scripted_peer::{SESSION_ALPN, bind_scripted_peer, open_scripted_session};
-use iroh::SecretKey;
+use iroh::endpoint::presets;
+use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
@@ -1205,5 +1206,121 @@ async fn shutdown_cancels_deferred_listener_candidate_before_stream_bootstrap() 
         client_a.telepathy.call_slot().snapshot().state,
         CallSlotState::Idle,
         "shutdown must not create an active direct-call state"
+    );
+}
+
+/// The contact's device refuses every connection. The dial tries five times and is given
+/// up, so the contact is shown offline and not dialed for ever.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dial_that_is_refused_every_time_is_given_up_after_five_attempts() {
+    init_test_tracing();
+    let relay_map = shared_relay_map();
+    let refusing = bind_scripted_peer(relay_map, SecretKey::generate()).await;
+    refusing.online().await;
+    shared_address_lookup().add_endpoint_info(refusing.addr());
+    let refusing_id = refusing.id();
+    let contact = Contact::new("Fernanda Araújo".into(), refusing_id.to_string()).unwrap();
+    let refuser = {
+        let refusing = refusing.clone();
+        tokio::spawn(async move {
+            while let Some(incoming) = refusing.accept().await {
+                incoming.refuse();
+            }
+        })
+    };
+    let client = build_client(
+        relay_map,
+        SecretKey::generate(),
+        vec![contact.clone()],
+        &CodecConfig::new(true, true, 5.0),
+        MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        ),
+        Default::default(),
+    )
+    .await;
+
+    client.telepathy.try_start_session(&contact).await.unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        client
+            .session_status_probe
+            .wait_for(refusing_id.as_bytes(), SessionStatus::Inactive),
+    )
+    .await
+    .expect("the dial is given up");
+    let peer = refusing_id.to_string();
+    let logged = |event| crate::common::log_lines_containing(&[event, &peer]).len();
+    let (failed_with_another_to_follow, given_up) =
+        (logged("connect_failed"), logged("connect_abandoned"));
+    client.telepathy.shutdown().await;
+    refusing.close().await;
+    refuser.abort();
+
+    assert_eq!((failed_with_another_to_follow, given_up), (4, 1));
+}
+
+/// The contact's device has no direct path, so its session runs through a relay. The
+/// frontend shows that, with the relay's name where a direct session has an address.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_through_a_relay_is_shown_as_relayed_under_the_relays_name() {
+    init_test_tracing();
+    let relay_map = shared_relay_map();
+    let key = SecretKey::generate();
+    let client_id = key.public();
+    let relay_only_key = SecretKey::generate();
+    let relay_only_id = relay_only_key.public();
+    let contact = Contact::new("Nilufar Rashidova".into(), relay_only_id.to_string()).unwrap();
+    let client = build_client(
+        relay_map,
+        key,
+        vec![contact],
+        &CodecConfig::new(true, true, 5.0),
+        MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        ),
+        Default::default(),
+    )
+    .await;
+    let relay_only = Endpoint::builder(presets::Empty)
+        .secret_key(relay_only_key)
+        .crypto_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .alpns(vec![SESSION_ALPN.to_vec()])
+        .relay_mode(RelayMode::Custom(relay_map.clone()))
+        .ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify())
+        .clear_ip_transports()
+        .bind()
+        .await
+        .unwrap();
+    relay_only.online().await;
+    let relay = relay_only.addr().relay_urls().next().unwrap().clone();
+    let through_relay = EndpointAddr::new(client_id).with_relay_url(relay.clone());
+
+    let _session = open_scripted_session(&relay_only, through_relay).await;
+    let connected = SessionStatus::Connected {
+        relayed: false,
+        remote_address: String::new(),
+    };
+    client
+        .session_status_probe
+        .wait_for(relay_only_id.as_bytes(), connected)
+        .await;
+    let shown = client.session_status_probe.status(relay_only_id.as_bytes());
+    client.telepathy.shutdown().await;
+    relay_only.close().await;
+
+    let relay_name = format!("{}:{}", relay.host_str().unwrap(), relay.port().unwrap());
+    assert!(
+        matches!(
+            &shown,
+            Some(SessionStatus::Connected { relayed: true, remote_address }) if *remote_address == relay_name
+        ),
+        "{shown:?} for a session through {relay_name}"
     );
 }

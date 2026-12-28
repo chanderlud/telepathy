@@ -44,6 +44,11 @@ impl ControlReader {
         self.held.push_back(message);
     }
 
+    /// Gives back the message [`Self::next`] returned last, so that it returns it again.
+    pub(super) fn put_back(&mut self, message: ProtocolMessage) {
+        self.held.push_front(message);
+    }
+
     /// The offer held first, if a message is held and it is an offer.
     pub(super) fn held_offer(&self) -> Option<u64> {
         match self.held.front() {

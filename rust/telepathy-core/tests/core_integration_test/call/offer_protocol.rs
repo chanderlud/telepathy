@@ -11,10 +11,12 @@ use crate::scripted_peer::{
     ScriptedControl, ScriptedRecv, ScriptedRejectReason, ScriptedSend, accept_scripted_stream,
     bind_scripted_peer, bind_scripted_peer_with_alpn, open_scripted_session,
     open_scripted_session_with, read_scripted_control, read_scripted_control_within,
-    send_scripted_control,
+    send_scripted_control, write_without_pause,
 };
+use futures_util::{SinkExt, StreamExt};
 use iroh::endpoint::Connection;
 use iroh::{Endpoint, EndpointAddr, PublicKey, SecretKey};
+use speedy::Readable;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -97,7 +99,7 @@ struct ScriptedCaller {
     received: Instant,
     _predecessor: Connection,
     _predecessor_send: ScriptedSend,
-    _predecessor_recv: ScriptedRecv,
+    predecessor_recv: ScriptedRecv,
 }
 
 impl ScriptedCaller {
@@ -129,7 +131,7 @@ impl ScriptedCaller {
             received,
             _predecessor: predecessor,
             _predecessor_send: send,
-            _predecessor_recv: recv,
+            predecessor_recv: recv,
         }
     }
 
@@ -206,8 +208,18 @@ struct ParkedWinningDial {
 
 impl ParkedWinningDial {
     async fn new() -> Self {
-        let relay_map = shared_relay_map();
         let (key_b, key_a) = ordered_keys();
+        Self::parked(key_b, key_a).await
+    }
+
+    /// The keys the other way round, so B's parked dial would lose the collision.
+    async fn losing() -> Self {
+        let (key_a, key_b) = ordered_keys();
+        Self::parked(key_b, key_a).await
+    }
+
+    async fn parked(key_b: SecretKey, key_a: SecretKey) -> Self {
+        let relay_map = shared_relay_map();
         let peer_b = key_b.public();
         let caller = Contact::new("Aleksander Wójcik".into(), key_a.public().to_string()).unwrap();
         let endpoint = bind_scripted_peer(relay_map, key_a).await;
@@ -319,6 +331,22 @@ impl ScriptedCallerSession {
         )
         .await;
         candidate
+    }
+}
+
+/// A small generator, so that a seed names one run of a randomized test.
+struct Xorshift(u64);
+
+impl Xorshift {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, bound: u64) -> u64 {
+        self.next() % bound
     }
 }
 
@@ -478,6 +506,8 @@ async fn offer_protocol_late_answers_for_an_earlier_offer_leave_the_current_offe
     .await;
     let disturbed_states = call_state_snapshot(&fixture.caller_states);
     let disturbed_slot = slot_state(caller);
+    // The caller withdrew the first offer, so nobody is in a call that it would have to end.
+    let said = read_scripted_control_within(&mut fixture.recv, Duration::from_millis(100)).await;
 
     // The answer to the live offer still ends it.
     send_scripted_control(
@@ -506,6 +536,7 @@ async fn offer_protocol_late_answers_for_an_earlier_offer_leave_the_current_offe
         "late answers for offer {first_offer:#x} changed the caller's live offer \
          {second_offer:#x}: slot {disturbed_slot:?}, call states {disturbed_states:?}"
     );
+    assert_eq!(said, None, "the caller answered a late answer");
     assert!(ended, "the Reject for the live offer must end it");
     let declined = format!("{} did not accept the call", fixture.callee.nickname());
     assert!(
@@ -671,6 +702,43 @@ async fn offer_protocol_caller_keeps_its_offer_until_a_slow_replacement_arrives(
     callee.endpoint.close().await;
 }
 
+/// A callee whose session stopped may be on its way back on another one, so the caller
+/// keeps its offer for half a second before it tells the user.
+#[tokio::test(flavor = "multi_thread")]
+async fn offer_protocol_caller_gives_a_callee_whose_session_stopped_half_a_second() {
+    /// `PENDING_OUTGOING_REPLACEMENT_GRACE` in `session/negotiation/mod.rs`.
+    const REPLACEMENT_GRACE: Duration = Duration::from_millis(500);
+    /// `GoodbyeReason::SessionStopped`.
+    const SESSION_STOPPED: u32 = 0;
+    init_test_tracing();
+    let mut fixture = scripted_callee("Mirela Popescu", "Oluwaseun Adéyẹmí").await;
+    let caller = &fixture.caller;
+    caller.telepathy.start_call(&fixture.callee).await.unwrap();
+    next_offer(&mut fixture.recv).await;
+
+    let stopped = Instant::now();
+    let goodbye = ScriptedControl::Goodbye {
+        reason: SESSION_STOPPED,
+    };
+    send_scripted_control(&mut fixture.send, goodbye).await;
+    let ended = || call_ended(&fixture.caller_states).is_some();
+    assert!(holds_within(ended, Duration::from_secs(5)).await);
+    let waited = stopped.elapsed();
+    let end = call_ended(&fixture.caller_states);
+    caller.telepathy.shutdown().await;
+    fixture.endpoint.close().await;
+
+    let session_stopped = format!(
+        "{} did not accept the call because the session was stopped",
+        fixture.callee.nickname()
+    );
+    assert_eq!(end, Some((session_stopped, true)));
+    assert!(
+        waited >= REPLACEMENT_GRACE,
+        "the offer ended after {waited:?}"
+    );
+}
+
 /// The callee's prompt is parked for the replacement, so the withdrawal must be the first
 /// thing said on it. The caller is free at once, here to join a room with the same peer.
 #[tokio::test(flavor = "multi_thread")]
@@ -757,6 +825,120 @@ async fn offer_protocol_hang_up_while_the_replacement_takes_over_is_always_withd
         unheard.is_empty(),
         "the callee keeps ringing after hang-ups this long after the takeover: {unheard:?}"
     );
+}
+
+/// The callee's own dial is still connecting, but it would lose the collision and never
+/// replace this session. The answer does not wait for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn offer_protocol_an_answer_is_not_held_for_a_dial_that_would_lose() {
+    init_test_tracing();
+    let ParkedWinningDial {
+        callee,
+        accept_probe,
+        endpoint,
+        connection: _connection,
+        mut send,
+        mut recv,
+        ..
+    } = ParkedWinningDial::losing().await;
+    let offer_id = 0x0ff3_5c0d_e000_0003;
+    send_scripted_control(&mut send, ScriptedControl::hello(offer_id)).await;
+    accept_probe.wait_opened().await;
+
+    accept_probe.accept();
+    // A held answer waits five seconds for the dial.
+    let answer = read_scripted_control_within(&mut recv, Duration::from_secs(2)).await;
+    callee.session_status_probe.release_connecting();
+    callee.telepathy.shutdown().await;
+    endpoint.close().await;
+
+    assert_eq!(answer, Some(ScriptedControl::hello_ack(offer_id)));
+}
+
+/// The user's call waits for its answer when a dial of the app's own replaces the session.
+/// The callee hears that the offer comes again, so it keeps its prompt until then.
+#[tokio::test(flavor = "multi_thread")]
+async fn offer_protocol_an_offer_on_a_session_the_callers_dial_replaced_says_so() {
+    init_test_tracing();
+    let ParkedWinningDial {
+        callee: app,
+        caller: peer,
+        endpoint,
+        connection: _replaced,
+        send: _send,
+        mut recv,
+        ..
+    } = ParkedWinningDial::new().await;
+    app.telepathy.start_call(&peer).await.unwrap();
+    let offer = next_offer(&mut recv).await;
+
+    app.session_status_probe.release_connecting();
+    let winner = tokio::time::timeout(Duration::from_secs(5), async {
+        endpoint.accept().await.unwrap().await.unwrap()
+    })
+    .await
+    .expect("accept the app's winning dial");
+    let said_on_the_replaced_session = read_scripted_control(&mut recv).await;
+    let (_winner_send, mut winner_recv) = accept_scripted_stream(&winner).await;
+    let offered_again = next_offer(&mut winner_recv).await;
+    app.telepathy.end_call().await;
+    app.telepathy.shutdown().await;
+    endpoint.close().await;
+
+    let replaced = ScriptedControl::Goodbye {
+        reason: SESSION_REPLACED,
+    };
+    assert_eq!(said_on_the_replaced_session, replaced);
+    assert_eq!(offered_again, offer);
+}
+
+/// No app answers an offer with a plain goodbye, and one that did not cross a hang-up of
+/// the user is not left over from an earlier call either. It ends the offer.
+#[tokio::test(flavor = "multi_thread")]
+async fn offer_protocol_a_goodbye_that_crossed_nothing_ends_the_offer() {
+    /// `GoodbyeReason::None`.
+    const HUNG_UP: u32 = 3;
+    init_test_tracing();
+    let mut fixture = scripted_callee("Þórdís Björnsdóttir", "Rangi Parata").await;
+    let caller = &fixture.caller;
+    caller.telepathy.start_call(&fixture.callee).await.unwrap();
+    next_offer(&mut fixture.recv).await;
+
+    send_scripted_control(
+        &mut fixture.send,
+        ScriptedControl::Goodbye { reason: HUNG_UP },
+    )
+    .await;
+    let ended = || call_ended(&fixture.caller_states).is_some();
+    let ended_at_once = holds_within(ended, Duration::from_secs(5)).await;
+    let end = call_ended(&fixture.caller_states);
+    caller.telepathy.end_call().await;
+    caller.telepathy.shutdown().await;
+    fixture.endpoint.close().await;
+
+    assert!(
+        ended_at_once,
+        "the offer waits on after the callee's goodbye"
+    );
+    let not_accepted = format!("{} did not accept the call", fixture.callee.nickname());
+    assert_eq!(end, Some((not_accepted, true)));
+}
+
+/// The callee's own dial replaces the session while the caller's offer rings. The caller
+/// hears on the old session that its offer has to come again.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_01_a_prompt_parked_by_the_callees_dial_tells_the_caller() {
+    init_test_tracing();
+    let mut fixture = ScriptedCaller::new().await;
+    let _winner = fixture.park_prompt_on_winning_dial().await;
+
+    let said = read_scripted_control(&mut fixture.predecessor_recv).await;
+
+    let replaced = ScriptedControl::Goodbye {
+        reason: SESSION_REPLACED,
+    };
+    assert_eq!(said, replaced);
+    fixture.shut_down().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -944,6 +1126,19 @@ async fn offer_protocol_parked_prompt_expires_at_the_offers_first_deadline() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn offer_protocol_withdrawn_offer_buffered_on_a_candidate_never_prompts() {
+    withdrawn_offer_buffered_on_a_candidate(0).await;
+}
+
+/// The same when the caller then withdraws more offers than the callee remembers, so only
+/// the candidate still knows that the offer it buffered is withdrawn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_withdrawn_offer_buffered_on_a_candidate_never_prompts_once_it_is_forgotten() {
+    /// `INCOMING_OFFERS_PER_PEER` in `directory/continuity.rs`.
+    const OFFERS_REMEMBERED: u64 = 16;
+    withdrawn_offer_buffered_on_a_candidate(OFFERS_REMEMBERED).await;
+}
+
+async fn withdrawn_offer_buffered_on_a_candidate(later_withdrawals: u64) {
     init_test_tracing();
     let fixture = ScriptedCallerSession::new().await;
     let peer = fixture.caller.get_peer_id().to_string();
@@ -956,10 +1151,16 @@ async fn offer_protocol_withdrawn_offer_buffered_on_a_candidate_never_prompts() 
         "the offer is buffered on the parked candidate",
     )
     .await;
-    send_scripted_control(&mut candidate_send, ScriptedControl::Withdraw { offer_id }).await;
+    // A keep-alive between the offer and its withdrawal does not end the reading ahead.
+    send_scripted_control(&mut candidate_send, ScriptedControl::KeepAlive).await;
+    for later in 0..=later_withdrawals {
+        let offer_id = offer_id + later;
+        send_scripted_control(&mut candidate_send, ScriptedControl::Withdraw { offer_id }).await;
+    }
+    let last = (offer_id + later_withdrawals).to_string();
     wait_for_log_line(
-        &["session_candidate_offer_withdrawn", &peer],
-        "the parked candidate reads the withdrawal queued behind the offer",
+        &["session_candidate_offer_withdrawn", &peer, &last],
+        "the parked candidate reads the withdrawals queued behind the offer",
     )
     .await;
 
@@ -1011,9 +1212,10 @@ async fn offer_protocol_offer_that_expired_while_buffered_never_prompts() {
     .await;
     let buffered_at = Instant::now();
 
-    // Only the last of these withdrawals has a `Hello` before it, so its log line shows
-    // that the callee handled them all.
-    let last_offer = 0xb0ff_e2ed_0000_0005;
+    // Sixteen later offers push the buffered one out of the callee's record
+    // (`INCOMING_OFFERS_PER_PEER`). Only the last of these withdrawals has a `Hello` before
+    // it, so its log line shows that the callee handled them all.
+    let last_offer = 0xb0ff_e2ed_0000_0011;
     for later_offer in 0xb0ff_e2ed_0000_0002..=last_offer {
         if later_offer == last_offer {
             send_scripted_control(&mut fixture.send, ScriptedControl::hello(later_offer)).await;
@@ -1774,4 +1976,362 @@ async fn crossing_offer_withdrawn_before_the_held_answer(later_withdrawals: u64)
         return;
     }
     panic!("the app never took the peer's offer first");
+}
+
+/// The callee wrote chat and stopped a share before it read the caller's hang-up, so the
+/// caller reads both while its next offer waits for an answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_01_messages_of_the_previous_call_leave_the_next_offer_waiting() {
+    init_test_tracing();
+    let mut fixture = scripted_callee("Aoife Ní Bhriain", "Kwabena Owusu-Ansah").await;
+    let caller = &fixture.caller;
+    let callee_peer = fixture.callee.get_peer_id().to_string();
+
+    caller.telepathy.start_call(&fixture.callee).await.unwrap();
+    let first_offer = next_offer(&mut fixture.recv).await;
+    send_scripted_control(&mut fixture.send, ScriptedControl::hello_ack(first_offer)).await;
+    wait_for_connected(&fixture.caller_states, "the first call").await;
+    caller.telepathy.end_call().await;
+    wait_for_slot_idle(caller, &callee_peer).await;
+
+    fixture.caller_states.lock().unwrap().clear();
+    caller.telepathy.start_call(&fixture.callee).await.unwrap();
+    let second_offer = next_offer(&mut fixture.recv).await;
+    let late_chat = ScriptedControl::Chat {
+        text: "Vergiss den Schlüssel nicht 🔑".into(),
+        attachments: vec![],
+    };
+    // `VideoMessage::Stop(VideoTerminalReason::Teardown)` at revision one.
+    let late_share_stop = ScriptedControl::Video {
+        session_id: [0x5c; 16],
+        revision: 1,
+        opens_session: false,
+        body: vec![0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00],
+    };
+    for late in [late_chat, late_share_stop] {
+        send_scripted_control(&mut fixture.send, late).await;
+    }
+    send_scripted_control(&mut fixture.send, ScriptedControl::hello_ack(second_offer)).await;
+
+    let settled = || !call_state_snapshot(&fixture.caller_states).is_empty();
+    assert!(holds_within(settled, Duration::from_secs(10)).await);
+    let states = call_state_snapshot(&fixture.caller_states);
+    caller.telepathy.shutdown().await;
+    fixture.endpoint.close().await;
+
+    assert!(
+        matches!(states.as_slice(), [CallState::Connected]),
+        "the second call connects: {states:?}"
+    );
+}
+
+/// From a second before the caller's deadline the callee writes answers to another offer
+/// without a pause. The caller logs each one, so it reads more slowly than the callee
+/// writes and always has one waiting when the deadline passes.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_02_an_offer_expires_while_the_callee_keeps_writing() {
+    init_test_tracing();
+    let mut fixture = scripted_callee("Yevheniia Kovalenko", "Tadhg Ó Súilleabháin").await;
+    let caller = &fixture.caller;
+
+    caller.telepathy.start_call(&fixture.callee).await.unwrap();
+    let offer_id = next_offer(&mut fixture.recv).await;
+    let offered = Instant::now();
+    let caller_window = HELLO_TIMEOUT + CALLER_OFFER_MARGIN;
+    let ahead = Duration::from_secs(1);
+    sleep(caller_window - ahead).await;
+    let another_offer = ScriptedControl::Busy {
+        offer_id: offer_id.wrapping_add(1),
+    };
+    // A deadline that waits for a pause in the reading comes more than a second late.
+    let on_time = Duration::from_millis(600);
+    let ends = holds_within(
+        || call_ended(&fixture.caller_states).is_some(),
+        ahead + on_time,
+    );
+    let expired = tokio::select! {
+        expired = ends => expired,
+        () = write_without_pause(&mut fixture.send, another_offer) => {
+            panic!("the caller closed the session")
+        }
+    };
+    let waited = offered.elapsed();
+    let end = call_ended(&fixture.caller_states);
+    caller.telepathy.end_call().await;
+    caller.telepathy.shutdown().await;
+    fixture.endpoint.close().await;
+
+    assert!(expired, "the offer is still open after {waited:?}");
+    assert!(waited >= caller_window - DEADLINE_SLACK, "{waited:?}");
+    let unanswered = format!("{} did not respond to the call", fixture.callee.nickname());
+    assert_eq!(end, Some((unanswered, true)));
+}
+
+/// What a scripted callee reads within two seconds, for a caller that ends its offer.
+async fn said_within_two_seconds(recv: &mut ScriptedRecv) -> Vec<ScriptedControl> {
+    let mut said = Vec::new();
+    let until = Instant::now() + Duration::from_secs(2);
+    while let Some(message) =
+        read_scripted_control_within(recv, until.saturating_duration_since(Instant::now())).await
+    {
+        said.push(message);
+    }
+    said
+}
+
+/// The callee answered, so it is in the call. The caller cannot use the answer and has to
+/// leave in a way that ends the callee's call.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_04_a_caller_that_refuses_an_answer_withdraws_its_offer() {
+    init_test_tracing();
+    let mut fixture = scripted_callee("Božena Němcová", "Thabo Mokoena").await;
+    let caller = &fixture.caller;
+
+    caller.telepathy.start_call(&fixture.callee).await.unwrap();
+    let offer_id = next_offer(&mut fixture.recv).await;
+    let unusable_answer = ScriptedControl::HelloAck {
+        sample_rate: 48_000,
+        codec_enabled: true,
+        vbr: true,
+        residual_bits: 9.0,
+        offer_id,
+    };
+    send_scripted_control(&mut fixture.send, unusable_answer).await;
+
+    let said = said_within_two_seconds(&mut fixture.recv).await;
+    let end = call_ended(&fixture.caller_states);
+    caller.telepathy.shutdown().await;
+    fixture.endpoint.close().await;
+
+    assert_eq!(said, [ScriptedControl::Withdraw { offer_id }]);
+    let unexpected = format!(
+        "Received an unexpected message from {}",
+        fixture.callee.nickname()
+    );
+    assert_eq!(end, Some((unexpected, true)));
+}
+
+/// The callee's prompt is still open when the caller reads something it cannot decode and
+/// ends its call.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_04_a_caller_that_cannot_read_the_callee_withdraws_its_offer() {
+    init_test_tracing();
+    let mut fixture = scripted_callee("Siobhán Ó Ceallaigh", "Lương Văn Hải").await;
+    let caller = &fixture.caller;
+
+    caller.telepathy.start_call(&fixture.callee).await.unwrap();
+    let offer_id = next_offer(&mut fixture.recv).await;
+    let no_message_has_this_tag = tokio_util::bytes::Bytes::from_static(&[0xff; 4]);
+    fixture.send.send(no_message_has_this_tag).await.unwrap();
+
+    let said = said_within_two_seconds(&mut fixture.recv).await;
+    let end = call_ended(&fixture.caller_states);
+    caller.telepathy.shutdown().await;
+    fixture.endpoint.close().await;
+
+    assert_eq!(said, [ScriptedControl::Withdraw { offer_id }]);
+    assert_eq!(
+        end,
+        Some(("The call ended unexpectedly".to_string(), false))
+    );
+}
+
+/// The call runs when the app reads something it cannot decode and ends its side of it.
+/// The peer is still in the call.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_13_a_call_that_ends_on_an_unreadable_message_says_goodbye() {
+    /// `GoodbyeReason::Error`.
+    const ERROR: u32 = 2;
+    init_test_tracing();
+    let mut fixture = scripted_callee("Zsófia Horváth", "Chukwuemeka Nwosu").await;
+    let caller = &fixture.caller;
+    caller.telepathy.start_call(&fixture.callee).await.unwrap();
+    let offer_id = next_offer(&mut fixture.recv).await;
+    send_scripted_control(&mut fixture.send, ScriptedControl::hello_ack(offer_id)).await;
+    wait_for_connected(&fixture.caller_states, "the call").await;
+
+    let no_message_has_this_tag = tokio_util::bytes::Bytes::from_static(&[0xff; 4]);
+    fixture.send.send(no_message_has_this_tag).await.unwrap();
+
+    let said = said_within_two_seconds(&mut fixture.recv).await;
+    let end = call_ended(&fixture.caller_states);
+    caller.telepathy.shutdown().await;
+    fixture.endpoint.close().await;
+
+    assert_eq!(said, [ScriptedControl::Goodbye { reason: ERROR }]);
+    assert_eq!(
+        end,
+        Some(("The call ended unexpectedly".to_string(), false))
+    );
+}
+
+/// The peer hung up in the moment the app left the call over a message it could not read.
+/// The peer's goodbye arrives during the user's next call, which it must not end.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_13_a_goodbye_that_crosses_the_error_goodbye_leaves_the_next_call_ringing() {
+    /// `GoodbyeReason::None`.
+    const HUNG_UP: u32 = 3;
+    init_test_tracing();
+    let mut fixture = scripted_callee("Madis Kõiv", "Thandiwe Mokoena").await;
+    let caller = &fixture.caller;
+    caller.telepathy.start_call(&fixture.callee).await.unwrap();
+    let offer_id = next_offer(&mut fixture.recv).await;
+    send_scripted_control(&mut fixture.send, ScriptedControl::hello_ack(offer_id)).await;
+    wait_for_connected(&fixture.caller_states, "the call").await;
+    let no_message_has_this_tag = tokio_util::bytes::Bytes::from_static(&[0xff; 4]);
+    fixture.send.send(no_message_has_this_tag).await.unwrap();
+    let idle = || slot_state(caller) == CallSlotState::Idle;
+    assert!(
+        holds_within(idle, Duration::from_secs(5)).await,
+        "the unreadable message ends the call"
+    );
+
+    caller.telepathy.start_call(&fixture.callee).await.unwrap();
+    let next_offer_id = next_offer(&mut fixture.recv).await;
+    send_scripted_control(
+        &mut fixture.send,
+        ScriptedControl::Goodbye { reason: HUNG_UP },
+    )
+    .await;
+    send_scripted_control(&mut fixture.send, ScriptedControl::hello_ack(next_offer_id)).await;
+    let active = || slot_state(caller) == CallSlotState::ActiveDirect;
+    let answered = holds_within(active, Duration::from_secs(5)).await;
+    let slot = slot_state(caller);
+    caller.telepathy.shutdown().await;
+    fixture.endpoint.close().await;
+
+    assert!(
+        answered,
+        "the next call must start when the peer answers it, and its slot is {slot:?}"
+    );
+}
+
+/// The peer sends every message in an order no app does, with offer ids of its own, of
+/// the user's calls and of no call, while the user calls, accepts and hangs up. Whatever
+/// that leads to, a hang-up frees the call slot and the session still carries a call.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_stress_messages_in_any_order_leave_the_session_usable() {
+    init_test_tracing();
+    let seeds = std::env::var("MS_CALLS_STORM_SEEDS").unwrap_or_else(|_| "20261227".into());
+    for seed in seeds.split(',') {
+        let seed: u64 = seed.trim().parse().expect("seeds are numbers");
+        messages_in_any_order(seed).await;
+    }
+}
+
+async fn messages_in_any_order(seed: u64) {
+    const STEPS: usize = 400;
+    let mut random = Xorshift(seed | 1);
+    let ScriptedCallerSession {
+        callee: app,
+        accept_probe: prompts,
+        caller: peer,
+        endpoint,
+        predecessor: _connection,
+        mut send,
+        _recv: mut recv,
+        ..
+    } = ScriptedCallerSession::new().await;
+    // The peer keeps reading, and remembers the offers of the user's calls.
+    let own_offers = Arc::new(Mutex::new(Vec::new()));
+    let reader = tokio::spawn({
+        let own_offers = Arc::clone(&own_offers);
+        async move {
+            while let Some(Ok(frame)) = recv.next().await {
+                if let Ok(ScriptedControl::Hello { offer_id, .. }) =
+                    ScriptedControl::read_from_buffer(&frame)
+                {
+                    own_offers.lock().unwrap().push(offer_id);
+                }
+            }
+        }
+    });
+
+    for step in 0..STEPS {
+        let offer_id = match random.below(3) {
+            0 => 0x51a7_0000 + random.below(4),
+            1 => random.next(),
+            _ => {
+                let own = own_offers.lock().unwrap();
+                own.last().copied().unwrap_or(0x51a7_0000)
+            }
+        };
+        let message = match random.below(14) {
+            0 | 1 => Some(ScriptedControl::hello(offer_id)),
+            2 | 3 => Some(ScriptedControl::hello_ack(offer_id)),
+            4 => Some(ScriptedControl::Reject {
+                offer_id,
+                reason: ScriptedRejectReason::Declined,
+            }),
+            5 => Some(ScriptedControl::Busy { offer_id }),
+            6 => Some(ScriptedControl::Goodbye {
+                reason: random.below(6) as u32,
+            }),
+            7 => Some(ScriptedControl::Withdraw { offer_id }),
+            8 => Some(ScriptedControl::Chat {
+                text: format!("Schritt {step} — ça va ?"),
+                attachments: vec![],
+            }),
+            9 => Some(ScriptedControl::KeepAlive),
+            10 => {
+                let no_message_has_this_tag = tokio_util::bytes::Bytes::from_static(&[0xff; 4]);
+                send.send(no_message_has_this_tag).await.unwrap();
+                None
+            }
+            _ => None,
+        };
+        if let Some(message) = message {
+            send_scripted_control(&mut send, message).await;
+        }
+        match random.below(12) {
+            0 | 1 => _ = app.telepathy.start_call(&peer).await,
+            2 => app.telepathy.end_call().await,
+            3 | 4 => prompts.accept(),
+            _ => {}
+        }
+        if random.below(4) == 0 {
+            sleep(Duration::from_millis(random.below(8))).await;
+        }
+    }
+
+    // The peer is silent from here on. A prompt may still open for what it sent last, and
+    // an accept from above may answer it.
+    let idle = || slot_state(&app) == CallSlotState::Idle;
+    let settle_by = Instant::now() + HELLO_TIMEOUT + CALLER_OFFER_MARGIN + DEADLINE_SLACK;
+    loop {
+        app.telepathy.end_call().await;
+        if holds_within(|| !idle(), Duration::from_millis(600)).await {
+            assert!(
+                Instant::now() < settle_by,
+                "seed {seed}: the call slot is still {:?} after the user hung up",
+                slot_state(&app)
+            );
+        } else {
+            break;
+        }
+    }
+
+    let offers_before = own_offers.lock().unwrap().len();
+    app.telepathy.start_call(&peer).await.unwrap();
+    let offered = || own_offers.lock().unwrap().len() > offers_before;
+    assert!(
+        holds_within(offered, Duration::from_secs(5)).await,
+        "seed {seed}: the session no longer carries the user's offer"
+    );
+    let offer_id = *own_offers.lock().unwrap().last().unwrap();
+    send_scripted_control(&mut send, ScriptedControl::hello_ack(offer_id)).await;
+    let active = || slot_state(&app) == CallSlotState::ActiveDirect;
+    assert!(
+        holds_within(active, Duration::from_secs(5)).await,
+        "seed {seed}: the answered call did not start: {:?}",
+        slot_state(&app)
+    );
+    app.telepathy.end_call().await;
+    assert!(holds_within(idle, Duration::from_secs(5)).await);
+
+    tokio::time::timeout(Duration::from_secs(10), app.telepathy.shutdown())
+        .await
+        .unwrap_or_else(|_| panic!("seed {seed}: shutdown did not finish"));
+    endpoint.close().await;
+    reader.abort();
 }

@@ -238,12 +238,13 @@ async fn race_call_negotiation_crashed_accept_prompt_leaks_pending_incoming_slot
     client_a.telepathy.start_session(&contact_b).await;
     wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
+    // The decline can arrive before `start_call` has returned.
+    let baseline_a = call_state_snapshot(&call_states_a).len();
     client_a
         .telepathy
         .start_call(&contact_b)
         .await
         .expect("alice starts the call");
-    let baseline_a = call_state_snapshot(&call_states_a).len();
     // Bob's frontend fails to show the prompt, so the core declines at once
     // and Alice hears her call end well inside the offer's 10 s deadline.
     let ended = wait_for_call_state_after(
