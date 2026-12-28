@@ -2,7 +2,7 @@
 //! capture device of this platform is supported.
 
 use super::*;
-use crate::types::VideoRole;
+use crate::types::{VideoMediaFormat, VideoRole};
 use std::path::{Path, PathBuf};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -11,7 +11,11 @@ const PROGRAMS: &str = "TELEPATHY_TEST_VIDEO_PROGRAMS";
 
 /// Sends its own arguments over and over, so that a player shows whose screen it received.
 const FFMPEG: &str = r#"#!/bin/sh
-case "$*" in *-encoders*) echo ' V....D libx264 H.264'; exit;; esac
+case "$*" in
+    *-encoders*) echo ' V....D libx264 H.264'; exit;;
+    *"-framerate 7 "*) exit 1;;
+    *"-frames:v 1 "*) exit;;
+esac
 echo $$ > "$(dirname "$0")/capture.$$"
 while echo "$*"; do sleep 0.01; done
 "#;
@@ -370,6 +374,38 @@ fn closing_the_player_window_stops_the_share_for_both_peers() {
             assert_eq!(call.alice.ends(session_id).await, stopped);
             assert!(programs.running("capture.").is_empty());
             call.end().await;
+        },
+    );
+}
+
+#[test]
+fn settings_that_ffmpeg_rejects_leave_the_ones_before_in_place() {
+    with_programs(
+        "settings_that_ffmpeg_rejects_leave_the_ones_before_in_place",
+        async |_| {
+            let config = ScreenshareConfig::default();
+            let update = |framerate| {
+                config.update_recording_config(
+                    "libx264".into(),
+                    "GDI Grab".into(),
+                    3_000_000,
+                    framerate,
+                    None,
+                )
+            };
+
+            update(30).await.unwrap();
+            assert!(update(7).await.is_err());
+
+            let saved = config.recording_config().await.unwrap();
+            assert_eq!(saved.framerate(), 30);
+            assert_eq!(saved.bitrate(), 3_000_000);
+            assert_eq!(config.capabilities().await.encoders(), ["libx264"]);
+            let capabilities = config.video_capabilities().await;
+            assert_eq!(
+                capabilities.receive_formats,
+                [VideoMediaFormat::MpegTs(VideoCodec::H264)]
+            );
         },
     );
 }

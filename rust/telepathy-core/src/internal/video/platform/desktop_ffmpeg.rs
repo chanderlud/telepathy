@@ -608,6 +608,51 @@ mod tests {
         assert!(result.unwrap_err().to_string().contains("23"));
     }
 
+    /// A process that closes its output but keeps running must not outlive its share.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_capture_that_does_not_exit_after_its_media_is_killed() {
+        let pid_file = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let mut command = super::command("sh");
+        let script = format!(
+            "echo $$ > '{}'; printf encoded-media; exec >&-; exec sleep 600",
+            pid_file.display()
+        );
+        command.args(["-c", &script]);
+        let (startup, event) = tokio::sync::oneshot::channel();
+        let mut sink = futures_util::sink::drain();
+
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            super::capture(Ok(command), &mut sink, &Default::default(), startup),
+        )
+        .await
+        .expect("the wait for the process is bounded");
+
+        assert!(result.is_err());
+        assert_eq!(
+            event.await.unwrap(),
+            crate::internal::video::VideoWorkerStartup::Ready
+        );
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        std::fs::remove_file(&pid_file).unwrap();
+        assert!(!std::path::Path::new("/proc").join(pid.trim()).exists());
+    }
+
+    #[test]
+    fn only_video_lines_of_a_listing_name_codecs() {
+        let listing = " V....D libx264              libx264 H.264\n \
+             VF...D h264_nvenc           NVIDIA NVENC\n \
+             A....D libx265              not a video line\n \
+             V..... libvpx-vp9           not supported here\n \
+             V.... hevc_nvenc            five flags\n \
+             V......\n\n V..... av1_qsv\n";
+        assert_eq!(
+            super::video_codecs::<Encoder>(listing),
+            [Encoder::Libx264, Encoder::H264Nvenc, Encoder::Av1Qsv]
+        );
+    }
+
     /// Plays `media` through `script` as `ffplay` would be. Returns how playback ended and
     /// what it reported about its start.
     #[cfg(unix)]
