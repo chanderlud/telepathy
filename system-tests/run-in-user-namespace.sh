@@ -90,7 +90,7 @@ unshare \
     exec python3 "$3" -- "${@:4}"
   ' namespace-launcher "${NAMESPACE_STARTED}" "${NAMESPACE_GATE}" \
     "${SCRIPT_DIR}/harness/namespace_runner.py" "$@" \
-  2>"${RUN_ROOT}/runner.log" &
+  2>>"${RUN_ROOT}/runner.log" &
 CHILD_PID=$!
 
 STARTED=0

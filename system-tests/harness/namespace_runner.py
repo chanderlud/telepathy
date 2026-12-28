@@ -484,6 +484,12 @@ def _stop_process_group(process: subprocess.Popen[bytes]) -> None:
     process.wait()
 
 
+def _log(path: Path, line: str) -> None:
+    # The launcher sends the stderr of the runner and the tests to the same file.
+    with path.open("a", encoding="utf-8") as log:
+        log.write(f"{line}\n")
+
+
 def _run_system_tests(command: list[str], context: NamespaceContext) -> int:
     artifact_root = _artifact_root()
     runner_log = artifact_root / "runner.log"
@@ -502,11 +508,11 @@ def _run_system_tests(command: list[str], context: NamespaceContext) -> int:
             "TELEPATHY_DISCOVERY_LOG_DIR": str(artifact_root),
         }
         returncode = _run_owned_command(command, environment)
-        runner_log.write_text(f"pytest exit status: {returncode}\n", encoding="utf-8")
+        _log(runner_log, f"pytest exit status: {returncode}")
         _capture_artifacts(artifact_root, context, returncode)
         return returncode
     except RunnerInterrupted:
-        runner_log.write_text("runner interrupted; owned processes stopped\n", encoding="utf-8")
+        _log(runner_log, "runner interrupted; owned processes stopped")
         _capture_artifacts(artifact_root, context, 130)
         return 130
     except (
@@ -515,7 +521,7 @@ def _run_system_tests(command: list[str], context: NamespaceContext) -> int:
         ReadinessTimeoutError,
         subprocess.SubprocessError,
     ) as error:
-        runner_log.write_text(f"namespace runner failed: {error}\n", encoding="utf-8")
+        _log(runner_log, f"namespace runner failed: {error}")
         _capture_artifacts(artifact_root, context, None)
         print(
             f"namespace runner failed; artifacts: {artifact_root}: {error}",
