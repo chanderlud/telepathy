@@ -302,6 +302,133 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
   });
 
+  testWidgets('every custom section shows what was saved, now and later',
+      (WidgetTester tester) async {
+    final telepathy = _FakeTelepathy();
+    const Map<String, List<String>> saved = <String, List<String>>{
+      'Use Custom Relays': <String>['https://relay.example/'],
+      'Use Custom DNS': <String>['1.1.1.1:53', 'dns.example.'],
+      'Use Custom Pkarr Relay': <String>['https://pkarr.example/'],
+    };
+    await tester.pumpNetworkSettings(
+      controller: NetworkSettingsController(options: SharedPreferencesAsync())
+        ..networkSettings = const NetworkSettings(
+          listenPort: 40142,
+          bindAddresses: <String>['0.0.0.0'],
+          relays: <String>['https://relay.example/'],
+          dns:
+              DnsSettings(endpoint: '1.1.1.1:53', originDomain: 'dns.example.'),
+          pkarrRelay: 'https://pkarr.example/',
+        ),
+      stateController: StateController(),
+      telepathy: telepathy,
+    );
+    expect(find.byType(TpTextField), findsNWidgets(6));
+    for (final MapEntry<String, List<String>> section in saved.entries) {
+      for (final String value in section.value) {
+        expect(_fieldShowing(value), findsOneWidget, reason: value);
+      }
+    }
+    expect(find.text('Save Changes'), findsNothing);
+    expect(find.text('Settings saved'), findsNothing);
+    expect(find.textContaining('offline'), findsNothing);
+
+    for (final MapEntry<String, List<String>> section in saved.entries) {
+      final Finder toggle = toggleIn(find.ancestor(
+          of: find.text(section.key), matching: find.byType(Row)));
+      Future<void> flip() async {
+        await tester.ensureVisible(toggle);
+        await tester.pumpAndSettle();
+        await tester.tap(toggle, warnIfMissed: false);
+        await tester.pumpAndSettle();
+      }
+
+      // A refused value leaves its message, which goes with the section.
+      await tester.enterText(_fieldShowing(section.value.first), 'nonsense');
+      await tester.pump();
+      final Finder save = buttonOf(find.text('Save Changes'));
+      await tester.ensureVisible(save);
+      await tester.pumpAndSettle();
+      await tester.tap(save, warnIfMissed: false);
+      await tester.pumpAndSettle();
+      final Finder message =
+          find.textContaining(RegExp('must use http|must be host:port'));
+      expect(message, findsOneWidget, reason: section.key);
+      await flip();
+      expect(message, findsNothing);
+      expect(_fieldShowing(section.value.first), findsNothing);
+      await flip();
+      expect(message, findsNothing, reason: section.key);
+      expect(_fieldShowing(section.value.first), findsOneWidget);
+      expect(find.text('Save Changes'), findsNothing);
+    }
+    expect(telepathy.applied, isEmpty);
+  }, skip: kIsWeb);
+
+  testWidgets('a second save while one runs is ignored',
+      (WidgetTester tester) async {
+    final Completer<void> restart = Completer<void>();
+    final telepathy = _FakeTelepathy()..restart = restart.future;
+    await tester.pumpNetworkSettings(
+      controller: _controller(),
+      stateController: StateController(),
+      telepathy: telepathy,
+    );
+    await tester.enterText(textFieldLabelled('Listen Port'), ' 40199 ');
+    await tester.pump();
+    final NetworkSettingsSectionState form =
+        tester.state(find.byType(NetworkSettingsSection));
+
+    unawaited(form.saveChanges());
+    unawaited(form.saveChanges());
+    await tester.pump();
+    restart.complete();
+    await tester.pumpAndSettle();
+
+    expect(telepathy.applied.single.listenPort, 40199);
+    expect(_fieldShowing('40199'), findsOneWidget,
+        reason: 'the form shows what is saved');
+    await tester.pump(const Duration(seconds: 2));
+  }, skip: kIsWeb);
+
+  testWidgets('a save that ends after its page closed changes nothing',
+      (WidgetTester tester) async {
+    for (final bool refused in <bool>[false, true]) {
+      final Completer<void> restart = Completer<void>();
+      final telepathy = _FakeTelepathy()..restart = restart.future;
+      if (refused) {
+        telepathy.refusal = const NetworkSettingsError(message: 'in a call');
+      }
+      await tester.pumpNetworkSettings(
+        controller: _controller(),
+        stateController: StateController(),
+        telepathy: telepathy,
+      );
+      await tester.enterText(textFieldLabelled('Listen Port'), '40199');
+      await tester.pump();
+      await tester.tap(buttonOf(find.text('Save Changes')));
+      await tester.pump();
+      await tester.pumpWidget(const SizedBox());
+      restart.complete();
+      await tester.pump(const Duration(seconds: 3));
+      expect(tester.takeException(), isNull);
+    }
+
+    await tester.pumpNetworkSettings(
+      controller: _controller(),
+      stateController: StateController(),
+      telepathy: _FakeTelepathy(),
+    );
+    await tester.enterText(textFieldLabelled('Listen Port'), '40199');
+    await tester.pump();
+    await tester.tap(buttonOf(find.text('Save Changes')));
+    await tester.pump();
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 3));
+    expect(tester.takeException(), isNull,
+        reason: 'the note of a finished save goes with the page');
+  }, skip: kIsWeb);
+
   testWidgets(
     'Web hides unsupported network fields and retains supported controls',
     (WidgetTester tester) async {

@@ -382,6 +382,34 @@ void main() {
         isEmpty);
   });
 
+  testWidgets('neighbouring rows differ, and the last one is always raised',
+      (WidgetTester tester) async {
+    final TpColors colors = TpThemeData.dark().colors;
+    for (final int count in <int>[3, 4]) {
+      final profilesController = FakeProfilesController();
+      for (int i = 1; i <= count; i++) {
+        profilesController.addProfile('Profile $i');
+      }
+      await tester.pumpProfileSettings(profilesController: profilesController);
+      final List<Color?> rows = <Color?>[
+        for (final Profile profile in profilesController.profiles.values)
+          (tester
+                  .widgetList<Container>(find.ancestor(
+                      of: find.text(profile.nickname),
+                      matching: find.byType(Container)))
+                  .first
+                  .decoration! as BoxDecoration)
+              .color,
+      ];
+      for (int i = 1; i < rows.length; i++) {
+        expect(rows[i], isNot(rows[i - 1]), reason: 'row $i of $count');
+      }
+      expect(rows.toSet(), <Color>{colors.transparent, colors.bgRaised});
+      expect(rows.last, colors.bgRaised, reason: '$count rows');
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
   testWidgets('Copy Peer ID copies the row profile peer ID',
       (WidgetTester tester) async {
     final profilesController = FakeProfilesController()

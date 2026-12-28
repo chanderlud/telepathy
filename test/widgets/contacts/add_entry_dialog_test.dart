@@ -332,6 +332,111 @@ void main() {
     expect(harness.profilesController.rooms, isEmpty);
   });
 
+  /// Opens [card] in a dialog the way the list header does.
+  Future<Harness> openInDialog(WidgetTester tester, String card) async {
+    final harness = await Harness.create();
+    await tester.pumpWidget(buildPageInShell(
+      Builder(
+        builder: (BuildContext context) => TpButton(
+          label: 'Add',
+          onPressed: () => showTpDialog<void>(
+              context: context, builder: (_) => const AddEntryDialog()),
+        ),
+      ),
+      bundle: SvgAwareAssetBundle(),
+      providers: providersFor(harness),
+    ));
+    await tester.tap(find.text('Add'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(card));
+    await tester.pumpAndSettle();
+    return harness;
+  }
+
+  testWidgets('a contact is stored without outer spaces, and the dialog closes',
+      (tester) async {
+    final Harness harness = await openInDialog(tester, 'Contact');
+    final Finder submit = buttonOf(find.text('Add Contact'));
+    // The name field has the keyboard as soon as the form opens.
+    tester.testTextInput.enterText('  Inês Álvarez ');
+    await tester.pump();
+    await tester.enterText(textFieldLabelled('Peer ID'), '   ');
+    await tester.pump();
+    expect(tester.getSemantics(submit), isEnabledControl(false));
+    await tester.enterText(textFieldLabelled('Peer ID'), ' peer-ines ');
+    await tester.enterText(textFieldLabelled('Nickname'), '  ');
+    await tester.pump();
+    expect(tester.getSemantics(submit), isEnabledControl(false));
+    await tester.enterText(textFieldLabelled('Nickname'), '  Inês Álvarez ');
+    await tester.pump();
+    await tester.tap(submit);
+    await tester.pumpAndSettle();
+
+    final Contact contact = harness.profilesController.contacts.values.single;
+    expect(contact.nickname(), 'Inês Álvarez');
+    expect(contact.peerId(), 'peer-ines');
+    expect(find.byType(AddEntryDialog), findsNothing);
+  });
+
+  testWidgets('a room is stored without outer spaces, and the dialog closes',
+      (tester) async {
+    final Harness harness = await openInDialog(tester, 'Room');
+    final Finder submit = buttonOf(find.text('Create Room'));
+    tester.testTextInput.enterText('   ');
+    await tester.enterText(textFieldLabelled('Peer ID'), '  ');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    expect(find.bySemanticsLabel(RegExp('^Remove')), findsNothing,
+        reason: 'a blank ID is no member');
+
+    // A real peer ID has 64 characters, and the chip shows both its ends.
+    const String peer =
+        'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a';
+    await tester.enterText(textFieldLabelled('Peer ID'), peer);
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.enterText(textFieldLabelled('Peer ID'), 'sixteen-letters!');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.enterText(textFieldLabelled('Peer ID'), 'seventeen-letters');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    expect(find.text('d75a9801…07511a'), findsOneWidget);
+    expect(find.text('sixteen-letters!'), findsOneWidget);
+    expect(find.text('seventee…etters'), findsOneWidget);
+    expect(tester.getSemantics(submit), isEnabledControl(false),
+        reason: 'the name is blank');
+
+    final String longest = 'x' * Room.maxNameLength;
+    await tester.enterText(textFieldLabelled('Room name'), ' $longest ');
+    await tester.pump();
+    await tester.tap(submit);
+    await tester.pumpAndSettle();
+
+    final Room room = harness.profilesController.rooms.values.single;
+    expect(room.nickname, longest);
+    expect(room.peerIds, <String>[
+      peer,
+      'sixteen-letters!',
+      'seventeen-letters',
+      'layout-peer-id'
+    ]);
+    expect(find.byType(AddEntryDialog), findsNothing);
+  });
+
+  testWidgets('pasted room details with the longest name are taken',
+      (tester) async {
+    await openInDialog(tester, 'Room');
+    final String longest = 'x' * Room.maxNameLength;
+    putOnClipboard(
+        serializeRoomDetails(longest, <String>['peer-a', 'layout-peer-id']));
+    await tester.tap(find.text('Paste room details'));
+    await tester.pumpAndSettle();
+
+    expect(find.text(longest), findsOneWidget);
+    expect(find.text('peer-a'), findsOneWidget);
+    expect(find.text('layout-peer-id'), findsNothing,
+        reason: 'the user is a member anyway');
+  });
+
   group('add contact', () {
     String peerIdShown(WidgetTester tester) => tester
         .widget<EditableText>(textFieldLabelled('Peer ID'))
