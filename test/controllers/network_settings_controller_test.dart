@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'dart:ui' show Color;
 
 import 'package:flutter/services.dart' show PlatformException;
@@ -41,6 +42,11 @@ class _Backend extends Fake implements Telepathy {
     return AppliedNetworkSettings(
         settings: settings, connectionError: connectionError);
   }
+}
+
+class _ScreenshareConfig extends Fake implements ScreenshareConfig {
+  @override
+  Uint8List toBytes() => Uint8List.fromList(<int>[7, 60]);
 }
 
 void main() {
@@ -307,29 +313,34 @@ void main() {
     expect((await controller.loadOverlayConfig()).fontHeight, 28);
   });
 
-  test('codec and overlay settings that cannot be saved are still in use',
+  test('codec, overlay and screenshare settings outlive a failed save',
       () async {
     SharedPreferencesAsyncPlatform.instance = RefusingPreferences()
-      ..refused.addAll(<String>['codecVbr', 'overlayX']);
+      ..refused
+          .addAll(<String>['codecVbr', 'overlayX', 'screenshareConfigBuffer']);
     controller = NetworkSettingsController(options: SharedPreferencesAsync());
     addTearDown(controller.dispose);
+    final ScreenshareConfig screenshare = _ScreenshareConfig();
     controller
       ..codecConfig = await controller.loadCodecConfig()
-      ..overlayConfig = await controller.loadOverlayConfig();
+      ..overlayConfig = await controller.loadOverlayConfig()
+      ..screenshareConfig = screenshare;
     console.logs.clear();
 
     await controller.updateCodec(vbr: false);
     controller.overlayConfig.x = 40;
     await controller.saveOverlayConfig();
+    await controller.saveScreenshareConfig();
 
     expect(controller.codecConfig.vbr, isFalse);
     expect(controller.overlayConfig.x, 40);
+    expect(controller.screenshareConfig, same(screenshare));
     expect(
         console.logs.map((Log log) => (log.type, log.message)),
         everyElement(isA<(String, String)>()
             .having((entry) => entry.$1, 'type', 'error')
             .having((entry) => entry.$2, 'message', contains('no-space'))));
-    expect(console.logs, hasLength(2));
+    expect(console.logs, hasLength(3));
   });
 
   test('a second save of the network settings waits for the first', () async {
