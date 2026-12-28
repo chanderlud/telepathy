@@ -14,7 +14,7 @@ use crate::common::{
 use crate::scripted_peer::{
     ScriptedControl, ScriptedRecv, ScriptedRejectReason, ScriptedSend, bind_scripted_peer,
     open_scripted_session, open_scripted_session_with, read_scripted_control,
-    read_scripted_control_within, send_scripted_control,
+    read_scripted_control_within, send_scripted_control, write_without_pause,
 };
 use crate::signals::Gate;
 use iroh::endpoint::Connection;
@@ -1073,6 +1073,57 @@ async fn ms_calls_03_an_offer_that_follows_an_open_prompt_asks_the_user() {
     call.accept_offer(next_offer).await;
     assert_eq!(call.ends_heard(), 0);
     call.shut_down().await;
+}
+
+/// The caller writes withdrawals of other offers without a pause, so the callee nearly
+/// always has one to read while its user answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_05_an_accept_is_answered_while_the_caller_keeps_writing() {
+    let mut call = ScriptedCall::connected().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+
+    let another_offer = ScriptedControl::Withdraw {
+        offer_id: OFFER + 1,
+    };
+    let answer = tokio::select! {
+        answer = async {
+            sleep(Duration::from_millis(500)).await;
+            call.prompts.accept();
+            read_scripted_control_within(&mut call.recv, Duration::from_millis(1500)).await
+        } => answer,
+        () = write_without_pause(&mut call.send, another_offer) => {
+            panic!("the callee closed the session")
+        }
+    };
+
+    assert_eq!(answer, Some(ScriptedControl::hello_ack(OFFER)));
+    call.shut_down().await;
+}
+
+/// The same while the app shuts down with the prompt open.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_05_a_shutdown_finishes_while_the_caller_keeps_writing() {
+    let mut call = ScriptedCall::connected().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+
+    let another_offer = ScriptedControl::Busy {
+        offer_id: OFFER + 1,
+    };
+    let shutdown = async {
+        sleep(Duration::from_millis(500)).await;
+        let started = Instant::now();
+        call.callee.telepathy.shutdown().await;
+        started.elapsed()
+    };
+    let (took, ()) = tokio::join!(shutdown, write_without_pause(&mut call.send, another_offer));
+
+    assert!(
+        took < Duration::from_millis(1500),
+        "the shutdown waited {took:?} for the caller to pause"
+    );
+    call.endpoint.close().await;
 }
 
 /// The first session's setup keeps the device, so the session that takes the accepted

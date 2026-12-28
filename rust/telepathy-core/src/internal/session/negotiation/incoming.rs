@@ -11,8 +11,8 @@ use crate::internal::error::{CALL_END_TIMEOUT, CallEndMessage};
 use crate::internal::media::EarlyCallState;
 use crate::internal::messages::{AudioHeader, GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::room::RoomIdentity;
+use crate::internal::session::Sessions;
 use crate::internal::session::idle::{SessionIo, SessionStep};
-use crate::internal::session::{ControlReader, Sessions};
 use crate::internal::{HELLO_TIMEOUT, Result};
 use crate::types::Contact;
 use iroh::endpoint::VarInt;
@@ -152,55 +152,62 @@ where
         let peer = args.contact.peer_id;
         let offer_id = args.offer_id;
         let reject = |reason| ProtocolMessage::Reject { offer_id, reason };
-        let settled = select! {
-            biased;
-            settled = &mut outcome => settled,
-            _ = io.state.stop_session.cancelled() => {
-                info!(event = "session_stopped_during_accept_prompt");
-                // The prompt stays open for a replacement session. It has to be free for that
-                // before the caller hears of the replacement and sends its offer there.
-                outcome.leave(true);
-                _ = io.send.enqueue(&session_stopped_goodbye(io.state));
-                return Ok(Some(IncomingNegotiationOutcome::SessionStopped));
-            }
-            message = read_prompt_interruption(io.recv, offer_id) => {
-                match &message {
-                    // The caller's session was replaced by its own collision winner, on which
-                    // it sends this offer again. The prompt waits for that.
-                    Ok(ProtocolMessage::Goodbye {
-                        reason: GoodbyeReason::SessionStopped | GoodbyeReason::SessionReplaced,
-                    }) => {
-                        info!(event = "accept_prompt_parked_for_caller_replacement", peer.id = %peer);
-                    }
-                    Ok(ProtocolMessage::Withdraw { .. }) => {
-                        info!(event = "accept_prompt_offer_withdrawn", peer.id = %peer, offer.id = offer_id);
-                        io.directory.withdraw_incoming(peer, offer_id);
-                    }
-                    // The caller hung up, also if this session has been replaced meanwhile.
-                    Ok(ProtocolMessage::Goodbye { reason: GoodbyeReason::None }) => {
-                        self.call_slot.caller_left(peer, offer_id);
-                    }
-                    // Anything else is out of protocol or a transport that failed.
-                    _ => io.directory.end_ringing(peer, io.state.id, call).await,
+        // The select runs again after every message, so that a caller that keeps writing
+        // does not keep the user's answer or a stop from being seen.
+        let settled = loop {
+            select! {
+                biased;
+                settled = &mut outcome => break settled,
+                _ = io.state.stop_session.cancelled() => {
+                    info!(event = "session_stopped_during_accept_prompt");
+                    // The prompt stays open for a replacement session. It has to be free for that
+                    // before the caller hears of the replacement and sends its offer there.
+                    outcome.leave(true);
+                    _ = io.send.enqueue(&session_stopped_goodbye(io.state));
+                    return Ok(Some(IncomingNegotiationOutcome::SessionStopped));
                 }
-                let session_lost = match &message {
-                    Ok(message) => matches!(message, ProtocolMessage::Goodbye { .. }),
-                    Err(error) => error.is_session_critical(),
-                };
-                outcome.leave(session_lost);
-                let message = message?;
-                // The caller moved on to another offer without withdrawing this one. The
-                // session negotiates that offer next.
-                if matches!(message, ProtocolMessage::Hello { .. }) {
-                    io.recv.put_back(message);
+                message = io.recv.next() => {
+                    if let Ok(message) = &message && names_another_offer(message, offer_id) {
+                        continue;
+                    }
+                    match &message {
+                        // The caller's session was replaced by its own collision winner, on which
+                        // it sends this offer again. The prompt waits for that.
+                        Ok(ProtocolMessage::Goodbye {
+                            reason: GoodbyeReason::SessionStopped | GoodbyeReason::SessionReplaced,
+                        }) => {
+                            info!(event = "accept_prompt_parked_for_caller_replacement", peer.id = %peer);
+                        }
+                        Ok(ProtocolMessage::Withdraw { .. }) => {
+                            info!(event = "accept_prompt_offer_withdrawn", peer.id = %peer, offer.id = offer_id);
+                            io.directory.withdraw_incoming(peer, offer_id);
+                        }
+                        // The caller hung up, also if this session has been replaced meanwhile.
+                        Ok(ProtocolMessage::Goodbye { reason: GoodbyeReason::None }) => {
+                            self.call_slot.caller_left(peer, offer_id);
+                        }
+                        // Anything else is out of protocol or a transport that failed.
+                        _ => io.directory.end_ringing(peer, io.state.id, call).await,
+                    }
+                    let session_lost = match &message {
+                        Ok(message) => matches!(message, ProtocolMessage::Goodbye { .. }),
+                        Err(error) => error.is_session_critical(),
+                    };
+                    outcome.leave(session_lost);
+                    let message = message?;
+                    // The caller moved on to another offer without withdrawing this one. The
+                    // session negotiates that offer next.
+                    if matches!(message, ProtocolMessage::Hello { .. }) {
+                        io.recv.put_back(message);
+                        return Ok(Some(IncomingNegotiationOutcome::ContinueSession));
+                    }
+                    if !matches!(message, ProtocolMessage::Withdraw { .. })
+                        && io.state.unexpected_messages.may_log()
+                    {
+                        warn!(event = "accept_prompt_interrupted_by_message", ?message);
+                    }
                     return Ok(Some(IncomingNegotiationOutcome::ContinueSession));
                 }
-                if !matches!(message, ProtocolMessage::Withdraw { .. })
-                    && io.state.unexpected_messages.may_log()
-                {
-                    warn!(event = "accept_prompt_interrupted_by_message", ?message);
-                }
-                return Ok(Some(IncomingNegotiationOutcome::ContinueSession));
             }
         };
         match settled {
@@ -486,30 +493,26 @@ fn refuse_over(
     Ok(ClaimedOffer::Over)
 }
 
-/// Reads the message that interrupts an open accept prompt for `offer_id`. A withdrawal
-/// or an answer that names another offer leaves the prompt open.
-async fn read_prompt_interruption(
-    recv: &mut ControlReader,
-    offer_id: u64,
-) -> Result<ProtocolMessage> {
-    loop {
-        let message = recv.next().await?;
-        match &message {
-            ProtocolMessage::Withdraw {
-                offer_id: withdrawn,
-            } if *withdrawn != offer_id => {
-                info!(
-                    event = "stale_offer_withdrawal_ignored",
-                    offer.id = withdrawn
-                );
-            }
-            message if message.answered_offer().is_some() => {
-                info!(
-                    event = "stale_offer_answer_ignored",
-                    offer.id = message.answered_offer()
-                );
-            }
-            _ => return Ok(message),
+/// Whether `message` is a withdrawal or an answer that names another offer than the one
+/// that rings, which leaves the prompt open.
+fn names_another_offer(message: &ProtocolMessage, offer_id: u64) -> bool {
+    match message {
+        ProtocolMessage::Withdraw {
+            offer_id: withdrawn,
+        } if *withdrawn != offer_id => {
+            info!(
+                event = "stale_offer_withdrawal_ignored",
+                offer.id = withdrawn
+            );
+            true
         }
+        message if message.answered_offer().is_some() => {
+            info!(
+                event = "stale_offer_answer_ignored",
+                offer.id = message.answered_offer()
+            );
+            true
+        }
+        _ => false,
     }
 }

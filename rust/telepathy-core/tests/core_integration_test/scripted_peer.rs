@@ -371,6 +371,13 @@ pub(super) async fn send_scripted_control(send: &mut ScriptedSend, message: Scri
     .expect("send a scripted control message");
 }
 
+/// Sends `message` over and over, frame by frame, until the peer closes the stream. The
+/// reader on the other side then rarely finds the stream empty.
+pub(super) async fn write_without_pause(send: &mut ScriptedSend, message: ScriptedControl) {
+    let frame = tokio_util::bytes::Bytes::from(message.write_to_vec().unwrap());
+    while send.send(frame.clone()).await.is_ok() {}
+}
+
 /// Reads the next control message other than `KeepAlive`, within `within`.
 pub(super) async fn read_scripted_control_within(
     recv: &mut ScriptedRecv,
