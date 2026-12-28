@@ -853,6 +853,10 @@ mod tests {
                 reason.map(|_| true),
                 "{text:?} has the reason {innermost:?}"
             );
+            // An ID that cannot be parsed is shown itself instead of the reason.
+            if !matches!(error, Error::Device(DeviceError::InvalidDeviceId { .. })) {
+                assert!(text.ends_with(&innermost.unwrap_or_default()), "{text:?}");
+            }
         }
     }
 

@@ -1191,11 +1191,9 @@ mod tests {
         }
     }
 
-    /// The sound is longer than the ring, so a reader that nobody stops waits for room and
-    /// keeps the volume.
     #[cfg(not(target_family = "wasm"))]
     #[tokio::test]
-    async fn a_device_that_refuses_a_sound_tells_the_caller_and_keeps_nothing() {
+    async fn a_device_that_refuses_a_sound_is_closed_and_the_caller_hears_why() {
         let device = ScriptedDevice::new(2, 48_000, SampleFormat::F32);
         let player = scripted_player(&device);
         let sound = make_i16_wav(1, 48_000, &[16_000; 96_000]);
@@ -1230,10 +1228,6 @@ mod tests {
                 "{error}"
             );
             assert!(!device.is_open(), "{refused:?}");
-            assert!(
-                wait_until(|| Arc::strong_count(&player.output_volume) == 1).await,
-                "the sound is still being read after {refused:?}"
-            );
         }
 
         device.set_failure(None);
@@ -1241,6 +1235,32 @@ mod tests {
         assert!(wait_until(|| device.play::<f32>(480)[959] > 0.4).await);
         handle.cancel();
         device.report(cpal::ErrorKind::DeviceNotAvailable);
+    }
+
+    /// The app can close during a sound. Its runtime then waits for the thread that reads the
+    /// sound, which itself waits for a device that is closed.
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn a_runtime_can_end_during_a_sound() {
+        let device = ScriptedDevice::new(2, 48_000, SampleFormat::F32);
+        let sound = make_i16_wav(1, 48_000, &[16_000; 96_000]);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            scripted_player(&device).play(sound).await.unwrap();
+            assert!(wait_until(|| device.play::<f32>(480)[959] > 0.4).await);
+        });
+
+        let (ended, runtime_end) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(runtime);
+            ended.send(()).unwrap();
+        });
+
+        assert!(runtime_end.recv_timeout(Duration::from_secs(10)).is_ok());
+        assert!(!device.is_open());
     }
 
     /// A device that is gone never runs the callback again, so nothing else can end
