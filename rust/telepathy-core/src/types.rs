@@ -1107,6 +1107,35 @@ mod tests {
         assert_eq!(capabilities.devices(), ["Desktop Duplication", "GDI Grab"]);
     }
 
+    /// Peers with other versions send and read these numbers.
+    #[test]
+    fn each_video_codec_and_reason_keeps_its_number() {
+        use super::{VideoCodec, VideoTerminalReason};
+        let codecs = [VideoCodec::H264, VideoCodec::Hevc, VideoCodec::Av1];
+        for (number, codec) in codecs.into_iter().enumerate() {
+            let bytes = (number as u32).to_le_bytes();
+            assert_eq!(codec.write_to_vec().unwrap(), bytes, "{codec:?}");
+            assert_eq!(VideoCodec::read_from_buffer(&bytes).unwrap(), codec);
+        }
+        let reasons = [
+            VideoTerminalReason::Stopped,
+            VideoTerminalReason::Rejected,
+            VideoTerminalReason::Failed,
+            VideoTerminalReason::TransportEnded,
+            VideoTerminalReason::Teardown,
+        ];
+        for (number, reason) in reasons.into_iter().enumerate() {
+            let bytes = (number as u32).to_le_bytes();
+            assert_eq!(reason.write_to_vec().unwrap(), bytes, "{reason:?}");
+            assert_eq!(
+                VideoTerminalReason::read_from_buffer(&bytes).unwrap(),
+                reason
+            );
+        }
+        assert!(VideoCodec::read_from_buffer(&3_u32.to_le_bytes()).is_err());
+        assert!(VideoTerminalReason::read_from_buffer(&5_u32.to_le_bytes()).is_err());
+    }
+
     #[test]
     fn a_vbr_effort_above_the_maximum_is_lowered() {
         let config = super::CodecConfig {

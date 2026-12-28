@@ -858,15 +858,14 @@ fn processor<S: AudioFrameSource>(
     let channels_usize = format.channels();
     let input_rate = format.sample_rate() as usize;
 
-    let sample_count = source.total_frame_count();
-    let ratio = output_rate as f64 / input_rate as f64;
-    // The number of audio samples which will be played
-    let audio_len = (sample_count as f64 * ratio) as f32;
-    let mut position = 0_f32;
+    // The length, the position and the fades all count frames of the output.
+    let audio_len = (source.total_frame_count() as u64 * output_rate as u64)
+        .div_ceil(input_rate as u64) as usize;
+    let mut position = 0;
 
-    let fade_basis = sample_count as f32 / 100_f32;
+    let fade_basis = audio_len as f64 / 100_f64;
     let fade_out = fade_basis;
-    let fade_in = audio_len - fade_basis;
+    let fade_in = audio_len as f64 - fade_basis;
 
     let mut resampler = resampler_factory(
         input_rate,
@@ -879,6 +878,9 @@ fn processor<S: AudioFrameSource>(
         .as_ref()
         .map(|r| r.output_frames_max() * channels_usize)
         .unwrap_or(FRAME_SIZE);
+
+    // The resampler puts silence before the sound, which is not played.
+    let mut delay = resampler.as_ref().map_or(0, |r| r.output_delay());
 
     // The input for the resampler
     let mut pre_buf = vec![0_f32; FRAME_SIZE];
@@ -893,8 +895,14 @@ fn processor<S: AudioFrameSource>(
             break;
         }
 
-        let Some(actual_frame_count) = source.next_frame(&mut pre_buf)? else {
-            break;
+        let actual_frame_count = match source.next_frame(&mut pre_buf)? {
+            Some(frame_count) => frame_count,
+            // The resampler still holds the end of the sound.
+            None if resampler.is_some() && position < audio_len => {
+                pre_buf.fill(0_f32);
+                0
+            }
+            None => break,
         };
 
         multiply(&mut pre_buf, output_volume);
@@ -914,32 +922,31 @@ fn processor<S: AudioFrameSource>(
             (&mut pre_buf, actual_frame_count)
         };
 
-        for i in 0..len {
+        let skipped = delay.min(len);
+        delay -= skipped;
+        // The last block of the resampler goes on after the end of the sound.
+        let end = len.min(skipped + audio_len - position);
+        for i in skipped..end {
             if processor_canceled.load(Relaxed) {
                 break;
             }
 
-            let multiplier = if position < audio_len {
-                let delta = audio_len - position;
-
-                if delta < fade_out {
-                    delta / fade_basis
-                } else if delta > fade_in {
-                    position / fade_basis
-                } else {
-                    1_f32
-                }
+            let delta = (audio_len - position) as f64;
+            let multiplier = if delta < fade_out {
+                delta / fade_basis
+            } else if delta > fade_in {
+                position as f64 / fade_basis
             } else {
-                0_f32 // The calculated audio_len is too short
+                1_f64
             };
 
-            position += 1_f32;
+            position += 1;
 
             for j in 0..output_channels {
                 // This handles when there are more output channels than input channels
                 let src_ch = if j >= channels_usize { 0 } else { j };
                 let sample = target_buffer[i * channels_usize + src_ch];
-                out_buf.push(sample * multiplier);
+                out_buf.push(sample * multiplier as f32);
             }
 
             output.write_samples_blocking(&out_buf)?;
@@ -1075,7 +1082,7 @@ fn validate_sea_frame_count(frame_count: usize) -> Result<(), Error> {
 mod tests {
     use super::*;
     #[cfg(not(target_family = "wasm"))]
-    use crate::devices::scripted_device::ScriptedDevice;
+    use crate::devices::scripted_device::{Failure, ScriptedDevice};
     use crate::internal::utils::db_to_multiplier;
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
@@ -1178,6 +1185,78 @@ mod tests {
                 ),
             }
         }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn a_device_that_refuses_a_sound_is_closed_and_the_caller_hears_why() {
+        let device = ScriptedDevice::new(2, 48_000, SampleFormat::F32);
+        let player = scripted_player(&device);
+        let sound = make_i16_wav(1, 48_000, &[16_000; 96_000]);
+        for refused in [
+            Failure::ReadConfig,
+            Failure::Build,
+            Failure::Start,
+            Failure::Crash,
+        ] {
+            device.set_failure(Some(refused));
+            let error = player.play(sound.clone()).await.err().unwrap();
+            let named = match &error {
+                Error::Device(DeviceError::DefaultConfig {
+                    direction: DeviceDirection::Output,
+                    ..
+                }) => Failure::ReadConfig,
+                Error::Stream(StreamError::BuildOutputStream {
+                    config: Some(config),
+                    ..
+                }) if config.sample_rate() == 48_000 => Failure::Build,
+                Error::Stream(StreamError::Play {
+                    direction: StreamDirection::Output,
+                    ..
+                }) => Failure::Start,
+                Error::Task(TaskError::PlaybackInitChannelClosed) => Failure::Crash,
+                other => panic!("{refused:?}: {other:?}"),
+            };
+            assert_eq!(named, refused);
+            assert_eq!(
+                error.to_string().ends_with("used by another app"),
+                refused != Failure::Crash,
+                "{error}"
+            );
+            assert!(!device.is_open(), "{refused:?}");
+        }
+
+        device.set_failure(None);
+        let handle = player.play(sound).await.unwrap();
+        assert!(wait_until(|| device.play::<f32>(480)[959] > 0.4).await);
+        handle.cancel();
+        device.report(cpal::ErrorKind::DeviceNotAvailable);
+    }
+
+    /// The app can close during a sound. Its runtime then waits for the thread that reads the
+    /// sound, which itself waits for a device that is closed.
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn a_runtime_can_end_during_a_sound() {
+        let device = ScriptedDevice::new(2, 48_000, SampleFormat::F32);
+        let sound = make_i16_wav(1, 48_000, &[16_000; 96_000]);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            scripted_player(&device).play(sound).await.unwrap();
+            assert!(wait_until(|| device.play::<f32>(480)[959] > 0.4).await);
+        });
+
+        let (ended, runtime_end) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(runtime);
+            ended.send(()).unwrap();
+        });
+
+        assert!(runtime_end.recv_timeout(Duration::from_secs(10)).is_ok());
+        assert!(!device.is_open());
     }
 
     /// A device that is gone never runs the callback again, so nothing else can end
@@ -2057,6 +2136,19 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn a_wav_that_ends_inside_a_sample_plays_the_samples_before_it() {
+        let mut wav = make_i16_wav(1, 48_000, &[16_384; FRAME_SIZE]);
+        wav.push(0x40);
+        wav[40..44].copy_from_slice(&(2 * FRAME_SIZE as u32 + 1).to_le_bytes());
+        let mut source = open_frame_source(wav).unwrap();
+        let mut frame = [0.0; FRAME_SIZE];
+
+        assert_eq!(source.total_frame_count(), FRAME_SIZE);
+        assert_eq!(source.next_frame(&mut frame).unwrap(), Some(FRAME_SIZE));
+        assert_eq!(source.next_frame(&mut frame).unwrap(), None);
+    }
+
     /// Two chunks and a part of a third. The rest of the last chunk must be silent, not what
     /// the chunk before left behind.
     #[tokio::test]
@@ -2275,6 +2367,85 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The levels are constant, so the fades are all that changes them, and a late, missing or
+    /// short one clicks.
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn a_sound_keeps_its_length_and_its_fades_at_every_rate() {
+        const LEVELS: [i16; 2] = [16_384, -8_192];
+        let mut failures = Vec::new();
+        // The rates of the file and the device, the frames of the file, and the frames that
+        // take as long on the device. A chunk holds 480 mono or 240 stereo frames.
+        for (input_rate, output_rate, frames, length) in [
+            (8_000, 192_000, 37, 888),
+            (8_000, 192_000, 9_600, 230_400),
+            (192_000, 8_000, 37, 2),
+            (192_000, 8_000, 48_000, 2_000),
+            (44_100, 48_000, 37, 41),
+            (44_100, 48_000, 9_600, 10_449),
+            (44_100, 48_000, 10_070, 10_961),
+            (48_000, 44_100, 37, 34),
+            (48_000, 44_100, 9_610, 8_830),
+            (48_000, 48_000, 37, 37),
+            (48_000, 48_000, 9_610, 9_610),
+        ] {
+            for channels in [1, 2] {
+                let sound = LEVELS[..channels].repeat(frames);
+                let sound = make_i16_wav(channels as u16, input_rate, &sound);
+                // Room for more than the sound, or a sound that is too long would wait.
+                let (producer, mut consumer) = RingBuffer::<f32>::new(2 * length + 40_000);
+                let canceled = Arc::new(AtomicBool::new(false));
+                processor(
+                    open_frame_source(sound).unwrap(),
+                    Arc::new(AtomicF32::new(1.0)),
+                    BlockingRingBufferOutput::new(
+                        producer,
+                        Arc::new(Condvar::new()),
+                        canceled.clone(),
+                    ),
+                    channels,
+                    output_rate,
+                    canceled,
+                )
+                .unwrap();
+                let written = consumer.slots();
+                let played: Vec<f32> = consumer.read_chunk(written).unwrap().into_iter().collect();
+
+                let name = format!("{frames} x {channels}, {input_rate} to {output_rate} Hz");
+                if played.len() != length * channels {
+                    failures.push(format!("{name}: {} frames", played.len() / channels));
+                }
+                // The resampler rounds off the edges of a sound. A short one is only checked
+                // in its middle, and one of two frames is all edge.
+                let (tolerance, first, last) = if input_rate as usize == output_rate {
+                    (1e-4, 0, length)
+                } else if length > 1_000 {
+                    (0.06, 0, length)
+                } else if length > 2 {
+                    (0.06, length / 2, length / 2 + 1)
+                } else {
+                    (0.06, 0, 0)
+                };
+                let fade = length as f32 / 100.0;
+                let wrong = (first..last).find_map(|index| {
+                    let gain = (index.min(length - index) as f32 / fade).min(1.0);
+                    (0..channels).find_map(|channel| {
+                        let sample = played.get(index * channels + channel).copied();
+                        let expected = LEVELS[channel] as f32 / i16::MAX as f32 * gain;
+                        let is_right = sample.is_some_and(|s| (s - expected).abs() < tolerance);
+                        (!is_right).then_some((index, channel, sample, expected))
+                    })
+                });
+                if let Some((index, channel, sample, expected)) = wrong {
+                    failures.push(format!(
+                        "{name}: {sample:?} at {index} on channel {channel}, not {expected}"
+                    ));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]

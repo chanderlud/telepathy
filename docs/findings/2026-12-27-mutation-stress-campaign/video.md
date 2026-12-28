@@ -261,7 +261,8 @@ than 100 integration tests reach the mutant and were not run, so the old suite m
 | `overlay.rs`, 24, `overlay/error.rs`, 5, and `capture_devices`, 5 | Windows |
 | `lib.rs`, 1 | Android |
 | `player.rs`, 3, and `types.rs`, 1 | The variants for the browser and for phones |
-| `player.rs`, 3, and `flutter.rs`, `list_devices` | One call each to the audio code. The effect needs an output device |
+| `flutter.rs`, `list_devices` | One call to the audio code. The effect needs an output device |
+| `player.rs`, 3 | One call each to the audio code. Covered since by the [sound tests](#lines-that-no-test-ran) |
 | `flutter/logging.rs`, 2 | `flush`, which the subscriber does not call |
 | `flutter/utils.rs`, 4 | `room_hash`, covered by the rooms area |
 
@@ -269,6 +270,34 @@ than 100 integration tests reach the mutant and were not run, so the old suite m
 are caught. Of the other 5, 3 change how the screen size is computed and need a monitor that does not start
 at 0. 2 cause calls on a window that is hidden or closed. The errors and `capture_devices` on Windows were
 not run.
+
+## Lines that no test ran
+
+The audio area added these tests after the areas were merged, for lines that the coverage run at
+`75c4b004` showed. "After" is for `9dff6a97`, except for `flutter/logging.rs`, which was not
+measured again.
+
+| File | Before | After | What runs now |
+|---|---|---|---|
+| `player.rs` | 12 | 0 | Sounds on ALSA streams that write to pipes: volume, selected card, cancel, a file that cannot be played, no sound card |
+| `types.rs` | 23 | 13 | `ScreenshareConfig::new` with stored, damaged and no settings. It asks FFmpeg in advance |
+| `overlay.rs` | 23 | 0 | The overlay on a platform without one. `_move_overlay` had an empty variant there that nothing called, and it is removed |
+| `flutter/logging.rs` | 9 | 9 | Nothing new, see below |
+
+| Lines left | Reason |
+|---|---|
+| `types.rs`, seven `derive` lines | The report counts them wrongly, or nothing uses them. Six of seven mutants of the derived formats compile, and all six are caught. `VideoRole` is never sent or stored |
+| `types.rs`, the end of `prepare_video_sender` | Linux has no supported capture device, so the check before it always refuses |
+| `flutter/logging.rs`, `flush` and the rest of a line | The subscriber never flushes and writes whole records |
+| `flutter/logging.rs`, a blank line and the send to Dart | A record has no blank line of its own. Only a Dart stream can receive, and `log_stream_test.dart` covers it |
+
+14 mutants made by hand in these three files: 13 are caught, one does not compile. Two of them
+survived at first:
+
+- **The order of the video codecs.** Peers send the codec as a number, and the fixed samples hold
+  only one codec. `each_video_codec_and_reason_keeps_its_number` now covers all of them.
+- **A cancel that does nothing.** The first version of the new sound test took the silence after an
+  earlier sound for the end of the next one.
 
 ## Stress and fuzzing
 
@@ -367,4 +396,4 @@ video_transport-1 is fixed as MEDIA-01, and video_transport-2 to -4 are accepted
 - The overlay on Windows itself. Wine 9.0 stood in for it.
 - Capture from a real screen, playback on a real window and hardware codecs. No capture device of Linux is
   supported, so scripts stand in for FFmpeg and ffplay.
-- Sounds played through the bridge, which need an output device.
+- Sounds on a real sound card. ALSA's `file` and `null` plugins stand in for one.

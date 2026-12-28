@@ -4,4 +4,8 @@ mod device_failures;
 mod processor_exit;
 #[cfg(unix)]
 mod ringtone;
+#[cfg(target_os = "linux")]
+mod screenshare_settings;
+#[cfg(target_os = "linux")]
+mod sound_player;
 mod video_sessions;

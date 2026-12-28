@@ -23,8 +23,21 @@ enum OpenStream {
     Input(InputCallback, ErrorCallback),
 }
 
+/// The call that a device refuses, as if another app used it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Failure {
+    /// Listing the devices, once it has worked this many times.
+    List(usize),
+    ReadConfig,
+    Build,
+    Start,
+    /// The backend panics while it builds a stream.
+    Crash,
+}
+
 struct DeviceState {
     config: SupportedStreamConfig,
+    failure: Mutex<Option<Failure>>,
     stream: Mutex<Option<OpenStream>>,
 }
 
@@ -42,6 +55,7 @@ impl ScriptedDevice {
                 SupportedBufferSize::Unknown,
                 sample_format,
             ),
+            failure: Mutex::new(None),
             stream: Mutex::new(None),
         }))
     }
@@ -61,6 +75,21 @@ impl ScriptedDevice {
             is_default,
         };
         Arc::new(CustomHost::from_host(host).into())
+    }
+
+    /// The device works again after `None`.
+    pub(crate) fn set_failure(&self, failure: Option<Failure>) {
+        *self.0.failure.lock().unwrap() = failure;
+    }
+
+    fn check(&self, call: Failure) -> Result<(), Error> {
+        if *self.0.failure.lock().unwrap() == Some(call) {
+            return Err(Error::with_message(
+                ErrorKind::DeviceBusy,
+                "used by another app",
+            ));
+        }
+        Ok(())
     }
 
     /// False once the stream was dropped, or before one was opened.
@@ -113,9 +142,11 @@ impl ScriptedDevice {
         }
     }
 
-    fn open(&self, stream: OpenStream) -> ScriptedStream {
+    fn open(&self, stream: OpenStream) -> Result<ScriptedStream, Error> {
+        self.check(Failure::Build)?;
+        assert!(self.check(Failure::Crash).is_ok(), "the backend crashes");
         *self.0.stream.lock().unwrap() = Some(stream);
-        ScriptedStream(self.clone())
+        Ok(ScriptedStream(self.clone()))
     }
 }
 
@@ -174,11 +205,12 @@ impl DeviceTrait for ScriptedDevice {
     }
 
     fn default_input_config(&self) -> Result<SupportedStreamConfig, Error> {
+        self.check(Failure::ReadConfig)?;
         Ok(self.0.config)
     }
 
     fn default_output_config(&self) -> Result<SupportedStreamConfig, Error> {
-        Ok(self.0.config)
+        self.default_input_config()
     }
 
     fn build_input_stream_raw<D, E>(
@@ -193,10 +225,10 @@ impl DeviceTrait for ScriptedDevice {
         D: FnMut(&Data, &InputCallbackInfo) + Send + 'static,
         E: FnMut(Error) + Send + 'static,
     {
-        Ok(self.open(OpenStream::Input(
+        self.open(OpenStream::Input(
             Box::new(data_callback),
             Box::new(error_callback),
-        )))
+        ))
     }
 
     fn build_output_stream_raw<D, E>(
@@ -211,10 +243,10 @@ impl DeviceTrait for ScriptedDevice {
         D: FnMut(&mut Data, &OutputCallbackInfo) + Send + 'static,
         E: FnMut(Error) + Send + 'static,
     {
-        Ok(self.open(OpenStream::Output(
+        self.open(OpenStream::Output(
             Box::new(data_callback),
             Box::new(error_callback),
-        )))
+        ))
     }
 }
 
@@ -222,7 +254,7 @@ pub(crate) struct ScriptedStream(ScriptedDevice);
 
 impl StreamTrait for ScriptedStream {
     fn play(&self) -> Result<(), Error> {
-        Ok(())
+        self.0.check(Failure::Start)
     }
 
     fn pause(&self) -> Result<(), Error> {
@@ -259,6 +291,10 @@ impl HostTrait for ScriptedHost {
     }
 
     fn devices(&self) -> Result<Self::Devices, Error> {
+        self.device.check(Failure::List(0))?;
+        if let Some(Failure::List(left)) = &mut *self.device.0.failure.lock().unwrap() {
+            *left -= 1;
+        }
         Ok(std::iter::once(self.device.clone()))
     }
 

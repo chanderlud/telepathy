@@ -286,9 +286,6 @@ impl Overlay {
         }
     }
 
-    #[cfg(not(windows))]
-    fn _move_overlay(&self) {}
-
     pub fn set_font_height(&self, height: i32) {
         let old_height = FONT_HEIGHT.swap(height, Relaxed);
 
@@ -500,6 +497,22 @@ mod tests {
         overlay.disable();
         overlay.enable().await;
         assert_eq!(requests(&overlay), (false, false));
+    }
+
+    /// The app opens the overlay with the stored settings on every platform.
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn a_platform_without_an_overlay_starts_with_it_disabled() {
+        let overlay = Overlay::new(true, 10, 20, 600, 38, 36, 0x8000_0000, 0xFFFF_FFFF).await;
+
+        overlay.show();
+        assert_eq!(requests(&overlay), (false, false), "it has no window");
+        overlay.move_overlay(0, 0, 0, 0);
+        assert_eq!(requests(&overlay), (false, false), "it has no place yet");
+        overlay.move_overlay(10, 20, 600, 38);
+        assert_eq!(requests(&overlay), (true, false));
+        overlay.enable().await;
+        assert_eq!(requests(&overlay), (false, true));
     }
 
     #[cfg(not(windows))]

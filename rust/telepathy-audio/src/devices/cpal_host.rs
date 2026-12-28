@@ -581,8 +581,12 @@ mod tests {
     use super::*;
     use crate::adapters::{MpscSink, MpscSource};
     use crate::devices::DeviceDirection;
-    use crate::devices::scripted_device::ScriptedDevice;
-    use crate::io::{AudioDataSource, AudioInputBuilder, AudioOutputBuilder, AudioOutputHandle};
+    use crate::devices::scripted_device::{Failure, ScriptedDevice};
+    use crate::error::{ConfigError, Error, ProcessingError};
+    use crate::io::{
+        AudioDataSource, AudioInputBuilder, AudioOutputBuilder, AudioOutputHandle, CodecBitrateMode,
+    };
+    use atomic_float::AtomicF32;
     use bytes::Bytes;
     use nnnoiseless::FRAME_SIZE;
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -944,5 +948,196 @@ mod tests {
         assert!(device.is_open());
         drop(stream);
         assert!(!device.is_open());
+    }
+
+    /// Opens a stream like the app does and returns why it could not.
+    fn open_error(host: &CpalAudioHost, direction: DeviceDirection) -> Option<DeviceError> {
+        let error = match direction {
+            DeviceDirection::Input => AudioInputBuilder::new().callback(|_| ()).build(host).err(),
+            DeviceDirection::Output => AudioOutputBuilder::new()
+                .source(MpscSource::new(mpsc::channel().1))
+                .build(host)
+                .err(),
+        };
+        error.map(|error| match error {
+            Error::Device(error) => error,
+            other => panic!("{direction}: {other}"),
+        })
+    }
+
+    #[test]
+    fn a_device_that_refuses_a_stream_is_closed_and_the_error_names_the_refused_call() {
+        for sample_format in [
+            SampleFormat::I8,
+            SampleFormat::I16,
+            SampleFormat::I32,
+            SampleFormat::I64,
+            SampleFormat::U8,
+            SampleFormat::U16,
+            SampleFormat::U32,
+            SampleFormat::U64,
+            SampleFormat::F32,
+            SampleFormat::F64,
+        ] {
+            let device = ScriptedDevice::new(2, 44_100, sample_format);
+            let host = CpalAudioHost::from(device.host());
+            for (refused, is_input) in [Failure::ReadConfig, Failure::Build, Failure::Start]
+                .into_iter()
+                .flat_map(|refused| [(refused, true), (refused, false)])
+            {
+                let direction = if is_input {
+                    DeviceDirection::Input
+                } else {
+                    DeviceDirection::Output
+                };
+                device.set_failure(Some(refused));
+                let error = open_error(&host, direction).expect("the device refuses");
+
+                let (named, reason) = match &error {
+                    DeviceError::DefaultConfig {
+                        direction: named,
+                        source,
+                    } if *named == direction => (Failure::ReadConfig, source),
+                    DeviceError::BuildInputStream { config, source } if is_input => {
+                        assert_eq!(config.unwrap().sample_rate, 44_100);
+                        (Failure::Build, source)
+                    }
+                    DeviceError::BuildOutputStream { config, source } if !is_input => {
+                        assert_eq!(config.unwrap().sample_rate, 44_100);
+                        (Failure::Build, source)
+                    }
+                    DeviceError::StreamPlay {
+                        direction: named,
+                        source,
+                    } if *named == direction => (Failure::Start, source),
+                    other => panic!("{sample_format} {direction} {refused:?}: {other:?}"),
+                };
+                assert_eq!(named, refused, "{sample_format} {direction}");
+                assert_eq!(reason.kind(), cpal::ErrorKind::DeviceBusy);
+                assert!(!device.is_open(), "{sample_format} {direction} {refused:?}");
+
+                device.set_failure(None);
+                assert!(open_error(&host, direction).is_none(), "the next try works");
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_question_to_the_system_names_what_was_asked() {
+        let device = ScriptedDevice::new(2, 48_000, SampleFormat::F32);
+        let host = CpalAudioHost::from(device.host());
+
+        device.set_failure(Some(Failure::List(0)));
+        let error = host.list_all_devices().unwrap_err();
+        assert!(matches!(error, DeviceError::EnumerateInput(_)), "{error}");
+        device.set_failure(Some(Failure::List(1)));
+        let error = host.list_all_devices().unwrap_err();
+        assert!(matches!(error, DeviceError::EnumerateOutput(_)), "{error}");
+        device.set_failure(Some(Failure::ReadConfig));
+        let error = host.input_sample_rate(None).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                DeviceError::DefaultConfig {
+                    direction: DeviceDirection::Input,
+                    ..
+                }
+            ),
+            "{error}"
+        );
+
+        let host = CpalAudioHost::from(device.host_without_default());
+        for wanted in [DeviceDirection::Input, DeviceDirection::Output] {
+            let error = open_error(&host, wanted);
+            assert!(
+                matches!(error, Some(DeviceError::NoDefaultDevice { direction }) if direction == wanted),
+                "{wanted}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stream_with_a_missing_or_impossible_setting_leaves_the_device_alone() {
+        let device = ScriptedDevice::new(2, 48_000, SampleFormat::F32);
+        let host = CpalAudioHost::from(device.host());
+
+        // A device that was asked would answer with its own error.
+        device.set_failure(Some(Failure::Build));
+        let error = AudioInputBuilder::default().build(&host).err();
+        assert!(
+            matches!(error, Some(Error::Config(ConfigError::MissingDataSink))),
+            "{error:?}"
+        );
+        let error = AudioOutputBuilder::default().build(&host).err();
+        assert!(
+            matches!(error, Some(Error::Config(ConfigError::MissingDataSource))),
+            "{error:?}"
+        );
+        device.set_failure(None);
+
+        let error = AudioInputBuilder::new()
+            .callback(|_| ())
+            .codec(CodecBitrateMode::Cbr, 9.0)
+            .build(&host)
+            .err();
+        assert!(
+            matches!(error, Some(Error::Processing(ProcessingError::Codec(_)))),
+            "{error:?}"
+        );
+        assert!(!device.is_open());
+    }
+
+    #[test]
+    fn a_stream_uses_the_volume_and_threshold_it_was_built_with() {
+        const FRAMES: usize = 60;
+        let device = ScriptedDevice::new(1, 48_000, SampleFormat::F32);
+        let host = CpalAudioHost::from(device.host());
+        // The level of 0.25 is 8,192, and silence is cut after 40 frames.
+        for (volume, threshold, level, sent) in [
+            (1.0, 0.0, 8_192, FRAMES),
+            (0.5, 0.0, 4_096, FRAMES),
+            (1.0, 8_000.0, 8_192, FRAMES),
+            (1.0, 8_400.0, 8_192, 40),
+            (2.0, 8_400.0, 16_384, FRAMES),
+        ] {
+            let (sender, receiver) = mpsc::channel();
+            let heard = Arc::new(AtomicF32::new(0.0));
+            let input = AudioInputBuilder::new()
+                .volume(volume)
+                .rms_threshold(threshold)
+                .rms_shared(&heard)
+                .sink(MpscSink::new(sender))
+                .build(&host)
+                .unwrap();
+            for _ in 0..FRAMES {
+                device.capture(&mut [0.25_f32; FRAME_SIZE]);
+                assert!(wait_until(|| heard.swap(0.0, Relaxed) > 0.0));
+            }
+            drop(input);
+            let frames: Vec<Bytes> = receiver.iter().collect();
+
+            assert_eq!(frames.len(), sent, "volume {volume}, threshold {threshold}");
+            let sample = i16::from_ne_bytes([frames[0][0], frames[0][1]]);
+            assert!((sample - level).abs() <= 1, "volume {volume}: {sample}");
+        }
+
+        let (sender, receiver) = mpsc::channel();
+        let (ended, processor_end) = mpsc::channel();
+        let (failed, errors) = mpsc::channel();
+        let _output = AudioOutputBuilder::new()
+            .volume(0.5)
+            .source(MpscSource::new(receiver))
+            .on_error(move |error| failed.send(error.kind()).unwrap())
+            .on_exit(move |end| ended.send(end.is_ok()).unwrap())
+            .build(&host)
+            .unwrap();
+        let frame = 16_384_i16.to_ne_bytes().repeat(FRAME_SIZE);
+        sender.send(Bytes::from(frame)).unwrap();
+        drop(sender);
+        assert!(processor_end.recv_timeout(Duration::from_secs(5)).unwrap());
+        let played = device.play::<f32>(FRAME_SIZE);
+        assert!((played[FRAME_SIZE - 1] - 0.25).abs() < 1e-3);
+        device.report(cpal::ErrorKind::DeviceNotAvailable);
+        assert_eq!(errors.try_recv(), Ok(cpal::ErrorKind::DeviceNotAvailable));
     }
 }
