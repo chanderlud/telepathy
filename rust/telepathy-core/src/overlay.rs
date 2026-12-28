@@ -316,6 +316,11 @@ impl Overlay {
 
         if !enabled {
             self._enable().await;
+            // A call that began while the overlay was disabled has asked to show it.
+            if self.visible.load(Relaxed) {
+                self._show();
+                self.redraw_overlay.notify_one();
+            }
         }
     }
 
@@ -387,5 +392,54 @@ impl Overlay {
     #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
     pub fn screen_resolution(&self) -> (i32, i32) {
         (0, 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::FutureExt;
+
+    /// Takes the pending requests to move and to redraw the window.
+    fn requests(overlay: &Overlay) -> (bool, bool) {
+        (
+            overlay.window_changed.notified().now_or_never().is_some(),
+            overlay.redraw_overlay.notified().now_or_never().is_some(),
+        )
+    }
+
+    /// The core shows the overlay when a call starts, and the user can enable it later.
+    #[tokio::test]
+    async fn enabling_the_overlay_during_a_call_draws_it() {
+        let overlay = Overlay::default();
+        overlay.show();
+        assert_eq!(requests(&overlay), (false, false), "it is disabled");
+
+        overlay.enable().await;
+
+        assert_eq!(requests(&overlay), (false, true));
+        overlay.hide();
+        overlay.disable();
+        overlay.enable().await;
+        assert_eq!(requests(&overlay), (false, false), "no call is running");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn the_window_of_an_overlay_enabled_during_a_call_is_visible() {
+        use other_windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        let overlay = Overlay::new(false, 10, 10, 600, 38, 36, 0x8000_0000, 0xFFFF_FFFF).await;
+        let is_visible = || {
+            let window = HWND(overlay._window.load(Relaxed) as *mut _);
+            unsafe { IsWindowVisible(window) }.as_bool()
+        };
+        overlay.show();
+
+        overlay.enable().await;
+
+        assert!(is_visible());
+        overlay.hide();
+        assert!(!is_visible());
+        overlay.disable();
     }
 }
