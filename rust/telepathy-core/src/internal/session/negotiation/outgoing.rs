@@ -452,6 +452,10 @@ where
                 }
                 reason = expired(held_goodbye) => {
                     info!(event = "held_goodbye_unanswered", peer.id = %peer, %reason);
+                    // The goodbye can still be the one for the previous call, with the
+                    // peer ringing for this offer or about to accept it.
+                    _ = io.send.enqueue(&ProtocolMessage::Withdraw { offer_id });
+                    io.void_offers.mark(offer_id);
                     return Ok(HelloResponse::EndedWith(peer_goodbye_reason_message(
                         &args.contact.nickname,
                         reason,

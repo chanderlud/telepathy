@@ -2271,6 +2271,39 @@ async fn ms_calls_22_a_device_goodbye_that_answers_the_next_call_ends_it_with_it
         .await;
 }
 
+/// The goodbye was the one for the previous call after all, and the callee's user accepts
+/// the offer after the caller has given it up. The callee must neither ring on nor stay
+/// in a call that the caller is not in.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_22_a_caller_that_gives_up_after_a_held_goodbye_tells_the_callee() {
+    /// `GoodbyeReason::Error`.
+    const ERROR: u32 = 2;
+    /// `GoodbyeReason::None`.
+    const HUNG_UP: u32 = 3;
+    init_test_tracing();
+    let mut fixture = scripted_callee("Ingrid Sæther", "Babajide Adeyemi").await;
+    let offer_id = redial_after_an_unreadable_message(&mut fixture).await;
+    send_scripted_control(
+        &mut fixture.send,
+        ScriptedControl::Goodbye { reason: ERROR },
+    )
+    .await;
+
+    let given_up = read_scripted_control(&mut fixture.recv).await;
+    send_scripted_control(&mut fixture.send, ScriptedControl::hello_ack(offer_id)).await;
+    let late_answer_heard = read_scripted_control(&mut fixture.recv).await;
+    let slot = slot_state(&fixture.caller);
+    fixture.caller.telepathy.shutdown().await;
+    fixture.endpoint.close().await;
+
+    assert_eq!(given_up, ScriptedControl::Withdraw { offer_id });
+    assert_eq!(
+        late_answer_heard,
+        ScriptedControl::Goodbye { reason: HUNG_UP }
+    );
+    assert_eq!(slot, CallSlotState::Idle);
+}
+
 /// The peer sends every message in an order no app does, with offer ids of its own, of
 /// the user's calls and of no call, while the user calls, accepts and hangs up. Whatever
 /// that leads to, a hang-up frees the call slot and the session still carries a call.
