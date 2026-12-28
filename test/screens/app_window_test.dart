@@ -20,6 +20,7 @@ import 'package:telepathy/models/index.dart';
 
 import '../support/mock_app.dart';
 import '../support/parked_preferences.dart';
+import '../support/ringtone_files.dart';
 
 /// The mock backend, recording what the window asks of it.
 class _WindowTelepathy extends MockAppTelepathy {
@@ -35,6 +36,16 @@ class _WindowTelepathy extends MockAppTelepathy {
 
   @override
   void resumeStatistics() => calls.add('resume');
+
+  /// Holds the change to other network settings until it is completed.
+  final Completer<void> restarting = Completer<void>();
+
+  @override
+  Future<AppliedNetworkSettings> applyNetworkSettings(
+      {required NetworkSettings settings}) async {
+    await restarting.future;
+    return AppliedNetworkSettings(settings: settings);
+  }
 
   @override
   Future<void> shutdown() async {
@@ -72,6 +83,21 @@ class _PresetProfiles extends ProfilesController {
 }
 
 const MethodChannel _windowChannel = MethodChannel('window_manager');
+
+/// Checks new recording options until the test lets it end.
+class _SlowScreenshareConfig extends MockAppScreenshareConfig {
+  final Completer<void> checking = Completer<void>();
+
+  @override
+  Future<void> updateRecordingConfig({
+    required String encoder,
+    required String device,
+    required int bitrate,
+    required int framerate,
+    int? height,
+  }) =>
+      checking.future;
+}
 
 /// A keychain that finishes its writes when the test says so.
 class _SlowKeychain extends Fake implements FlutterSecureStorage {
@@ -359,6 +385,57 @@ void main() {
       store.parking = false;
       store.finish('outputVolume');
     }, variant: TargetPlatformVariant.desktop());
+
+    /// Starts a change and returns what lets it end.
+    final Map<String, void Function() Function()> slowChanges =
+        <String, void Function() Function()>{
+      'network settings the backend takes over': () {
+        unawaited(network.applyNetworkSettings(
+          const NetworkSettings(
+              listenPort: 40199, bindAddresses: <String>['::']),
+          telepathy: telepathy,
+        ));
+        return telepathy.restarting.complete;
+      },
+      'screenshare options the backend checks': () {
+        final _SlowScreenshareConfig config = _SlowScreenshareConfig();
+        network.screenshareConfig = config;
+        unawaited(network.updateRecordingConfig(TemporaryConfig(
+            encoder: 'h264',
+            device: 'gdigrab',
+            bitrate: 2000000,
+            framerate: 60)));
+        return config.checking.complete;
+      },
+      'a custom ringtone that is removed': () {
+        store.parking = true;
+        unawaited(preferences.clearCustomRingtone(telepathy));
+        return () => store.finish('customRingtoneFile');
+      },
+    };
+    for (final MapEntry(key: what, value: change) in slowChanges.entries) {
+      testWidgets('hold the window open for $what',
+          (WidgetTester tester) async {
+        useScratchSupportDirectory();
+        await start(tester);
+        store.parking = false;
+        final void Function() finish = change();
+        await tester.pump();
+
+        await windowEvent(tester, 'close');
+        expect(windowMethods(), isNot(contains('close')));
+
+        store.parking = false;
+        finish();
+        // The stored ringtone is deleted from the disk, which takes real time.
+        for (int i = 0; i < 500 && windowMethods().last != 'close'; i++) {
+          await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 5)));
+          await tester.pump();
+        }
+        expect(windowMethods().last, 'close');
+      });
+    }
 
     testWidgets('hold the window open for a new room too',
         (WidgetTester tester) async {
