@@ -117,6 +117,11 @@ async def main():
     rule = ("FORWARD", "-i", topology._root_ifaces[0], "-j", "ACCEPT")
     for _ in range(2):
         sh("iptables", "-A", *rule)
+    # A run killed before it moved an interface leaves both ends of it on the host.
+    sh("ip", "link", "add", "vr9_0", "type", "veth", "peer", "name", "vc9_0")
+    interrupted = TopologyManager(worker_id="gw9")
+    await interrupted.setup(num_clients=1, profile=CLEAN)
+    await interrupted.teardown()
     again = TopologyManager(worker_id="gw7")
     await again.setup(num_clients=3, profile=CLEAN)
     found["set up again"] = state()
