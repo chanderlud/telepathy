@@ -86,6 +86,17 @@ class NetworkSettingsController with ChangeNotifier {
   /// may finish in either order when two run at once.
   final TurnQueue _writes = TurnQueue();
 
+  /// These settings apply from the moment they are chosen. One that cannot be
+  /// saved is in use until the app quits, and the failure is only logged.
+  Future<void> _save(String what, Future<void> Function() write) =>
+      _writes.add(() async {
+        try {
+          await write();
+        } catch (error) {
+          DebugConsole.error('Failed to save the $what settings: $error');
+        }
+      });
+
   Future<AppliedNetworkSettings> _applyNetworkSettings(
     NetworkSettings settings, {
     required Telepathy telepathy,
@@ -149,8 +160,10 @@ class NetworkSettingsController with ChangeNotifier {
     return ScreenshareConfig.newInstance(buffer: buffer);
   }
 
-  Future<void> saveScreenshareConfig() => _writes.add(() => options.setString(
-      'screenshareConfigBuffer', base64Encode(screenshareConfig.toBytes())));
+  Future<void> saveScreenshareConfig() => _save(
+      'screenshare',
+      () => options.setString('screenshareConfigBuffer',
+          base64Encode(screenshareConfig.toBytes())));
 
   Future<CodecConfig> loadCodecConfig() async {
     final int vbrEffort = await options.getInt('codecVbrEffort') ?? 0;
@@ -178,7 +191,7 @@ class NetworkSettingsController with ChangeNotifier {
       vbrEffort: (vbrEffort ?? codecConfig.vbrEffort).clamp(0, maxVbrEffort),
     );
     notifyListeners();
-    await _writes.add(() async {
+    await _save('codec', () async {
       await options.setBool('codecEnabled', updated.enabled);
       await options.setBool('codecVbr', updated.vbr);
       await options.setDouble('codecResidualBits', updated.residualBits);
@@ -223,7 +236,7 @@ class NetworkSettingsController with ChangeNotifier {
     }
   }
 
-  Future<void> saveOverlayConfig() => _writes.add(_writeOverlayConfig);
+  Future<void> saveOverlayConfig() => _save('overlay', _writeOverlayConfig);
 
   Future<void> _writeOverlayConfig() async {
     await options.setBool('overlayEnabled', overlayConfig.enabled);

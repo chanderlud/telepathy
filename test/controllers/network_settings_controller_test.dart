@@ -10,6 +10,7 @@ import 'package:telepathy/controllers/network_settings_controller.dart';
 import 'package:telepathy/core/constants/network_constants.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/utils/console.dart';
 import 'package:telepathy/models/overlay_config.dart';
 
 import '../support/parked_preferences.dart';
@@ -304,6 +305,31 @@ void main() {
     store.parking = false;
     expect((await controller.loadCodecConfig()).residualBits, 7);
     expect((await controller.loadOverlayConfig()).fontHeight, 28);
+  });
+
+  test('codec and overlay settings that cannot be saved are still in use',
+      () async {
+    SharedPreferencesAsyncPlatform.instance = RefusingPreferences()
+      ..refused.addAll(<String>['codecVbr', 'overlayX']);
+    controller = NetworkSettingsController(options: SharedPreferencesAsync());
+    addTearDown(controller.dispose);
+    controller
+      ..codecConfig = await controller.loadCodecConfig()
+      ..overlayConfig = await controller.loadOverlayConfig();
+    console.logs.clear();
+
+    await controller.updateCodec(vbr: false);
+    controller.overlayConfig.x = 40;
+    await controller.saveOverlayConfig();
+
+    expect(controller.codecConfig.vbr, isFalse);
+    expect(controller.overlayConfig.x, 40);
+    expect(
+        console.logs.map((Log log) => (log.type, log.message)),
+        everyElement(isA<(String, String)>()
+            .having((entry) => entry.$1, 'type', 'error')
+            .having((entry) => entry.$2, 'message', contains('no-space'))));
+    expect(console.logs, hasLength(2));
   });
 
   test('a second save of the network settings waits for the first', () async {
