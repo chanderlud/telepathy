@@ -228,6 +228,24 @@ mod tests {
         assert_eq!(read, 0);
     }
 
+    #[test]
+    fn a_chunk_that_does_not_fit_loses_only_its_end_and_is_read_before_the_stream_ends() {
+        use crate::io::input::RingBufferSender;
+
+        let (producer, consumer) = RingBuffer::<f32>::new(100);
+        let notify = Arc::new(Condvar::new());
+        let mut input = RingBufferInput::new(consumer, notify.clone());
+        let mut sender = RingBufferSender::new(producer, notify);
+        sender.write(150, (0..150).map(|sample| sample as f32));
+        drop(sender);
+
+        let mut samples = [0.0; 480];
+        assert_eq!(input.read_into(&mut samples).unwrap(), 100);
+        let expected: Vec<f32> = (0..100).map(|sample| sample as f32).collect();
+        assert_eq!(samples[..100], expected);
+        assert_eq!(input.read_into(&mut samples).unwrap(), 0);
+    }
+
     /// Widens the gap between the wake-up and the abandon that audio-1 in
     /// docs/findings/2026-12-18-network-race-audit/audio.md describes.
     #[test]
