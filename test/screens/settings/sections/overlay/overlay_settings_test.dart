@@ -316,6 +316,26 @@ void main() {
     expect(overlay.moved!.y, 0);
   }, variant: _windows);
 
+  testWidgets('a drag the system cuts short is stored as far as it went',
+      (WidgetTester tester) async {
+    final _RecordingOverlay overlay = _RecordingOverlay();
+    await _pumpOverlaySettings(tester, overlay, StateController());
+    await tester.ensureVisible(_overlayBox);
+    final TestGesture drag = await tester.startGesture(
+        tester.getTopLeft(_overlayBox) + const Offset(4, 4),
+        kind: PointerDeviceKind.mouse);
+    await drag.moveBy(const Offset(30, 10));
+    await drag.moveBy(const Offset(30, 10));
+    await tester.pump();
+
+    await drag.cancel();
+    await tester.pump();
+
+    expect(overlay.moved!.x, greaterThan(24));
+    expect(await SharedPreferencesAsync().getDouble('overlayX'),
+        closeTo(overlay.moved!.x, 1));
+  }, variant: _windows);
+
   testWidgets('dragging the corner resizes the overlay between its limits',
       (WidgetTester tester) async {
     final _RecordingOverlay overlay = _RecordingOverlay();
