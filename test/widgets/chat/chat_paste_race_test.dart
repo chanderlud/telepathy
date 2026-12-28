@@ -270,6 +270,23 @@ void main() {
       expect(rig.chat.attachments, isEmpty);
     });
 
+    testWidgets('leaves every other key to the text field',
+        (WidgetTester tester) async {
+      await open(tester);
+      await tester.tap(find.byType(EditableText));
+      await tester.pump();
+
+      // A desktop puts a character into the field only when no handler took
+      // its key.
+      expect(await tester.sendKeyEvent(LogicalKeyboardKey.keyH), isFalse);
+      expect(await tester.sendKeyEvent(LogicalKeyboardKey.keyV), isFalse);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      expect(await tester.sendKeyDownEvent(LogicalKeyboardKey.keyV), isTrue);
+      expect(await tester.sendKeyUpEvent(LogicalKeyboardKey.keyV), isFalse);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    });
+
     testWidgets('attaches nothing when the clipboard cannot be read',
         (WidgetTester tester) async {
       final _ComposerState rig = await open(tester);

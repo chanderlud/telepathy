@@ -189,7 +189,8 @@ void main() {
       final _HeldPicker picker = holdPicker();
       final Harness harness = await Harness.create();
       harness.addContact(_ada);
-      final ChatStateController chat = await openPicker(tester, harness, _ada);
+      final ChatStateController chat =
+          await openPicker(tester, harness, _ada, navigatorKey: navigatorKey);
 
       picker.choose(_DiskFile('budget.pdf', file.path));
       await settleRead(tester, () => chat.attachments.isNotEmpty);
@@ -197,6 +198,7 @@ void main() {
 
       expect(chat.attachments.single.$1, startsWith('budget'));
       expect(find.textContaining('budget'), findsOneWidget);
+      expect(find.text('Too much for one message'), findsNothing);
     });
 
     testWidgets(
