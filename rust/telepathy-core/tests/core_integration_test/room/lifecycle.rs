@@ -3273,6 +3273,64 @@ async fn leaving_a_room_ends_the_connecting_status_of_a_member_still_being_diale
     over.expect("nothing dials the contact any more, and it still shows as connecting");
 }
 
+/// The member answers after the user has left, while the room still closes the microphone
+/// and the manager has not cancelled the dial yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_that_answers_after_the_user_left_ends_its_connecting_status() {
+    init_test_tracing();
+    let mut keys = [SecretKey::generate(), SecretKey::generate()];
+    keys.sort_by_key(SecretKey::public);
+    let [key, member_key] = keys;
+    let (me, member) = (key.public(), member_key.public());
+    let microphone = OutputOpenGate::default();
+    let client = Arc::new(
+        build_client(
+            shared_relay_map(),
+            key,
+            vec![],
+            &CodecConfig::new(true, true, 5.0),
+            CallbackCapturingAudioHost::new(StreamErrorProbe::new(), StreamErrorProbe::new())
+                .with_input_close_gate(microphone.clone()),
+            Arc::default(),
+        )
+        .await,
+    );
+    let endpoint = bind_scripted_peer(shared_relay_map(), member_key).await;
+    shared_address_lookup().add_endpoint_info(endpoint.addr());
+    client
+        .telepathy
+        .join_room(vec![me.to_string(), member.to_string()])
+        .await
+        .unwrap();
+    let dial = tokio::time::timeout(Duration::from_secs(10), endpoint.accept())
+        .await
+        .expect("the member is dialed")
+        .unwrap();
+
+    let leaving = tokio::spawn({
+        let client = Arc::clone(&client);
+        async move { client.telepathy.end_call().await }
+    });
+    let closing = microphone.clone();
+    tokio::task::spawn_blocking(move || closing.wait_until_entered())
+        .await
+        .unwrap();
+    let _ = dial.accept().unwrap().await;
+
+    let over = tokio::time::timeout(
+        Duration::from_secs(5),
+        client
+            .session_status_probe
+            .wait_for(member.as_bytes(), SessionStatus::Inactive),
+    )
+    .await;
+    microphone.release();
+    leaving.await.unwrap();
+    client.telepathy.shutdown().await;
+    endpoint.close().await;
+    over.expect("the dial is over, and the member still shows as connecting");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn direct_start_terminalizes_while_room_dial_is_in_flight() {
     init_test_tracing();
