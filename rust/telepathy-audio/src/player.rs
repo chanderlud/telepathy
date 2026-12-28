@@ -858,14 +858,14 @@ fn processor<S: AudioFrameSource>(
     let channels_usize = format.channels();
     let input_rate = format.sample_rate() as usize;
 
-    let sample_count = source.total_frame_count();
-    let ratio = output_rate as f64 / input_rate as f64;
-    // The number of audio samples which will be played
-    let audio_len = sample_count as f64 * ratio;
+    // The length, the position and the fades all count frames of the output.
+    let audio_len = (source.total_frame_count() as u64 * output_rate as u64)
+        .div_ceil(input_rate as u64) as usize;
+    let mut position = 0;
 
-    let fade_basis = sample_count as f64 / 100_f64;
+    let fade_basis = audio_len as f64 / 100_f64;
     let fade_out = fade_basis;
-    let fade_in = audio_len - fade_basis;
+    let fade_in = audio_len as f64 - fade_basis;
 
     let mut resampler = resampler_factory(
         input_rate,
@@ -881,7 +881,6 @@ fn processor<S: AudioFrameSource>(
 
     // The resampler puts silence before the sound, which is not played.
     let mut delay = resampler.as_ref().map_or(0, |r| r.output_delay());
-    let mut position = 0_f64;
 
     // The input for the resampler
     let mut pre_buf = vec![0_f32; FRAME_SIZE];
@@ -925,26 +924,23 @@ fn processor<S: AudioFrameSource>(
 
         let skipped = delay.min(len);
         delay -= skipped;
-        for i in skipped..len {
+        // The last block of the resampler goes on after the end of the sound.
+        let end = len.min(skipped + audio_len - position);
+        for i in skipped..end {
             if processor_canceled.load(Relaxed) {
                 break;
             }
 
-            let multiplier = if position < audio_len {
-                let delta = audio_len - position;
-
-                if delta < fade_out {
-                    delta / fade_basis
-                } else if delta > fade_in {
-                    position / fade_basis
-                } else {
-                    1_f64
-                }
+            let delta = (audio_len - position) as f64;
+            let multiplier = if delta < fade_out {
+                delta / fade_basis
+            } else if delta > fade_in {
+                position as f64 / fade_basis
             } else {
-                0_f64 // The last chunk goes on after the end of the sound
+                1_f64
             };
 
-            position += 1_f64;
+            position += 1;
 
             for j in 0..output_channels {
                 // This handles when there are more output channels than input channels
@@ -2373,52 +2369,83 @@ mod tests {
         }
     }
 
-    /// The shipped sounds have 44.1 kHz. The level is constant, so the fades are all that
-    /// changes it, and a late or missing one clicks.
+    /// The levels are constant, so the fades are all that changes them, and a late, missing or
+    /// short one clicks.
     #[cfg(not(target_family = "wasm"))]
     #[test]
-    fn a_resampled_sound_keeps_its_fades_and_its_end() {
-        for (input_rate, output_rate) in [(44_100, 48_000), (48_000, 44_100), (22_050, 96_000)] {
-            // Whole chunks, and a last one that is almost empty or almost full.
-            for frames in [9_600, 9_610, 10_070] {
-                let length = frames * output_rate / input_rate;
-                let (producer, mut consumer) = RingBuffer::<f32>::new(2 * length);
-                let output = BlockingRingBufferOutput::new(
-                    producer,
-                    Arc::new(Condvar::new()),
-                    Arc::new(AtomicBool::new(false)),
-                );
-                let sound = make_i16_wav(1, input_rate as u32, &vec![16_384; frames]);
+    fn a_sound_keeps_its_length_and_its_fades_at_every_rate() {
+        const LEVELS: [i16; 2] = [16_384, -8_192];
+        let mut failures = Vec::new();
+        // The rates of the file and the device, the frames of the file, and the frames that
+        // take as long on the device. A chunk holds 480 mono or 240 stereo frames.
+        for (input_rate, output_rate, frames, length) in [
+            (8_000, 192_000, 37, 888),
+            (8_000, 192_000, 9_600, 230_400),
+            (192_000, 8_000, 37, 2),
+            (192_000, 8_000, 48_000, 2_000),
+            (44_100, 48_000, 37, 41),
+            (44_100, 48_000, 9_600, 10_449),
+            (44_100, 48_000, 10_070, 10_961),
+            (48_000, 44_100, 37, 34),
+            (48_000, 44_100, 9_610, 8_830),
+            (48_000, 48_000, 37, 37),
+            (48_000, 48_000, 9_610, 9_610),
+        ] {
+            for channels in [1, 2] {
+                let sound = LEVELS[..channels].repeat(frames);
+                let sound = make_i16_wav(channels as u16, input_rate, &sound);
+                // Room for more than the sound, or a sound that is too long would wait.
+                let (producer, mut consumer) = RingBuffer::<f32>::new(2 * length + 40_000);
+                let canceled = Arc::new(AtomicBool::new(false));
                 processor(
                     open_frame_source(sound).unwrap(),
                     Arc::new(AtomicF32::new(1.0)),
-                    output,
-                    1,
+                    BlockingRingBufferOutput::new(
+                        producer,
+                        Arc::new(Condvar::new()),
+                        canceled.clone(),
+                    ),
+                    channels,
                     output_rate,
-                    Arc::new(AtomicBool::new(false)),
+                    canceled,
                 )
                 .unwrap();
                 let written = consumer.slots();
                 let played: Vec<f32> = consumer.read_chunk(written).unwrap().into_iter().collect();
 
-                let name = format!("{frames} frames from {input_rate} to {output_rate} Hz");
-                assert!(
-                    played.len() >= length,
-                    "{name}: {} of {length}",
-                    played.len()
-                );
-                let fade = frames as f32 / 100.0;
-                for (index, sample) in played.iter().enumerate() {
-                    let edge = index.min(length.saturating_sub(index)) as f32;
-                    let expected = 0.5 * (edge / fade).min(1.0);
-                    // The resampler rounds off the edges of the sound.
-                    assert!(
-                        (sample - expected).abs() < 0.06,
-                        "{name}: {sample} at {index} of {length}, not {expected}"
-                    );
+                let name = format!("{frames} x {channels}, {input_rate} to {output_rate} Hz");
+                if played.len() != length * channels {
+                    failures.push(format!("{name}: {} frames", played.len() / channels));
+                }
+                // The resampler rounds off the edges of a sound. A short one is only checked
+                // in its middle, and one of two frames is all edge.
+                let (tolerance, first, last) = if input_rate as usize == output_rate {
+                    (1e-4, 0, length)
+                } else if length > 1_000 {
+                    (0.06, 0, length)
+                } else if length > 2 {
+                    (0.06, length / 2, length / 2 + 1)
+                } else {
+                    (0.06, 0, 0)
+                };
+                let fade = length as f32 / 100.0;
+                let wrong = (first..last).find_map(|index| {
+                    let gain = (index.min(length - index) as f32 / fade).min(1.0);
+                    (0..channels).find_map(|channel| {
+                        let sample = played.get(index * channels + channel).copied();
+                        let expected = LEVELS[channel] as f32 / i16::MAX as f32 * gain;
+                        let is_right = sample.is_some_and(|s| (s - expected).abs() < tolerance);
+                        (!is_right).then_some((index, channel, sample, expected))
+                    })
+                });
+                if let Some((index, channel, sample, expected)) = wrong {
+                    failures.push(format!(
+                        "{name}: {sample:?} at {index} on channel {channel}, not {expected}"
+                    ));
                 }
             }
         }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]
