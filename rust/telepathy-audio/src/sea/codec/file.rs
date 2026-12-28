@@ -198,10 +198,10 @@ impl SeaFile {
         // Snapshot LMS using clone_from to reuse allocation
         match encoder {
             ActiveEncoder::Cbr(encoder) => {
-                self.lms_snapshot.clone_from(encoder.get_lms());
+                self.lms_snapshot.clone_from(encoder.begin_chunk());
             }
             ActiveEncoder::Vbr(encoder) => {
-                self.lms_snapshot.clone_from(encoder.get_lms());
+                self.lms_snapshot.clone_from(encoder.begin_chunk());
             }
         }
 

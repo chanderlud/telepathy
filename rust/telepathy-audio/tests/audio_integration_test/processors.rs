@@ -20,7 +20,7 @@ use telepathy_audio::internal::processor::{input_processor, output_processor};
 use telepathy_audio::internal::state::{InputProcessorState, OutputProcessorState};
 use telepathy_audio::internal::traits::AudioInput;
 use telepathy_audio::io::AudioDataSink;
-use telepathy_audio::io::traits::ClosedOrFailed;
+use telepathy_audio::io::traits::{AudioDataSource, ClosedOrFailed};
 use telepathy_audio::sea::codec::file::SeaFileHeader;
 use telepathy_audio::sea::decoder::SeaDecoder;
 use telepathy_audio::sea::encoder::{EncoderSettings, SeaEncoder};
@@ -85,6 +85,21 @@ impl AudioDataSink for MutingSink {
             self.muted.store(true, Ordering::Relaxed);
         }
         Ok(())
+    }
+}
+
+/// Changes the volume while the stream runs.
+struct VolumeSource {
+    volume: Arc<AtomicF32>,
+    levels: std::sync::Mutex<VecDeque<f32>>,
+}
+
+impl AudioDataSource for VolumeSource {
+    fn recv(&self) -> Result<Bytes, ClosedOrFailed> {
+        let level = self.levels.lock().unwrap().pop_front();
+        self.volume
+            .store(level.ok_or(ClosedOrFailed::Closed)?, Ordering::Relaxed);
+        Ok(raw_frame_from_i16(&[8_192; FRAME_SIZE]))
     }
 }
 
@@ -272,6 +287,45 @@ fn output_processor_counts_malformed_raw_frame_as_loss_and_continues() {
 
     assert_i16_content_close(&played, &[first, second].concat(), 0);
     assert_eq!(lost, FRAME_SIZE);
+}
+
+#[test]
+fn output_processor_applies_each_volume_change_to_the_next_frame() {
+    let levels = [1.0, 0.5, 2.0, 0.0, 100.0];
+    let volume = Arc::new(AtomicF32::new(0.0));
+    let source = VolumeSource {
+        volume: volume.clone(),
+        levels: std::sync::Mutex::new(levels.into()),
+    };
+    let rms = Arc::new(AtomicF32::new(0.0));
+    let state = make_output_state(
+        &volume,
+        rms.clone(),
+        &Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let (output, recorded) = RecordingAudioOutput::new();
+
+    output_processor(
+        &source,
+        output,
+        TEST_SAMPLE_RATE,
+        TEST_SAMPLE_RATE,
+        state,
+        None,
+    )
+    .unwrap();
+
+    for (frame, level) in recorded.lock().unwrap().iter().zip(levels) {
+        let expected = (0.25 * level).min(1.0);
+        assert!(
+            frame.iter().all(|sample| (sample - expected).abs() < 1e-4),
+            "{} at volume {level}",
+            frame[0]
+        );
+    }
+    assert_eq!(recorded.lock().unwrap().len(), levels.len());
+    assert_eq!(rms.load(Ordering::Relaxed), 1.0);
 }
 
 #[test]

@@ -149,8 +149,8 @@ impl<H: AudioHost> CallAudio<H> {
     /// then closes the device streams.
     pub(crate) async fn stop(self) -> Result<()> {
         let CallAudio {
-            input: _input,
-            output: _output,
+            input,
+            output,
             statistics,
             stop,
             network,
@@ -158,13 +158,13 @@ impl<H: AudioHost> CallAudio<H> {
             ..
         } = self;
         stop.cancel();
-        if let Some((input, output)) = network {
-            match input.await {
+        if let Some((input_worker, output_worker)) = network {
+            match input_worker.await {
                 Ok(Ok(())) => info!(event = "audio_input_joined"),
                 Ok(Err(error)) => error!(event = "audio_input_failed", error = %error),
                 Err(error) => error!(event = "audio_input_join_failed", error = %error),
             }
-            match output.await {
+            match output_worker.await {
                 Ok(Ok(())) => info!(event = "audio_output_joined"),
                 Ok(Err(error)) => error!(event = "audio_output_failed", error = %error),
                 Err(error) => error!(event = "audio_output_join_failed", error = %error),
@@ -172,10 +172,56 @@ impl<H: AudioHost> CallAudio<H> {
         }
 
         debug!(event = "call_teardown_start");
+        // Dropping the helpers closes the device streams. If one still runs, iOS stops it
+        // and reports the deactivation as failed.
+        drop(input);
+        drop(output);
         drop(session);
         statistics.await?;
-        // dropping the input and output helpers closes the device streams
         debug!(event = "call_teardown_done");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::internal::call::slot::CallSlot;
+    use crate::internal::media::AudioControls;
+    use crate::internal::video::call::tests::iroh_pair;
+    use crate::overlay::CONNECTED;
+    use crate::types::CodecConfig;
+    use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
+
+    /// The next call reuses the overlay and the sequence number, so nothing of this one may
+    /// still run once it has stopped.
+    #[tokio::test]
+    async fn a_stopped_call_has_no_worker_left() {
+        let (_client, _server, connection, peer) = iroh_pair().await;
+        let controls = Arc::new(AudioControls::new(&CodecConfig::new(true, true, 5.0)));
+        let host = MockAudioHost::<MockAudioInput, MockAudioOutput>::default();
+        let devices = AudioDevices::new(host, Arc::clone(&controls), &CallSlot::default());
+        let capture = devices.plan_call_capture(None).await.unwrap();
+        let mut call_state = EarlyCallState::new(peer.remote_id(), Arc::clone(&capture));
+        call_state.remote_configuration = capture.header().clone();
+        let mut audio = devices
+            .start_call_audio(
+                CallId(1),
+                &call_state,
+                None,
+                &Arc::default(),
+                FrontendEvents::new(Arc::new(|_| Box::pin(async { Ok(()) }))),
+            )
+            .await
+            .unwrap();
+        audio.connect(&connection);
+        peer.read_datagram().await.expect("the call sends audio");
+        assert!(CONNECTED.load(Relaxed));
+
+        audio.stop().await.unwrap();
+
+        assert!(!CONNECTED.load(Relaxed), "the statistics still run");
+        let sequence_holders = Arc::strong_count(&controls.audio_sequence);
+        assert_eq!(sequence_holders, 1, "the uplink still runs");
     }
 }

@@ -24,9 +24,3 @@ pub enum ProcessorEnd {
     /// The sink or source the stream was built with closed.
     ChannelClosed,
 }
-
-/// Makes a stream `Send` and `Sync` on the web, where `cpal::Stream` is neither.
-#[allow(unused)]
-pub struct SendStream(pub(crate) cpal::Stream);
-unsafe impl Send for SendStream {}
-unsafe impl Sync for SendStream {}

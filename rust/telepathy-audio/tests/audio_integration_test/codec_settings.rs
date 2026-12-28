@@ -14,7 +14,8 @@ use telepathy_audio::sea::encoder::{
 };
 
 const FRAMES: usize = 60;
-const RESIDUAL_BITS: f32 = 3.0;
+/// Not the default of [`EncoderSettings`], which would hide a value that gets lost.
+const RESIDUAL_BITS: f32 = 4.0;
 
 /// Voiced audio with harmonics, a pause and noise, so that the encoder has real
 /// choices to make.

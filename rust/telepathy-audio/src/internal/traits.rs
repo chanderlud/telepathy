@@ -6,17 +6,17 @@ use std::time::Duration;
 #[cfg(target_family = "wasm")]
 use wasm_sync::{Condvar, Mutex};
 
-/// Samples in an input ring, 50 ms at 48 kHz. Output rings hold four times as
-/// many.
-pub const CHANNEL_SIZE: usize = 2_400;
+/// The smallest ring, 200 ms at 48 kHz. A device can deliver or ask for this much in
+/// one callback.
+const MIN_RING_FRAMES: usize = 9_600;
 
 /// Longest time [`RingBufferInput::read_into`] parks before it checks the ring
 /// again. Producers notify without the mutex, so a notification can be lost.
 const READ_WAIT_BOUND: Duration = Duration::from_millis(50);
 
 pub trait AudioInput {
-    /// Fills `dst` as far as it can and returns the number of samples written.
-    /// Zero means the end of the stream.
+    /// Writes the samples that are available to `dst` and returns how many. It blocks
+    /// until there is at least one, so zero means the end of the stream.
     fn read_into(&mut self, dst: &mut [f32]) -> Result<usize, Error>;
 }
 
@@ -28,8 +28,8 @@ pub trait AudioOutput {
     fn write_samples(&mut self, samples: &[f32]) -> Result<usize, Error>;
 }
 
-/// Reads from a ring that the device callback fills. A read blocks until it can
-/// fill `dst` and returns zero once the producer is dropped.
+/// Reads from a ring that the device callback fills. The stream ends once the
+/// producer is dropped and the ring is empty.
 pub struct RingBufferInput {
     consumer: rtrb::Consumer<f32>,
 
@@ -51,18 +51,20 @@ impl RingBufferInput {
 
 impl AudioInput for RingBufferInput {
     fn read_into(&mut self, dst: &mut [f32]) -> Result<usize, Error> {
-        let target = dst.len();
-        loop {
+        // Waiting for all of `dst` could wait for more than the ring can hold.
+        let available = loop {
+            // Read before the samples, so that the last ones are not missed.
+            let abandoned = self.consumer.is_abandoned();
             let available = self.consumer.slots();
-            if available >= target {
-                break;
-            } else if self.consumer.is_abandoned() {
+            if available > 0 {
+                break available;
+            } else if abandoned {
                 return Ok(0); // EOF
             }
             let guard = self.mutex.lock().unwrap();
             drop(self.notify.wait_timeout(guard, READ_WAIT_BOUND).unwrap());
-        }
-        let chunk = self.consumer.read_chunk(target)?;
+        };
+        let chunk = self.consumer.read_chunk(available.min(dst.len()))?;
         let written = chunk.len();
         for (i, o) in chunk.into_iter().zip(dst) {
             *o = i;
@@ -105,6 +107,12 @@ impl AudioOutput for RingBufferOutput {
     }
 }
 
+/// How many frames a ring holds between a device and its processor: 200 ms at the
+/// device's rate.
+pub(crate) fn ring_frames(sample_rate: u32) -> usize {
+    (sample_rate as usize / 5).max(MIN_RING_FRAMES)
+}
+
 #[cfg(test)]
 #[cfg(not(target_family = "wasm"))]
 mod tests {
@@ -113,6 +121,18 @@ mod tests {
     use std::sync::Arc;
     use std::thread;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_ring_holds_200_ms_and_never_less_than_at_48_khz() {
+        for (rate, frames) in [
+            (8_000, 9_600),
+            (48_000, 9_600),
+            (96_000, 19_200),
+            (384_000, 76_800),
+        ] {
+            assert_eq!(ring_frames(rate), frames, "{rate} Hz");
+        }
+    }
 
     #[test]
     fn ring_buffer_output_not_full_when_empty() {
@@ -206,6 +226,35 @@ mod tests {
         let mut dst = vec![0.0; 480];
         let read = input.read_into(&mut dst).unwrap();
         assert_eq!(read, 0);
+    }
+
+    #[test]
+    fn a_reader_gets_what_has_arrived_before_the_stream_ends() {
+        let (mut producer, consumer) = RingBuffer::<f32>::new(480);
+        let mut input = RingBufferInput::new(consumer, Arc::new(Condvar::new()));
+        let written: Vec<f32> = (0..100).map(|sample| sample as f32).collect();
+        let chunk = producer.write_chunk_uninit(written.len()).unwrap();
+        chunk.fill_from_iter(written.iter().copied());
+        drop(producer);
+
+        let mut samples = [0.0; 480];
+        assert_eq!(input.read_into(&mut samples).unwrap(), 100);
+        assert_eq!(samples[..100], written);
+        assert_eq!(input.read_into(&mut samples).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_chunk_that_does_not_fit_loses_only_its_end() {
+        use crate::io::input::RingBufferSender;
+
+        let (producer, mut consumer) = RingBuffer::<f32>::new(100);
+        let mut sender = RingBufferSender::new(producer, Arc::new(Condvar::new()));
+        sender.write(150, (0..150).map(|sample| sample as f32));
+
+        assert_eq!(consumer.slots(), 100);
+        let kept: Vec<f32> = consumer.read_chunk(100).unwrap().into_iter().collect();
+        let expected: Vec<f32> = (0..100).map(|sample| sample as f32).collect();
+        assert_eq!(kept, expected);
     }
 
     /// Widens the gap between the wake-up and the abandon that audio-1 in

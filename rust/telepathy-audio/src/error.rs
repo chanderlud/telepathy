@@ -362,6 +362,8 @@ pub enum AudioFileError {
     },
     /// The WAV signature (RIFF/WAVE) is missing or invalid.
     InvalidSignature,
+    /// The WAV has no usable `fmt ` chunk before its samples, or no `data` chunk.
+    MissingChunk { id: &'static str },
     /// The WAV `(audio_format, bits_per_sample)` pair is not supported.
     UnsupportedSampleFormat {
         /// WAV `audio_format` value (1 = PCM, 3 = IEEE float).
@@ -407,6 +409,9 @@ impl std::fmt::Display for AudioFileError {
             ),
             AudioFileError::InvalidSignature => {
                 write!(f, "missing or invalid RIFF/WAVE signature")
+            }
+            AudioFileError::MissingChunk { id } => {
+                write!(f, "WAV file has no usable {:?} chunk", id.trim_end())
             }
             AudioFileError::UnsupportedSampleFormat {
                 audio_format,
@@ -513,6 +518,17 @@ impl std::fmt::Display for SpawnFailureReason {
     }
 }
 
+/// Conditions that cpal reports through the error callback while the stream keeps
+/// running. `RealtimeDenied` means that the audio thread continues at normal priority,
+/// `Xrun` that it missed a buffer deadline, and `DeviceChanged` that the stream moved to
+/// another device.
+pub fn is_stream_diagnostic(error: &cpal::Error) -> bool {
+    matches!(
+        error.kind(),
+        cpal::ErrorKind::RealtimeDenied | cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged
+    )
+}
+
 /// Tells a missing `SharedArrayBuffer` from other spawn panics by the panic
 /// message.
 #[cfg(target_family = "wasm")]
@@ -544,5 +560,160 @@ pub(crate) fn classify_panic_payload(panic_info: Box<dyn std::any::Any + Send>) 
     WasmError::ThreadSpawnPanic {
         reason: SpawnFailureReason::Other,
         message: None,
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::devices::DeviceDirection;
+    use std::error::Error as _;
+
+    fn device_failure() -> cpal::Error {
+        cpal::Error::with_message(cpal::ErrorKind::DeviceBusy, "used by another app")
+    }
+
+    fn io_failure() -> std::io::Error {
+        std::io::Error::other("the call ended")
+    }
+
+    /// The app shows these messages, so each names what failed, and the reason is
+    /// reachable through `source`.
+    #[tokio::test]
+    async fn errors_say_what_failed_and_keep_the_reason() {
+        let canceled_task = tokio::spawn(std::future::pending::<()>());
+        canceled_task.abort();
+        let cases: Vec<(Error, &str, Option<&str>)> = vec![
+            (
+                DeviceError::DefaultConfig {
+                    direction: DeviceDirection::Input,
+                    source: device_failure(),
+                }
+                .into(),
+                "default input stream config",
+                Some("used by another app"),
+            ),
+            (
+                DeviceError::DeviceNotFound {
+                    direction: DeviceDirection::Output,
+                    id: "alsa:hw".to_string(),
+                }
+                .into(),
+                "output device not found: alsa:hw",
+                None,
+            ),
+            (
+                Error::Stream(StreamError::BuildOutputStream {
+                    config: None,
+                    source: device_failure(),
+                }),
+                "build output stream",
+                Some("used by another app"),
+            ),
+            (
+                Error::Stream(StreamError::Play {
+                    direction: StreamDirection::Input,
+                    source: device_failure(),
+                }),
+                "start input stream",
+                Some("used by another app"),
+            ),
+            (
+                SeaError::InvalidFrame.into(),
+                "codec error",
+                Some("invalid SEA frame"),
+            ),
+            (
+                Error::Processing(ProcessingError::Panicked("index out of range".to_string())),
+                "panicked: index out of range",
+                None,
+            ),
+            (
+                Error::Processing(ProcessingError::ResamplerZeroChannels),
+                "requires > 0 channels",
+                None,
+            ),
+            (
+                Error::Channel(ChannelError::DataSinkFailed(io_failure())),
+                "sink failed",
+                Some("the call ended"),
+            ),
+            (
+                Error::Channel(ChannelError::DataSourceFailed(io_failure())),
+                "source failed",
+                Some("the call ended"),
+            ),
+            (
+                Error::Channel(ChannelError::ConsumerAbandoned),
+                "abandoned",
+                None,
+            ),
+            (
+                Error::Config(ConfigError::MissingDataSink),
+                "data sink",
+                None,
+            ),
+            (
+                Error::Config(ConfigError::MissingDataSource),
+                "data source",
+                None,
+            ),
+            (
+                Error::Task(TaskError::PlaybackInitChannelClosed),
+                "before initialization",
+                None,
+            ),
+            (
+                canceled_task.await.unwrap_err().into(),
+                "cancelled",
+                Some("was cancelled"),
+            ),
+            (
+                Error::AudioFile(AudioFileError::UnsupportedFormat {
+                    channels: 9,
+                    sample_rate: 44_100,
+                }),
+                "9 channels at 44100 Hz",
+                None,
+            ),
+            (
+                Error::AudioFile(AudioFileError::MissingChunk { id: "fmt " }),
+                "no usable \"fmt\" chunk",
+                None,
+            ),
+            (
+                Error::AudioFile(AudioFileError::Codec(SeaError::UnsupportedVersion)),
+                "SEA codec error",
+                Some("unsupported SEA version"),
+            ),
+        ];
+
+        for (error, message, reason) in cases {
+            let text = error.to_string();
+            assert!(text.contains(message), "{text:?} does not say {message:?}");
+            let inner = error.source().expect("the wrapped error is the source");
+            assert!(text.ends_with(&inner.to_string()), "{text:?} drops {inner}");
+            let innermost = inner.source().map(|source| source.to_string());
+            assert_eq!(
+                innermost
+                    .as_ref()
+                    .map(|text| reason.is_some_and(|reason| text.contains(reason))),
+                reason.map(|_| true),
+                "{text:?} has the reason {innermost:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_reports_from_a_running_stream_are_diagnostics() {
+        for (kind, expected) in [
+            (cpal::ErrorKind::Xrun, true),
+            (cpal::ErrorKind::RealtimeDenied, true),
+            (cpal::ErrorKind::DeviceChanged, true),
+            (cpal::ErrorKind::DeviceNotAvailable, false),
+            (cpal::ErrorKind::StreamInvalidated, false),
+            (cpal::ErrorKind::BackendError, false),
+        ] {
+            assert_eq!(is_stream_diagnostic(&kind.into()), expected, "{kind:?}");
+        }
     }
 }

@@ -14,13 +14,16 @@
 use crate::devices::CpalAudioHost;
 use crate::devices::DeviceDirection;
 use crate::devices::DeviceError;
-use crate::error::{AudioFileError, ChannelError, Error, StreamDirection, StreamError, TaskError};
+use crate::error::{
+    AudioFileError, ChannelError, Error, StreamDirection, StreamError, TaskError,
+    is_stream_diagnostic,
+};
 use crate::format::AudioFormat;
 use crate::internal::processing::multiply;
 #[cfg(target_family = "wasm")]
 use crate::internal::thread::safe_spawn;
-use crate::internal::traits::CHANNEL_SIZE;
-use crate::internal::utils::{db_to_multiplier, resampler_factory};
+use crate::internal::traits::ring_frames;
+use crate::internal::utils::{finite_gain, resampler_factory};
 use crate::sea::codec::file::SeaFileHeader;
 use crate::sea::decoder::SeaDecoder;
 use crate::sea::encoder::{EncoderSettings, SeaEncoder};
@@ -32,6 +35,7 @@ use cpal::{DeviceId, Host, SampleFormat};
 use nnnoiseless::FRAME_SIZE;
 use rtrb::RingBuffer;
 use rubato::{FixedSync, Resampler};
+use std::ops::Range;
 use std::sync::Arc;
 #[cfg(not(target_family = "wasm"))]
 use std::sync::Condvar;
@@ -44,7 +48,7 @@ use std::time::Instant;
 use tokio::select;
 use tokio::sync::oneshot;
 use tokio::sync::{Mutex, Notify};
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 #[cfg(target_family = "wasm")]
 use wasm_bindgen_futures::spawn_local;
 #[cfg(target_family = "wasm")]
@@ -158,8 +162,8 @@ impl WavFrameSource {
 
 impl AudioFrameSource for WavFrameSource {
     fn next_frame(&mut self, output: &mut [f32]) -> Result<Option<usize>, Error> {
-        let data_start = 44usize.saturating_add(self.position);
-        if data_start >= self.bytes.len() {
+        let data = &self.bytes[self.header.data.clone()];
+        if self.position >= data.len() {
             return Ok(None);
         }
 
@@ -167,10 +171,10 @@ impl AudioFrameSource for WavFrameSource {
         let channels = self.format().channels();
         let samples_per_chunk = FRAME_SIZE / channels * channels;
         let chunk_size = samples_per_chunk * self.header.sample_format.sample_size();
-        let data_end = (data_start + chunk_size).min(self.bytes.len());
-        let chunk = &self.bytes[data_start..data_end];
+        let chunk_end = (self.position + chunk_size).min(data.len());
+        let chunk = &data[self.position..chunk_end];
 
-        self.position = self.position.saturating_add(chunk_size);
+        self.position = chunk_end;
 
         let frame_count =
             unpack_wav_frame::<f32>(chunk, self.header.sample_format, channels, output)?;
@@ -182,8 +186,7 @@ impl AudioFrameSource for WavFrameSource {
     }
 
     fn total_frame_count(&self) -> usize {
-        let data_len = self.bytes.len().saturating_sub(44);
-        data_len / self.header.sample_format.sample_size() / self.format().channels()
+        self.header.data.len() / self.header.sample_format.sample_size() / self.format().channels()
     }
 
     fn format(&self) -> AudioFormat {
@@ -237,12 +240,14 @@ impl AudioFrameSource for DecodedFrameSource {
 struct AudioHeader {
     format: AudioFormat,
     sample_format: SampleFormat,
+    /// Where the samples are in the file.
+    data: Range<usize>,
 }
 
 impl TryFrom<&[u8]> for AudioHeader {
     type Error = Error;
 
-    /// Reads a 44-byte header, which the samples must follow directly.
+    /// Reads the format and finds the samples in a whole WAV file.
     fn try_from(value: &[u8]) -> Result<Self, Self::Error> {
         if value.len() < 44 {
             return Err(Error::AudioFile(AudioFileError::TooShort {
@@ -255,31 +260,42 @@ impl TryFrom<&[u8]> for AudioHeader {
             return Err(Error::AudioFile(AudioFileError::InvalidSignature));
         }
 
-        let bits_per_sample = u16::from_le_bytes([value[34], value[35]]);
-        let audio_format = u16::from_le_bytes([value[20], value[21]]);
-
-        let sample_format = match (audio_format, bits_per_sample) {
-            (1, 8) => SampleFormat::U8,
-            (1, 16) => SampleFormat::I16,
-            (1, 32) => SampleFormat::I32,
-            (3, 32) => SampleFormat::F32,
-            (3, 64) => SampleFormat::F64,
-            _ => {
-                return Err(Error::AudioFile(AudioFileError::UnsupportedSampleFormat {
-                    audio_format,
-                    bits_per_sample,
-                }));
+        let mut format = None;
+        let mut chunk_start: usize = 12;
+        while let Some(chunk_header) = value.get(chunk_start..chunk_start.saturating_add(8)) {
+            let (id, size) = chunk_header.split_at(4);
+            let size = u32::from_le_bytes([size[0], size[1], size[2], size[3]]) as usize;
+            let body_start = chunk_start + 8;
+            let body_end = body_start.saturating_add(size);
+            let body = &value[body_start..body_end.min(value.len())];
+            match id {
+                b"fmt " => format = Some(read_wav_format(body)?),
+                b"data" => {
+                    let (format, sample_format) =
+                        format.ok_or(Error::AudioFile(AudioFileError::MissingChunk {
+                            id: "fmt ",
+                        }))?;
+                    // A writer that cannot seek leaves the length at zero or at its
+                    // maximum. Like ffmpeg, take the rest of the file for samples.
+                    let data_end = if size == 0 {
+                        value.len()
+                    } else {
+                        body_start + body.len()
+                    };
+                    return Ok(Self {
+                        format,
+                        sample_format,
+                        data: body_start..data_end,
+                    });
+                }
+                _ => {}
             }
-        };
-
-        let channels = u16::from_le_bytes([value[22], value[23]]);
-        let sample_rate = u32::from_le_bytes([value[24], value[25], value[26], value[27]]);
-        let format = AudioFormat::new(channels, sample_rate).map_err(Error::AudioFile)?;
-
-        Ok(Self {
-            format,
-            sample_format,
-        })
+            // Chunks start at even offsets.
+            chunk_start = body_end.saturating_add(size % 2);
+        }
+        Err(Error::AudioFile(AudioFileError::MissingChunk {
+            id: "data",
+        }))
     }
 }
 
@@ -291,10 +307,11 @@ pub struct AudioPlayer {
 }
 
 impl AudioPlayer {
-    /// The volume is in decibels, and 0 leaves the samples unchanged.
+    /// The volume is in decibels, and 0 leaves the samples unchanged. So does a volume that
+    /// is not finite.
     pub fn new(output_volume_db: f32) -> Self {
         Self {
-            output_volume: Arc::new(AtomicF32::new(db_to_multiplier(output_volume_db))),
+            output_volume: Arc::new(AtomicF32::new(finite_gain(output_volume_db).unwrap_or(1.0))),
             output_device: Default::default(),
             host: CpalAudioHost::new(),
         }
@@ -364,10 +381,13 @@ impl AudioPlayer {
         }
     }
 
-    /// Sets the volume in decibels for sounds that start later.
+    /// Sets the volume in decibels for sounds that start later. A volume that is not finite
+    /// changes nothing.
     pub fn set_volume(&self, volume_db: f32) {
-        self.output_volume
-            .store(db_to_multiplier(volume_db), Relaxed);
+        match finite_gain(volume_db) {
+            Some(gain) => self.output_volume.store(gain, Relaxed),
+            None => warn!(volume_db, "player_volume_refused"),
+        }
     }
 
     /// `None` selects the default device.
@@ -457,16 +477,46 @@ fn fade_gain(frame: usize) -> f32 {
     (1_f32 - (frame + 1) as f32 / FADE_FRAMES as f32).max(0_f32)
 }
 
-/// Encodes a WAV file as SEA, with all channels averaged into one.
-pub async fn wav_to_sea(bytes: Vec<u8>, residual_bits: f32) -> Result<Vec<u8>, Error> {
-    if bytes.len() < 44 {
-        return Err(Error::AudioFile(AudioFileError::TooShort {
-            actual: bytes.len(),
-            required: 44,
+/// Reads the body of a `fmt ` chunk.
+fn read_wav_format(body: &[u8]) -> Result<(AudioFormat, SampleFormat), Error> {
+    /// The format code is in the first bytes of the subformat instead. Writers use this
+    /// for more than two channels.
+    const EXTENSIBLE: u16 = 0xFFFE;
+
+    if body.len() < 16 {
+        return Err(Error::AudioFile(AudioFileError::MissingChunk {
+            id: "fmt ",
         }));
     }
 
-    let spec = AudioHeader::try_from(&bytes[0..44])?;
+    let audio_format = match (u16::from_le_bytes([body[0], body[1]]), body.get(24..26)) {
+        (EXTENSIBLE, Some(subformat)) => u16::from_le_bytes([subformat[0], subformat[1]]),
+        (audio_format, _) => audio_format,
+    };
+    let channels = u16::from_le_bytes([body[2], body[3]]);
+    let sample_rate = u32::from_le_bytes([body[4], body[5], body[6], body[7]]);
+    let bits_per_sample = u16::from_le_bytes([body[14], body[15]]);
+
+    let sample_format = match (audio_format, bits_per_sample) {
+        (1, 8) => SampleFormat::U8,
+        (1, 16) => SampleFormat::I16,
+        (1, 32) => SampleFormat::I32,
+        (3, 32) => SampleFormat::F32,
+        (3, 64) => SampleFormat::F64,
+        _ => {
+            return Err(Error::AudioFile(AudioFileError::UnsupportedSampleFormat {
+                audio_format,
+                bits_per_sample,
+            }));
+        }
+    };
+    let format = AudioFormat::new(channels, sample_rate).map_err(Error::AudioFile)?;
+    Ok((format, sample_format))
+}
+
+/// Encodes a WAV file as SEA, with all channels averaged into one.
+pub async fn wav_to_sea(bytes: Vec<u8>, residual_bits: f32) -> Result<Vec<u8>, Error> {
+    let spec = AudioHeader::try_from(&bytes[..])?;
     let channels = spec.format.channels();
     let sample_rate = spec.format.sample_rate();
 
@@ -504,7 +554,7 @@ pub async fn wav_to_sea(bytes: Vec<u8>, residual_bits: f32) -> Result<Vec<u8>, E
 
         let mut buf: Vec<i16> = vec![0; FRAME_SIZE * channels];
 
-        for chunk in bytes[44..].chunks(FRAME_SIZE * sample_size * channels) {
+        for chunk in bytes[spec.data].chunks(FRAME_SIZE * sample_size * channels) {
             let frames = unpack_wav_frame(chunk, sample_format, channels, &mut buf)?;
 
             downmix_interleaved_to_mono(&buf, channels, FRAME_SIZE.min(frames), &mut samples);
@@ -604,7 +654,9 @@ async fn play_sound_with_device(
         let processor_canceled = Arc::new(AtomicBool::new(false));
         let processor_finished = Arc::new(AtomicBool::new(false));
 
-        let (processor_producer, stream_consumer) = RingBuffer::<f32>::new(CHANNEL_SIZE * 4);
+        let output_channels = output_config.channels() as usize;
+        let (processor_producer, stream_consumer) =
+            RingBuffer::<f32>::new(ring_frames(output_config.sample_rate()) * output_channels);
         let space_available = Arc::new(Condvar::new());
         let processor_output = BlockingRingBufferOutput::new(
             processor_producer,
@@ -614,7 +666,6 @@ async fn play_sound_with_device(
 
         let output_finished = Arc::new(Notify::new());
         let output_finished_clone = output_finished.clone();
-        let output_channels = output_config.channels() as usize;
         let mut last_samples = vec![0_f32; output_channels];
         // A counter used for fading out the last samples when the sound is canceled
         let mut i = 0;
@@ -622,6 +673,10 @@ async fn play_sound_with_device(
         let processor_canceled_for_stream = processor_canceled.clone();
         let processor_finished_for_stream = processor_finished.clone();
         let space_available_for_stream = space_available.clone();
+
+        let processor_canceled_on_error = processor_canceled.clone();
+        let output_finished_on_error = output_finished.clone();
+        let space_available_on_error = space_available.clone();
 
         let mut stream_consumer = stream_consumer;
         let output_stream = output_device
@@ -672,7 +727,16 @@ async fn play_sound_with_device(
                     }
                 },
                 move |err| {
+                    if is_stream_diagnostic(&err) {
+                        warn!(error = %err, "player_stream_diagnostic");
+                        return;
+                    }
                     error!("Error in player stream: {}", err);
+                    // The device may never run the callback above again, so the fade
+                    // cannot be what ends the sound.
+                    processor_canceled_on_error.store(true, Relaxed);
+                    space_available_on_error.notify_one();
+                    output_finished_on_error.notify_one();
                 },
                 None,
             )
@@ -1010,6 +1074,9 @@ fn validate_sea_frame_count(frame_count: usize) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(target_family = "wasm"))]
+    use crate::devices::scripted_device::ScriptedDevice;
+    use crate::internal::utils::db_to_multiplier;
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
@@ -1051,6 +1118,217 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    fn scripted_player(device: &ScriptedDevice) -> AudioPlayer {
+        AudioPlayer {
+            output_volume: Arc::new(AtomicF32::new(1.0)),
+            output_device: Default::default(),
+            host: CpalAudioHost::from(device.host()),
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    async fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !condition() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .is_ok()
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn a_sound_plays_on_the_selected_device_or_else_on_the_default() {
+        let selected: DeviceId = "custom:scripted".parse().unwrap();
+        let gone: DeviceId = "custom:unplugged".parse().unwrap();
+        let sound = make_i16_wav(1, 48_000, &[16_000; 480]);
+        for (has_default, device_id, plays) in [
+            (false, Some(selected), true),
+            (false, Some(gone.clone()), false),
+            (false, None, false),
+            (true, Some(gone), true),
+            (true, None, true),
+        ] {
+            let device = ScriptedDevice::new(2, 48_000, SampleFormat::F32);
+            let mut player = scripted_player(&device);
+            if !has_default {
+                player.host = CpalAudioHost::from(device.host_without_default());
+            }
+            player.set_output_device(device_id.clone()).await;
+            assert!(Arc::ptr_eq(&player.host(), &player.host.clone_inner()));
+
+            let started = player.play(sound.clone()).await;
+
+            assert_eq!(
+                device.is_open(),
+                plays,
+                "{device_id:?}, default: {has_default}"
+            );
+            match started {
+                Ok(handle) => {
+                    // Lets the playback task end before the runtime does.
+                    handle.cancel();
+                    device.report(cpal::ErrorKind::DeviceNotAvailable);
+                }
+                Err(error) => assert!(
+                    matches!(error, Error::Device(DeviceError::NoOutputDevice)),
+                    "{error}"
+                ),
+            }
+        }
+    }
+
+    /// A device that is gone never runs the callback again, so nothing else can end
+    /// the fade or make room in the ring.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn a_lost_device_ends_the_sound_and_closes_its_stream() {
+        for cancel_first in [false, true] {
+            let device = ScriptedDevice::new(2, 48_000, SampleFormat::F32);
+            let sound = make_i16_wav(1, 48_000, &[16_000; 96_000]);
+            let handle = scripted_player(&device).play(sound).await.unwrap();
+            assert!(wait_until(|| device.play::<f32>(480)[959] > 0.4).await);
+
+            if cancel_first {
+                handle.cancel();
+            }
+            device.report(cpal::ErrorKind::DeviceNotAvailable);
+            let closed = wait_until(|| !device.is_open()).await;
+            // Otherwise a writer that still waits for room keeps the runtime alive.
+            handle.cancel();
+
+            assert!(
+                closed,
+                "the stream of a lost device stays open, canceled first: {cancel_first}"
+            );
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn a_report_from_a_running_device_keeps_the_sound_playing() {
+        let device = ScriptedDevice::new(2, 48_000, SampleFormat::F32);
+        let sound = make_i16_wav(1, 48_000, &[16_000; 96_000]);
+        let handle = scripted_player(&device).play(sound).await.unwrap();
+        assert!(wait_until(|| device.play::<f32>(480)[959] > 0.4).await);
+
+        for kind in [
+            cpal::ErrorKind::Xrun,
+            cpal::ErrorKind::RealtimeDenied,
+            cpal::ErrorKind::DeviceChanged,
+        ] {
+            device.report(kind);
+            // Longer than the cancel fade.
+            assert!(
+                device.play::<f32>(480)[959] > 0.4,
+                "{kind:?} ended the sound"
+            );
+        }
+
+        handle.cancel();
+        assert!(wait_until(|| device.play::<f32>(480)[959] == 0.0).await);
+        assert!(wait_until(|| !device.is_open()).await);
+    }
+    /// Reads frames one at a time until the first one at full level, so what follows is
+    /// steady.
+    #[cfg(not(target_family = "wasm"))]
+    async fn play_until(device: &ScriptedDevice, level: f32) {
+        let reached =
+            wait_until(|| (0..480).any(|_| (device.play::<f32>(1)[0] - level).abs() < 1e-3));
+        assert!(reached.await, "the sound never reached {level}");
+    }
+
+    /// The fade of audio-3 as the device gets it, over 60 frames whatever the callback
+    /// size is.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn a_canceled_sound_ramps_down_from_its_last_frame_to_silence() {
+        for callback_frames in [1, 7, 480] {
+            let device = ScriptedDevice::new(2, 48_000, SampleFormat::F32);
+            // Left and right differ, so a fade that mixes them up shows.
+            let samples = [16_384, -8_192].repeat(96_000);
+            let sound = make_i16_wav(2, 48_000, &samples);
+            let handle = scripted_player(&device).play(sound).await.unwrap();
+            play_until(&device, 0.5).await;
+
+            handle.cancel();
+            let mut faded = Vec::new();
+            let silent = wait_until(|| {
+                faded.extend(device.play::<f32>(callback_frames));
+                faded.ends_with(&[0.0, 0.0])
+            });
+            assert!(silent.await);
+
+            let frames = faded.as_chunks::<2>().0;
+            let start = frames.iter().position(|frame| frame[0] < 0.4999).unwrap();
+            for (step, frame) in frames[start..].iter().enumerate() {
+                let gain = (1.0 - (step + 1) as f32 / 60.0).max(0.0);
+                assert!(
+                    (frame[0] - 0.5 * gain).abs() < 1e-3 && (frame[1] + 0.25 * gain).abs() < 1e-3,
+                    "step {step} in callbacks of {callback_frames}: {frame:?}, gain {gain}"
+                );
+            }
+            assert!(wait_until(|| !device.is_open()).await);
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn a_sound_keeps_the_volume_it_started_with_and_ends_by_itself() {
+        const FRAMES: usize = 24_000;
+        let device = ScriptedDevice::new(3, 48_000, SampleFormat::F32);
+        let player = scripted_player(&device);
+        player.set_volume(-20.0);
+        for refused in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            player.set_volume(refused);
+        }
+        let sound = make_i16_wav(2, 48_000, &[16_384, -8_192].repeat(FRAMES));
+        let _handle = player.play(sound).await.unwrap();
+
+        let mut played: Vec<[f32; 3]> = Vec::new();
+        let ended = wait_until(|| {
+            if device.is_open() {
+                played.extend(device.play::<f32>(480).as_chunks::<3>().0);
+            }
+            if played.last().is_some_and(|frame| frame[0] > 0.0) {
+                player.set_volume(0.0);
+            }
+            !device.is_open()
+        });
+        assert!(
+            ended.await,
+            "the stream stays open after the end of the sound"
+        );
+
+        // A third output channel repeats the first one.
+        let steady = [0.05, -0.025, 0.05];
+        let is_steady = |frame: &&[f32; 3]| {
+            frame
+                .iter()
+                .zip(steady)
+                .all(|(sample, level)| (sample - level).abs() < 1e-4)
+        };
+        // The first and last hundredth of a sound fade. A frame repeats while the ring is
+        // empty, so only the steps between frames are known.
+        let fade = FRAMES / 100;
+        let steady_frames = played.iter().filter(is_steady).count();
+        assert!(
+            steady_frames >= FRAMES - 2 * fade,
+            "{steady_frames} frames at full level"
+        );
+        let largest_step = played
+            .windows(2)
+            .map(|pair| (pair[1][0] - pair[0][0]).abs())
+            .fold(0.0, f32::max);
+        assert!(
+            largest_step <= 1.01 * steady[0] / fade as f32,
+            "a step of {largest_step} clicks"
+        );
+        assert_eq!(played.last().unwrap(), &[0.0; 3]);
+    }
+
     /// See audio-3 in docs/findings/2026-12-18-network-race-audit/audio.md.
     #[test]
     fn cancel_fade_ramps_monotonically_to_silence_within_fade_frames() {
@@ -1074,9 +1352,11 @@ mod tests {
 
     #[test]
     fn sea_decode_rejects_frame_counts_above_memory_limit() {
-        assert!(validate_sea_frame_count(MAX_DECODED_SEA_FRAMES).is_ok());
+        // One minute at 48 kHz.
+        const LIMIT: usize = 6_000;
+        assert!(validate_sea_frame_count(LIMIT).is_ok());
         assert!(matches!(
-            validate_sea_frame_count(MAX_DECODED_SEA_FRAMES + 1),
+            validate_sea_frame_count(LIMIT + 1),
             Err(Error::AudioFile(AudioFileError::TooLarge { .. }))
         ));
     }
@@ -1464,6 +1744,89 @@ mod tests {
         assert_eq!(frames, 1);
         assert!((output[0] - 0.333).abs() < 0.001);
     }
+    /// Each sample type at zero, near its ends and, for floats, past them.
+    #[test]
+    fn every_wav_sample_type_converts_to_the_range_of_the_target() {
+        fn unpack<T: SampleConversion + Clone>(format: SampleFormat, bytes: &[u8]) -> Vec<T> {
+            let count = bytes.len() / format.sample_size();
+            let mut output = vec![T::from_f32_sample(1.0); count];
+            assert_eq!(
+                unpack_wav_frame(bytes, format, 1, &mut output).unwrap(),
+                count
+            );
+            output
+        }
+        let f32_bytes = [0.0, 1.0, -1.0, 0.5, 2.0, -2.0, f32::NAN].map(f32::to_le_bytes);
+        let f64_bytes = [0.0, 1.0, -1.0, 0.5, 2.0, -2.0, f64::NAN].map(f64::to_le_bytes);
+        let i32_bytes = [0, i32::MAX, i32::MIN, 1 << 30, 65_535, -1].map(i32::to_le_bytes);
+        let i16_bytes = [0, i16::MAX, i16::MIN, 1 << 14].map(i16::to_le_bytes);
+
+        for (format, bytes, expected) in [
+            (
+                SampleFormat::U8,
+                &[128, 255, 0, 192][..],
+                &[0, 32_512, -32_768, 16_384][..],
+            ),
+            (
+                SampleFormat::I16,
+                i16_bytes.as_flattened(),
+                &[0, 32_767, -32_768, 16_384],
+            ),
+            (
+                SampleFormat::I32,
+                i32_bytes.as_flattened(),
+                &[0, 32_767, -32_768, 16_384, 0, -1],
+            ),
+            (
+                SampleFormat::F32,
+                f32_bytes.as_flattened(),
+                &[0, 32_767, -32_767, 16_383, 32_767, -32_768, 0],
+            ),
+            (
+                SampleFormat::F64,
+                f64_bytes.as_flattened(),
+                &[0, 32_767, -32_767, 16_383, 32_767, -32_768, 0],
+            ),
+        ] {
+            assert_eq!(unpack::<i16>(format, bytes), expected, "{format} to i16");
+        }
+        for (format, bytes, expected) in [
+            (
+                SampleFormat::U8,
+                &[128, 255, 0, 192][..],
+                &[0.0, 1.0, -1.0, 0.5][..],
+            ),
+            (
+                SampleFormat::I16,
+                i16_bytes.as_flattened(),
+                &[0.0, 1.0, -1.0, 0.5],
+            ),
+            (
+                SampleFormat::I32,
+                i32_bytes.as_flattened(),
+                &[0.0, 1.0, -1.0, 0.5, 0.0, 0.0],
+            ),
+            // The volume step limits floats and silences NaN.
+            (
+                SampleFormat::F32,
+                &f32_bytes.as_flattened()[..24],
+                &[0.0, 1.0, -1.0, 0.5, 2.0, -2.0],
+            ),
+            (
+                SampleFormat::F64,
+                &f64_bytes.as_flattened()[..48],
+                &[0.0, 1.0, -1.0, 0.5, 2.0, -2.0],
+            ),
+        ] {
+            let converted = unpack::<f32>(format, bytes);
+            assert_eq!(converted.len(), expected.len());
+            for (converted, expected) in converted.iter().zip(expected) {
+                // Half a step of the 8-bit format.
+                let close = (converted - expected).abs() <= 1.0 / 128.0;
+                assert!(close, "{format} to f32: {converted}, not {expected}");
+            }
+        }
+    }
 
     #[test]
     fn test_unpack_wav_frame_surround_51() {
@@ -1575,6 +1938,236 @@ mod tests {
 
         let next = src.next_frame(&mut out).unwrap();
         assert!(next.is_none());
+    }
+
+    fn riff_chunk(id: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut chunk = id.to_vec();
+        chunk.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        chunk.extend_from_slice(body);
+        if body.len() % 2 == 1 {
+            chunk.push(0);
+        }
+        chunk
+    }
+
+    fn riff_file(chunks: &[Vec<u8>]) -> Vec<u8> {
+        let mut bytes = b"RIFF\0\0\0\0WAVE".to_vec();
+        bytes.extend(chunks.iter().flatten());
+        let riff_len = bytes.len() as u32 - 8;
+        bytes[4..8].copy_from_slice(&riff_len.to_le_bytes());
+        bytes
+    }
+
+    /// Common encoders write other chunks around the samples, and a longer `fmt `
+    /// chunk with a `fact` chunk for float samples.
+    #[tokio::test]
+    async fn wav_samples_are_read_from_the_data_chunk_only() {
+        fn played(bytes: Vec<u8>) -> Vec<f32> {
+            let mut source = open_frame_source(bytes).unwrap();
+            let mut samples = Vec::new();
+            let mut frame = [0_f32; FRAME_SIZE];
+            while let Some(frames) = source.next_frame(&mut frame).unwrap() {
+                samples.extend_from_slice(&frame[..frames]);
+            }
+            assert_eq!(source.total_frame_count(), samples.len());
+            samples
+        }
+
+        let tone = |index: usize| (index as f32 * 0.06).sin() * 0.5;
+        let int_data: Vec<u8> = (0..1_000)
+            .flat_map(|index| ((tone(index) * 32_767.0) as i16).to_le_bytes())
+            .collect();
+        let float_data: Vec<u8> = (0..1_000)
+            .flat_map(|index| tone(index).to_le_bytes())
+            .collect();
+        let list = riff_chunk(b"LIST", b"INFOISFT\x0e\0\0\0Lavf61.7.100\0\0");
+
+        for (audio_format, bits, data) in [(1, 16, int_data), (3, 32, float_data)] {
+            let header = make_wav_header(1, 48_000, audio_format, bits);
+            let format = riff_chunk(b"fmt ", &header[20..36]);
+            let long_format = riff_chunk(b"fmt ", &[&header[20..36], &[0, 0]].concat());
+            let samples = riff_chunk(b"data", &data);
+            let with_length = |length: u32| {
+                let mut samples = samples.clone();
+                samples[4..8].copy_from_slice(&length.to_le_bytes());
+                samples
+            };
+            // The subformat is the format code and the rest of a fixed GUID.
+            let mut extensible = [&0xFFFE_u16.to_le_bytes(), &header[22..36]].concat();
+            extensible.extend_from_slice(&[22, 0, bits as u8, 0, 4, 0, 0, 0]);
+            extensible.extend_from_slice(&audio_format.to_le_bytes());
+            extensible.extend([0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71]);
+            let extensible = riff_chunk(b"fmt ", &extensible);
+
+            let plain = riff_file(&[format.clone(), samples.clone()]);
+            let expected = played(plain.clone());
+            assert_eq!(expected.len(), 1_000);
+            assert!((expected[26] - tone(26)).abs() < 1e-4);
+            let expected_sea = wav_to_sea(plain, 5.0).await.unwrap();
+
+            for (name, chunks) in [
+                (
+                    "a list before",
+                    vec![format.clone(), list.clone(), samples.clone()],
+                ),
+                (
+                    "a list after",
+                    vec![format.clone(), samples.clone(), list.clone()],
+                ),
+                (
+                    "an odd chunk before",
+                    vec![
+                        format.clone(),
+                        riff_chunk(b"JUNK", &[7; 33]),
+                        samples.clone(),
+                    ],
+                ),
+                (
+                    "a chunk before the format",
+                    vec![
+                        riff_chunk(b"JUNK", &[7; 28]),
+                        format.clone(),
+                        samples.clone(),
+                    ],
+                ),
+                (
+                    "a long format and a fact",
+                    vec![
+                        long_format,
+                        riff_chunk(b"fact", &1_000_u32.to_le_bytes()),
+                        samples.clone(),
+                    ],
+                ),
+                (
+                    "an unknown length",
+                    vec![format.clone(), with_length(u32::MAX)],
+                ),
+                ("no length", vec![format.clone(), with_length(0)]),
+                ("an extensible format", vec![extensible, samples.clone()]),
+            ] {
+                let file = riff_file(&chunks);
+                assert!(
+                    played(file.clone()) == expected,
+                    "{bits} bits, {name}: played"
+                );
+                assert!(
+                    wav_to_sea(file, 5.0).await.unwrap() == expected_sea,
+                    "{bits} bits, {name}: converted"
+                );
+            }
+        }
+    }
+    /// Two chunks and a part of a third. The rest of the last chunk must be silent, not what
+    /// the chunk before left behind.
+    #[tokio::test]
+    async fn a_converted_wav_holds_the_mean_of_its_channels_for_every_format() {
+        const FRAMES: usize = 1_100;
+        let left = |index: usize| (index as f64 * 0.06).sin() * 0.5;
+        let right = |index: usize| (index as f64 * 0.06).sin() * 0.1;
+        let samples = || (0..FRAMES).flat_map(|index| [left(index), right(index)]);
+        let i16_data: Vec<u8> = samples()
+            .flat_map(|sample| ((sample * 32_767.0) as i16).to_le_bytes())
+            .collect();
+        let i32_data: Vec<u8> = samples()
+            .flat_map(|sample| ((sample * 2_147_483_647.0) as i32).to_le_bytes())
+            .collect();
+
+        for (audio_format, bits, data) in [
+            (
+                1,
+                8,
+                samples()
+                    .map(|sample| (sample * 127.0 + 128.0) as u8)
+                    .collect(),
+            ),
+            (1, 16, i16_data),
+            (1, 32, i32_data),
+            (
+                3,
+                32,
+                samples()
+                    .flat_map(|sample| (sample as f32).to_le_bytes())
+                    .collect(),
+            ),
+            (3, 64, samples().flat_map(f64::to_le_bytes).collect()),
+        ] {
+            let header = make_wav_header(2, 48_000, audio_format, bits);
+            let format = riff_chunk(b"fmt ", &header[20..36]);
+            let wav = riff_file(&[format, riff_chunk(b"data", &data)]);
+
+            let sea = wav_to_sea(wav, 8.0).await.unwrap();
+
+            assert_eq!(sea[14], 2, "the chunks have a variable bit rate");
+            let mut source = open_frame_source(sea).unwrap();
+            assert_eq!(source.total_frame_count(), 3 * FRAME_SIZE);
+            let mut converted = Vec::new();
+            let mut frame = [0.0; FRAME_SIZE];
+            while source.next_frame(&mut frame).unwrap().is_some() {
+                converted.extend_from_slice(&frame);
+            }
+            for (index, &sample) in converted.iter().enumerate() {
+                let expected = if index < FRAMES {
+                    ((left(index) + right(index)) / 2.0) as f32
+                } else {
+                    0.0
+                };
+                assert!(
+                    (sample - expected).abs() < 0.02,
+                    "format {audio_format} with {bits} bits, sample {index}: {sample}, not {expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_sea_file_is_checked_as_a_whole() {
+        let file = make_sea(1, 48_000, 3);
+        assert!(check_sea_file(&file).is_ok());
+        assert!(matches!(
+            check_sea_file(&file[..14]),
+            Err(Error::AudioFile(AudioFileError::NoAudio))
+        ));
+        assert!(matches!(
+            check_sea_file(&file[..file.len() - 1]),
+            Err(Error::AudioFile(AudioFileError::Codec(_)))
+        ));
+    }
+
+    #[tokio::test]
+    async fn wav_files_without_a_usable_chunk_are_rejected() {
+        let header = make_wav_header(1, 48_000, 1, 16);
+        let format = riff_chunk(b"fmt ", &header[20..36]);
+        let samples = riff_chunk(b"data", &[1; 960]);
+        let mut endless = riff_chunk(b"JUNK", &[7; 32]);
+        endless[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+
+        for (name, chunks) in [
+            (
+                "no samples",
+                vec![format.clone(), riff_chunk(b"JUNK", &[7; 32])],
+            ),
+            ("no format", vec![samples.clone()]),
+            (
+                "the format after the samples",
+                vec![samples.clone(), format.clone()],
+            ),
+            (
+                "a short format",
+                vec![riff_chunk(b"fmt ", &header[20..34]), samples.clone()],
+            ),
+            (
+                "an extensible format without a subformat",
+                vec![
+                    riff_chunk(b"fmt ", &[&[0xFE, 0xFF], &header[22..36]].concat()),
+                    samples.clone(),
+                ],
+            ),
+            ("a chunk past the end", vec![format, endless, samples]),
+        ] {
+            let file = riff_file(&chunks);
+            assert!(open_frame_source(file.clone()).is_err(), "{name}: played");
+            assert!(wav_to_sea(file, 5.0).await.is_err(), "{name}: converted");
+        }
     }
 
     #[test]

@@ -116,8 +116,10 @@ impl VbrEncoder {
         }
     }
 
-    pub fn get_lms(&self) -> &Vec<SeaLMS> {
-        &self.base_encoder.lms
+    /// Must run before every `encode_into`. Returns the state the chunk header
+    /// carries.
+    pub fn begin_chunk(&mut self) -> &Vec<SeaLMS> {
+        self.base_encoder.begin_chunk()
     }
 
     fn get_normalized_vbr_bitrate(
@@ -145,7 +147,8 @@ impl VbrEncoder {
             + distribution[4] * (base_residuals + 2.0);
         vbr_bitrate -= new_bitrate - base_residuals;
 
-        vbr_bitrate
+        // With short periods the side data can cost more than the whole budget.
+        vbr_bitrate.max(0.0)
     }
 
     // Returns item counts for [target-1, target, target+1, target+2].
@@ -361,9 +364,6 @@ impl VbrEncoder {
         let slice_size = scale_factor_frames as usize * channels;
         let frames = input.len() / channels;
 
-        if scratch.period_lms.is_empty() {
-            scratch.period_lms.clone_from(&base_encoder.lms);
-        }
         scratch.greedy_lms.resize(channels, SeaLMS::new());
         scratch.greedy_factors.resize(channels, 0);
         scratch.greedy_residuals.resize(slice_size, 0);
@@ -445,6 +445,9 @@ impl SeaEncoderTrait for VbrEncoder {
         residuals.resize(samples.len(), 0);
 
         self.analyze(samples, residual_bits);
+        self.beam_scratch
+            .period_lms
+            .clone_from(&self.base_encoder.lms);
 
         let slice_size = self.scale_factor_frames as usize * self.channels;
 
@@ -510,7 +513,8 @@ impl SeaEncoderTrait for VbrEncoder {
 /// scratch so the pass can borrow it while `beam` is borrowed as well.
 #[derive(Default)]
 struct BeamScratch {
-    /// Running LMS state across periods; refined paths replace greedy ones here.
+    /// Running LMS state across the periods of a chunk; refined paths replace greedy
+    /// ones here.
     period_lms: Vec<SeaLMS>,
     greedy_lms: Vec<SeaLMS>,
     greedy_factors: Vec<u8>,
@@ -711,7 +715,7 @@ mod tests {
                         let ActiveEncoder::Vbr(vbr) = encoder_file.encoder.as_ref().unwrap() else {
                             panic!("expected VBR encoder");
                         };
-                        for weight in vbr.get_lms().iter().flat_map(|lms| lms.weights) {
+                        for weight in vbr.base_encoder.lms.iter().flat_map(|lms| lms.weights) {
                             min_weight = min_weight.min(weight);
                             max_weight = max_weight.max(weight);
                         }
@@ -907,6 +911,36 @@ mod tests {
                 stream.extend_from_slice(&encoded);
             }
             assert_eq!(fnv1a(&stream), hash, "bits={residual_bits}");
+        }
+    }
+
+    /// The rate left for samples after the side data of a chunk, less the share of
+    /// periods that get one bit more.
+    #[test]
+    fn the_target_rate_pays_for_the_side_data() {
+        let target = |residual_bits: f32, vbr_residual_beam_width: u8| {
+            let settings = EncoderSettings {
+                vbr: true,
+                residual_bits,
+                vbr_residual_beam_width,
+                ..EncoderSettings::default()
+            };
+            VbrEncoder::new(&header(), &settings).vbr_target_bitrate
+        };
+        // Per sample: 128 bits of predictor state in 480, and 4 + 2 bits in 20.
+        let side_data = 128.0 / 480.0 + 6.0 / 20.0;
+        for (residual_bits, effort, correction) in [
+            (5.0, 0, 0.05),
+            (5.0, 2, 0.10 + 0.0016),
+            (7.5, 2, 0.15 + 0.0008),
+            (8.0, 2, 0.10 + 0.0016),
+        ] {
+            let expected = residual_bits - side_data - correction;
+            let actual = target(residual_bits, effort);
+            assert!(
+                (actual - expected).abs() < 1e-5,
+                "{residual_bits} bits, effort {effort}: {actual}, not {expected}"
+            );
         }
     }
 }

@@ -862,9 +862,11 @@ impl CodecConfig {
         }
     }
 
-    /// Efforts above the maximum are clamped.
+    /// Clamps the effort, and the bits to what peers accept in an audio header.
     pub(crate) fn within_limits(self) -> Self {
         Self {
+            // NaN passes through `clamp`, and `max` replaces it.
+            residual_bits: self.residual_bits.clamp(2.0, 8.0).max(2.0),
             vbr_effort: self.vbr_effort.min(MAX_VBR_EFFORT),
             ..self
         }

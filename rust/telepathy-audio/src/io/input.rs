@@ -397,13 +397,13 @@ impl RingBufferSender {
         }
     }
 
-    /// Writes the samples as one chunk and wakes the reader. A chunk that does
-    /// not fit in the ring is dropped whole.
+    /// Writes as many of the `len` samples as fit in the ring and wakes the reader. The
+    /// rest are dropped.
     pub(crate) fn write(&mut self, len: usize, samples: impl Iterator<Item = f32>) {
         let Some(producer) = self.producer.as_mut() else {
             return;
         };
-        let Ok(chunk) = producer.write_chunk_uninit(len) else {
+        let Ok(chunk) = producer.write_chunk_uninit(len.min(producer.slots())) else {
             return;
         };
         chunk.fill_from_iter(samples);
