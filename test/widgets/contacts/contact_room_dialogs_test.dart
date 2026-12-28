@@ -193,6 +193,125 @@ void main() {
     }
   });
 
+  group('a contact row', () {
+    late FakeContact ada;
+
+    setUp(() {
+      ada = FakeContact(id: 'peer-ada', contactNickname: 'Ada Lovelace');
+      harness.addContact(ada);
+    });
+
+    /// What the row offers and tells, by the names a screen reader gives.
+    Set<String> shown(WidgetTester tester) => <String>{
+          for (final String label in <String>[
+            'Retry the session initiation',
+            'Connecting',
+            'Offline icon',
+            'Call icon',
+            'End call icon',
+          ])
+            if (find.bySemanticsLabel(label).evaluate().isNotEmpty) label,
+        };
+
+    testWidgets('offers what fits the state of its session and call',
+        (WidgetTester tester) async {
+      await pumpRow(tester, ContactWidget(contact: ada));
+      Future<void> session(SessionStatus status) async {
+        harness.stateController.updateSession((ada.peerId(), status));
+        await tester.pump();
+      }
+
+      expect(shown(tester), <String>{'Offline icon'},
+          reason: 'nobody tried to reach it yet');
+      await session(const SessionStatus.inactive());
+      expect(shown(tester),
+          <String>{'Offline icon', 'Retry the session initiation'});
+      await session(const SessionStatus.connecting());
+      expect(shown(tester), <String>{'Connecting'});
+      await session(const SessionStatus.connected(
+          relayed: true, remoteAddress: 'relay.example'));
+      expect(shown(tester), <String>{'Call icon'});
+      expect(find.text('relayed'), findsOneWidget);
+      expect(find.text('relay.example'), findsOneWidget);
+      await session(const SessionStatus.connected(
+          relayed: false, remoteAddress: '203.0.113.7:41000'));
+      expect(find.text('direct'), findsOneWidget);
+
+      harness.stateController.setPendingContact(ada);
+      await tester.pump();
+      expect(shown(tester), <String>{'End call icon'});
+      harness.stateController.promotePendingCall();
+      await tester.pump();
+      expect(shown(tester), <String>{'End call icon'});
+    });
+
+    testWidgets('stands out while a call with it is placed or active',
+        (WidgetTester tester) async {
+      Color border() => ((tester
+                  .widget<AnimatedContainer>(find.byType(AnimatedContainer))
+                  .decoration! as BoxDecoration)
+              .border! as Border)
+          .top
+          .color;
+      await pumpRow(tester, ContactWidget(contact: ada));
+      final Color rest = border();
+      harness.stateController.setPendingContact(ada);
+      await tester.pump();
+      final Color live = border();
+      expect(live, isNot(rest));
+      harness.stateController.promotePendingCall();
+      await tester.pump();
+      expect(border(), live);
+      harness.stateController.endOfCall();
+      await tester.pump();
+      expect(border(), rest);
+
+      final Room room = Room(
+          id: 'room-retro',
+          peerIds: const <String>['layout-peer-id', 'peer-ada'],
+          nickname: 'Friday Retro');
+      harness.addRoom(room);
+      await pumpRow(tester, RoomWidget(room: room));
+      await tester.pumpAndSettle();
+      expect(border(), rest);
+      expect(shown(tester), <String>{'Call icon'});
+      harness.stateController.setPendingRoom(room);
+      await tester.pump();
+      expect(border(), live);
+      expect(shown(tester), <String>{'End call icon'});
+      harness.stateController.promotePendingCall();
+      await tester.pump();
+      expect(border(), live);
+      expect(shown(tester), <String>{'End call icon'});
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('shows a contact that takes its place',
+        (WidgetTester tester) async {
+      final FakeContact zoe =
+          FakeContact(id: 'peer-zoe', contactNickname: 'Zoë Müller');
+      final ValueNotifier<Contact> contact = ValueNotifier<Contact>(ada);
+      addTearDown(contact.dispose);
+      await pumpRow(
+        tester,
+        ValueListenableBuilder<Contact>(
+          valueListenable: contact,
+          builder: (_, Contact shown, __) => ContactWidget(contact: shown),
+        ),
+      );
+      contact.value = zoe;
+      await tester.pump();
+      await tester.tap(find.text('Zoë Müller'));
+      await tester.pumpAndSettle();
+      expect(
+          tester
+              .widget<EditableText>(textFieldLabelled('Nickname'))
+              .controller
+              .text,
+          'Zoë Müller');
+    });
+  });
+
   group('contact edit dialog', () {
     late _VolumeContact grace;
 

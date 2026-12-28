@@ -254,6 +254,48 @@ void main() {
     expect(find.text('Selected output device is unavailable'), findsNothing);
   });
 
+  testWidgets('a chosen device is used at once, and Default means none',
+      (WidgetTester tester) async {
+    final telepathy = _FakeTelepathy();
+    final player = _FakeSoundPlayer();
+    final audioDevices = _FakeAudioDevices(telepathy: telepathy);
+    await _pumpAudioSettings(
+        tester, audioDevices, _FakeAudioSettingsController(),
+        player: player);
+    audioDevices.publish(
+      inputDevices: const [AudioDevice(name: 'Desk Mic', id: 'input-1')],
+      outputDevices: const [AudioDevice(name: 'Headset', id: 'output-1')],
+      hasLoadedDevices: true,
+    );
+    await tester.pump();
+
+    await _selectDevice(tester, 'Input Device', 'Desk Mic');
+    await _selectDevice(tester, 'Output Device', 'Headset');
+    for (final String label in <String>['Input Device', 'Output Device']) {
+      await tester.tap(buttonOf(find.text(label)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.descendant(
+          of: find.byType(TpMenuItem), matching: find.text('Default')));
+      await tester.pumpAndSettle();
+    }
+
+    expect(telepathy.inputDevices, <String?>['input-1', null]);
+    expect(telepathy.outputDevices, <String?>['output-1', null]);
+    expect(player.outputDevices, <String?>['output-1', null],
+        reason: 'sound effects follow the calls');
+  });
+
+  testWidgets('devices are looked up only while the page shows',
+      (WidgetTester tester) async {
+    final audioDevices = _FakeAudioDevices(telepathy: _FakeTelepathy());
+    await _pumpAudioSettings(
+        tester, audioDevices, _FakeAudioSettingsController());
+    expect(audioDevices.updating, isTrue);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(audioDevices.updating, isFalse);
+  });
+
   testWidgets('removes warning when original device reappears',
       (WidgetTester tester) async {
     final audioDevices = _FakeAudioDevices(telepathy: _FakeTelepathy());
@@ -729,11 +771,13 @@ class _FakeAudioDevices extends AudioDevices {
     notifyListeners();
   }
 
-  @override
-  void pauseUpdates() {}
+  bool updating = false;
 
   @override
-  void startUpdates() {}
+  void pauseUpdates() => updating = false;
+
+  @override
+  void startUpdates() => updating = true;
 }
 
 class _FakeAudioSettingsController extends AudioSettingsController {
@@ -783,8 +827,11 @@ class _FakeSoundPlayer implements SoundPlayer {
     throw UnimplementedError();
   }
 
+  final List<String?> outputDevices = <String?>[];
+
   @override
-  Future<void> updateOutputDevice({String? deviceId}) async {}
+  Future<void> updateOutputDevice({String? deviceId}) async =>
+      outputDevices.add(deviceId);
 
   @override
   void updateOutputVolume({required double volume}) => volumes.add(volume);
@@ -909,8 +956,11 @@ class _FakeTelepathy implements Telepathy {
   @override
   void updateContact({required Contact contact}) {}
 
+  final List<String?> inputDevices = <String?>[];
+
   @override
-  Future<void> setInputDevice({String? deviceId}) async {}
+  Future<void> setInputDevice({String? deviceId}) async =>
+      inputDevices.add(deviceId);
 
   @override
   void setInputVolume({required double decibel}) {}
@@ -924,8 +974,11 @@ class _FakeTelepathy implements Telepathy {
   @override
   void setMuted({required bool muted}) {}
 
+  final List<String?> outputDevices = <String?>[];
+
   @override
-  Future<void> setOutputDevice({String? deviceId}) async {}
+  Future<void> setOutputDevice({String? deviceId}) async =>
+      outputDevices.add(deviceId);
 
   @override
   void setOutputVolume({required double decibel}) {}
