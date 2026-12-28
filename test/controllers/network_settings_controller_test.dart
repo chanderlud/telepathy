@@ -268,6 +268,24 @@ void main() {
           (loaded.x, loaded.y, loaded.width, loaded.height), (0, 0, 600, 38));
     }
 
+    // Another screen can lie left of or above the main one, but a window needs
+    // at least a pixel each way.
+    await options.setDouble('overlayX', -1920);
+    await options.setDouble('overlayY', -40);
+    for (final (double stored, (double, double) used)
+        in <(double, (double, double))>[
+      (-20, (600, 38)),
+      (0, (600, 38)),
+      (0.4, (600, 38)),
+      (1, (1, 1)),
+    ]) {
+      await options.setDouble('overlayWidth', stored);
+      await options.setDouble('overlayHeight', stored);
+      final OverlayConfig loaded = await controller.loadOverlayConfig();
+      expect((loaded.width, loaded.height), used, reason: '$stored');
+      expect((loaded.x, loaded.y), (-1920, -40));
+    }
+
     for (final (int stored, int used) in <(int, int)>[
       (-4, 0),
       (36, 36),

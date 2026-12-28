@@ -255,6 +255,12 @@ class NetworkSettingsController with ChangeNotifier {
     return stored.isFinite ? stored : fallback;
   }
 
+  /// A window needs at least one pixel each way to be drawn.
+  Future<double> _overlaySize(String key, double fallback) async {
+    final double stored = await _finite(key, fallback);
+    return stored < 1 ? fallback : stored;
+  }
+
   Future<OverlayConfig> loadOverlayConfig() async {
     try {
       return OverlayConfig(
@@ -262,8 +268,8 @@ class NetworkSettingsController with ChangeNotifier {
             await options.getBool('overlayEnabled') ?? defaultOverlayEnabled,
         x: await _finite('overlayX', defaultOverlayX),
         y: await _finite('overlayY', defaultOverlayY),
-        width: await _finite('overlayWidth', defaultOverlayWidth),
-        height: await _finite('overlayHeight', defaultOverlayHeight),
+        width: await _overlaySize('overlayWidth', defaultOverlayWidth),
+        height: await _overlaySize('overlayHeight', defaultOverlayHeight),
         fontFamily: await options.getString('overlayFontFamily') ??
             defaultOverlayFontFamily,
         fontColor: Color(await options.getInt('overlayFontColor') ??
