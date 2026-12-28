@@ -41,16 +41,16 @@ const MAX_INCOMING_HANDSHAKES: usize = 64;
 /// of that whole lifetime, even when a handshake fails before publication.
 enum WorkerExit {
     Incoming,
-    Direct(PublicKey, u64),
+    Direct(PublicKey),
     Room(RoomDialEvent),
 }
 
 /// A direct dial whose worker has not exited.
 struct RunningDial {
-    /// The attempt the worker completes when it exits.
+    /// The attempt that ends when the dial lands or fails.
     attempt: u64,
-    /// A start submitted while this dial was running, after the peer was removed and
-    /// added back. It is launched once the worker exits.
+    /// A start submitted after this dial's attempt ended. It is launched once the worker
+    /// exits.
     redial: Option<u64>,
 }
 
@@ -159,9 +159,8 @@ where
                     // Drain the iteration before retrying with a new endpoint.
                     match result? {
                         WorkerExit::Incoming => continue,
-                        WorkerExit::Direct(peer, id) => {
+                        WorkerExit::Direct(peer) => {
                             let finished = self.direct_dials.remove(&peer);
-                            self.directory.complete_direct_attempt(peer, id).await;
                             if let Some(next) = finished.and_then(|dial| dial.redial) {
                                 self.dial(peer, Some(next)).await;
                             }
@@ -265,9 +264,9 @@ where
         let directory = self.directory.clone();
         self.workers.push(spawn_task(async move {
             sessions
-                .open_session(peer, endpoint, scope, peer_scope, directory)
+                .open_session(peer, id, endpoint, scope, peer_scope, directory)
                 .await;
-            WorkerExit::Direct(peer, id)
+            WorkerExit::Direct(peer)
         }));
     }
 

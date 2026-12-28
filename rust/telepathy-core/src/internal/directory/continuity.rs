@@ -6,7 +6,7 @@ use iroh::PublicKey;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, oneshot};
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -261,11 +261,12 @@ pub(crate) struct InFlightDials {
 }
 
 impl InFlightDials {
-    pub(crate) fn begin(&self, peer: PublicKey) -> InFlightDial {
+    pub(super) fn begin(&self, peer: PublicKey, attempt: oneshot::Sender<()>) -> InFlightDial {
         *self.inner.0.lock().unwrap().entry(peer).or_default() += 1;
         InFlightDial {
             dials: self.clone(),
             peer,
+            _attempt: attempt,
         }
     }
 
@@ -290,6 +291,8 @@ impl InFlightDials {
 pub(crate) struct InFlightDial {
     dials: InFlightDials,
     peer: PublicKey,
+    /// The directory ends the dial's attempt when this drops.
+    _attempt: oneshot::Sender<()>,
 }
 
 impl Drop for InFlightDial {
@@ -420,8 +423,8 @@ mod tests {
         let dials = InFlightDials::default();
         let [peer, other_peer] = [(); 2].map(|()| SecretKey::generate().public());
         assert!(!dials.in_flight(peer));
-        let first = dials.begin(peer);
-        let second = dials.begin(peer);
+        let first = dials.begin(peer, oneshot::channel().0);
+        let second = dials.begin(peer, oneshot::channel().0);
         assert!(dials.in_flight(peer) && !dials.in_flight(other_peer));
         let mut landed = std::pin::pin!(dials.wait_landed(peer));
         assert!(landed.as_mut().now_or_never().is_none());

@@ -6,7 +6,7 @@ use super::candidates::{
     PendingSessionCandidateLease, PendingSessionCandidateRegistry,
     PendingSessionCandidateResolution, PendingSessionCandidateResolutionOutcome,
 };
-use super::continuity::{InFlightDials, IncomingOffers, WithdrawnOffers};
+use super::continuity::{InFlightDial, InFlightDials, IncomingOffers, WithdrawnOffers};
 use crate::internal::Result;
 use crate::internal::call::slot::{
     Activation, CallId, CallSlot, EndNotice, IncomingClaim, PromptOffer, StartedCall,
@@ -105,6 +105,7 @@ pub(crate) enum Rearm {
 /// Worker lifetimes the directory observes alongside its turns.
 pub(crate) enum Completion {
     IncomingCandidate { peer: PublicKey, attempt_id: u64 },
+    Dial { peer: PublicKey, attempt_id: u64 },
 }
 
 /// Whether a session status may reach the frontend.
@@ -176,6 +177,7 @@ impl DirectoryState {
             Completion::IncomingCandidate { peer, attempt_id } => {
                 self.release_incoming_candidate(peer, attempt_id)
             }
+            Completion::Dial { peer, attempt_id } => self.complete_direct_attempt(peer, attempt_id),
         }
     }
 
@@ -321,6 +323,17 @@ impl DirectoryState {
         let (id, changed) = self.availability.begin_direct_attempt(peer);
         self.changed(changed.0);
         id
+    }
+
+    /// Marks the dial of `attempt_id` as connecting. The attempt ends with the marker, so a
+    /// start that the user makes once the dial's outcome shows gets a dial of its own.
+    pub(crate) fn begin_dial(&mut self, peer: PublicKey, attempt_id: u64) -> InFlightDial {
+        let (held, landed) = oneshot::channel::<()>();
+        self.completions.push(Box::pin(async move {
+            _ = landed.await;
+            Completion::Dial { peer, attempt_id }
+        }));
+        self.dials.begin(peer, held)
     }
 
     pub(crate) fn complete_direct_attempt(&mut self, peer: PublicKey, attempt_id: u64) {

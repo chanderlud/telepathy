@@ -315,3 +315,39 @@ async fn race_audit_facade_removing_bystander_contact_ends_active_call() {
         "BUG facade-1: deleting bystander contact C ended the active call with B; expected the call to stay connected: client_a={ended_a:?} client_b={ended_b:?} slot={slot:?}"
     );
 }
+
+/// The user can retry a contact as soon as it shows as offline.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_right_after_a_session_ended_dials_again() {
+    init_test_tracing();
+    let (alice_key, alice_contact) = identity("Alice Nakamura");
+    let (bob_key, bob_contact) = identity("Bob Okafor");
+    let alice = peer(alice_key, &bob_contact, States::default()).await;
+    let bob = peer(bob_key, &alice_contact, States::default()).await;
+    let bob_peer = bob_contact.get_peer_id();
+    let statuses = &alice.session_status_probe;
+
+    alice.telepathy.start_session(&bob_contact).await;
+    for retry in 1..=10 {
+        wait_for_session(&alice.telepathy, &bob_contact, "the dial connects").await;
+        wait_for_session(&bob.telepathy, &alice_contact, "bob admits alice").await;
+        bob.remove_contact(&alice_contact).await;
+        bob.telepathy.update_contact(&alice_contact);
+        statuses
+            .wait_for(bob_peer.as_bytes(), SessionStatus::Inactive)
+            .await;
+        alice
+            .telepathy
+            .try_start_session(&bob_contact)
+            .await
+            .unwrap();
+        timeout(
+            BOUND,
+            statuses.wait_for(bob_peer.as_bytes(), SessionStatus::Connecting),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("nothing dials after retry {retry}"));
+    }
+    alice.telepathy.shutdown().await;
+    bob.telepathy.shutdown().await;
+}

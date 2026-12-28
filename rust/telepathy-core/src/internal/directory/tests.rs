@@ -540,7 +540,7 @@ async fn a_handle_answers_from_its_own_directory() {
     let latest = directory.begin_outbound_attempt(peer).await;
     assert_eq!(directory.outbound_generation(peer).await, latest);
     assert_eq!(directory.outbound_generation(stranger).await, 0);
-    let _dial = directory.dials().begin(peer);
+    let _dial = directory.begin_dial(peer, 0).await;
     assert!(directory.dials().in_flight(peer) && !directory.dials().in_flight(stranger));
 
     let CallStart::Started(call) = start(&directory, peer).await else {
