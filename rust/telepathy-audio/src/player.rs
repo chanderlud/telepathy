@@ -2140,6 +2140,19 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn a_wav_that_ends_inside_a_sample_plays_the_samples_before_it() {
+        let mut wav = make_i16_wav(1, 48_000, &[16_384; FRAME_SIZE]);
+        wav.push(0x40);
+        wav[40..44].copy_from_slice(&(2 * FRAME_SIZE as u32 + 1).to_le_bytes());
+        let mut source = open_frame_source(wav).unwrap();
+        let mut frame = [0.0; FRAME_SIZE];
+
+        assert_eq!(source.total_frame_count(), FRAME_SIZE);
+        assert_eq!(source.next_frame(&mut frame).unwrap(), Some(FRAME_SIZE));
+        assert_eq!(source.next_frame(&mut frame).unwrap(), None);
+    }
+
     /// Two chunks and a part of a third. The rest of the last chunk must be silent, not what
     /// the chunk before left behind.
     #[tokio::test]

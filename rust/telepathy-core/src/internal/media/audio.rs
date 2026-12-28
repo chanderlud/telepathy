@@ -588,6 +588,8 @@ mod tests {
     use telepathy_audio::internal::traits::AudioOutput;
     use tokio::sync::mpsc::unbounded_channel;
 
+    type Ending = fn(&mut TestedDevices);
+
     /// A speaker whose write blocks until the test ends it.
     #[derive(Clone)]
     struct BlockedSpeaker {
@@ -621,14 +623,6 @@ mod tests {
         ) -> std::result::Result<usize, telepathy_audio::Error> {
             Ok(0)
         }
-    }
-
-    fn speaker_failure() -> AudioStreamError {
-        AudioStreamError::new(
-            AudioStreamDirection::Output,
-            "headphones unplugged".to_string(),
-            Arc::default(),
-        )
     }
 
     /// Audio that reports a failure of the speaker when it is dropped.
@@ -665,6 +659,14 @@ mod tests {
             let errors = self.errors.as_ref().unwrap();
             errors.send(speaker_failure()).unwrap();
         }
+    }
+
+    fn speaker_failure() -> AudioStreamError {
+        AudioStreamError::new(
+            AudioStreamDirection::Output,
+            "headphones unplugged".to_string(),
+            Arc::default(),
+        )
     }
 
     /// Plays one frame in an audio test, lets a device or the user end it and returns its
@@ -795,7 +797,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_audio_test_ends_without_an_error_unless_a_stream_reported_one() {
-        let endings: [(&str, fn(&mut TestedDevices)); 5] = [
+        let endings: [(&str, Ending); 5] = [
             ("the user", |devices| devices.end_test.notify_one()),
             ("the teardown", |devices| devices.cancel.cancel()),
             ("the microphone", |devices| devices.microphone = None),
