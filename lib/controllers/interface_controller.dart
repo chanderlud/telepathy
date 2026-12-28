@@ -17,6 +17,9 @@ class InterfaceController with ChangeNotifier {
 
   final TurnQueue _writes = TurnQueue();
 
+  /// Completes once every change made so far was written.
+  Future<void> settled() => _writes.settled;
+
   /// The color is in use at once. Writes take turns, because a store may
   /// finish two of them in either order, and one that fails is only logged.
   Future<void> setPrimaryColor(int color) {

@@ -35,6 +35,12 @@ class PreferencesController with ChangeNotifier {
 
   final TurnQueue _switchWrites = TurnQueue();
 
+  /// Completes once every change made so far was written.
+  Future<void> settled() async {
+    await _ringtoneChanges.settled;
+    await _switchWrites.settled;
+  }
+
   /// A switch is in use from the moment it is flipped. Writes take turns,
   /// because a store may finish two of them in either order, and one that
   /// fails is only logged.

@@ -812,6 +812,9 @@ class ProfilesController with ChangeNotifier {
     );
   }
 
+  /// Completes once every change made so far was written.
+  Future<void> settled() => _operationQueue;
+
   Future<T> _enqueue<T>(Future<T> Function() operation) {
     final Future<T> result = _operationQueue.then((_) => operation());
 

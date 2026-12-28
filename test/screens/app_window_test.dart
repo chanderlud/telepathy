@@ -9,7 +9,9 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
+import 'package:provider/single_child_widget.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:telepathy/app.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/flutter.dart';
@@ -17,6 +19,7 @@ import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/models/index.dart';
 
 import '../support/mock_app.dart';
+import '../support/parked_preferences.dart';
 
 /// The mock backend, recording what the window asks of it.
 class _WindowTelepathy extends MockAppTelepathy {
@@ -40,11 +43,16 @@ class _WindowTelepathy extends MockAppTelepathy {
   }
 }
 
-/// The profiles after secure storage could not be opened. Reaching that state
-/// takes the Rust core, which makes the keys of the temporary profile.
-class _SessionOnlyProfiles extends ProfilesController {
-  _SessionOnlyProfiles(SharedPreferencesAsync options)
-      : super(storage: const FlutterSecureStorage(), options: options) {
+/// A profile made without the Rust core, by default the temporary one of a
+/// start on which secure storage could not be opened.
+class _PresetProfiles extends ProfilesController {
+  _PresetProfiles(
+    SharedPreferencesAsync options, {
+    super.storage = const FlutterSecureStorage(),
+    this.sessionOnly = true,
+  }) : super(
+            options: options,
+            roomHasher: ({required List<String> peers}) => peers.join('|')) {
     profiles = <String, Profile>{
       'temporary': Profile(
         id: 'temporary',
@@ -57,11 +65,34 @@ class _SessionOnlyProfiles extends ProfilesController {
     };
   }
 
+  final bool sessionOnly;
+
   @override
-  bool get isSessionOnly => true;
+  bool get isSessionOnly => sessionOnly;
 }
 
 const MethodChannel _windowChannel = MethodChannel('window_manager');
+
+/// A keychain that finishes its writes when the test says so.
+class _SlowKeychain extends Fake implements FlutterSecureStorage {
+  final Completer<void> disk = Completer<void>();
+  final Map<String, String> records = <String, String>{};
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    await disk.future;
+    records[key] = value!;
+  }
+}
 
 void main() {
   /// What the app asked of the window, such as `close`.
@@ -74,7 +105,8 @@ void main() {
   Future<void> startApp(WidgetTester tester,
       {bool automaticUpdateChecks = false,
       bool sessionOnly = false,
-      bool ringtoneLost = false}) async {
+      bool ringtoneLost = false,
+      Future<List<SingleChildWidget>> Function(MockApp app)? settings}) async {
     window = <MethodCall>[];
     windowAnswer = null;
     tester.binding.defaultBinaryMessenger
@@ -90,14 +122,16 @@ void main() {
     await app.preferences.init();
     app.preferences.customRingtoneLost = ringtoneLost;
     telepathy = _WindowTelepathy(stateController: app.state);
+    final List<SingleChildWidget>? own = await settings?.call(app);
 
     await tester.pumpWidget(MultiProvider(
       providers: [
         ...app.providers,
         if (sessionOnly)
           ChangeNotifierProvider<ProfilesController>(
-              create: (_) => _SessionOnlyProfiles(app.options)),
+              create: (_) => _PresetProfiles(app.options)),
         Provider<Telepathy>.value(value: telepathy),
+        ...?own,
       ],
       child: const TelepathyApp(),
     ));
@@ -150,6 +184,128 @@ void main() {
     allowed.complete();
     await tester.pump();
     expect(windowMethods().last, 'close');
+  });
+
+  group('settings that are still being saved', () {
+    late ParkedPreferences store;
+    late AudioSettingsController audio;
+    late PreferencesController preferences;
+    late InterfaceController interface;
+    late NetworkSettingsController network;
+
+    /// Starts the app with settings in a store that holds every write.
+    Future<void> start(WidgetTester tester) async {
+      store = ParkedPreferences();
+      await startApp(tester, settings: (MockApp app) async {
+        SharedPreferencesAsyncPlatform.instance = store;
+        final SharedPreferencesAsync options = SharedPreferencesAsync();
+        audio = AudioSettingsController(options: options);
+        preferences = PreferencesController(options: options);
+        interface = InterfaceController(options: options);
+        await options.setBool('automaticUpdateChecks', false);
+        await Future.wait(<Future<void>>[
+          audio.init(),
+          preferences.init(),
+          interface.init(),
+        ]);
+        network = NetworkSettingsController(options: options)
+          ..codecConfig = app.network.codecConfig
+          ..overlayConfig = app.network.overlayConfig;
+        return <SingleChildWidget>[
+          ChangeNotifierProvider<AudioSettingsController>.value(value: audio),
+          ChangeNotifierProvider<PreferencesController>.value(
+              value: preferences),
+          ChangeNotifierProvider<InterfaceController>.value(value: interface),
+          ChangeNotifierProvider<NetworkSettingsController>.value(
+              value: network),
+        ];
+      });
+      store.parking = true;
+    }
+
+    final Map<String, void Function()> twoChanges = <String, void Function()>{
+      'a volume': () {
+        unawaited(audio.updateOutputVolume(3));
+        unawaited(audio.updateOutputVolume(9));
+      },
+      'a switch': () {
+        unawaited(preferences.updateEfficiencyMode(true));
+        unawaited(preferences.updateEfficiencyMode(false));
+      },
+      'the accent': () {
+        unawaited(interface.setPrimaryColor(0xFF14B8A6));
+        unawaited(interface.setPrimaryColor(0xFFEF4444));
+      },
+      'the codec': () {
+        unawaited(network.updateCodec(residualBits: 3));
+        unawaited(network.updateCodec(residualBits: 7));
+      },
+    };
+    for (final MapEntry(key: what, value: change) in twoChanges.entries) {
+      testWidgets('hold the window open, such as $what',
+          (WidgetTester tester) async {
+        await start(tester);
+        change();
+        await tester.pump();
+
+        await windowEvent(tester, 'close');
+        int writes = 0;
+        while (store.waiting.isNotEmpty) {
+          expect(windowMethods(), isNot(contains('close')),
+              reason: 'write ${writes + 1} is not on the disk');
+          store.finish(store.waiting.single);
+          writes++;
+          await tester.pump();
+        }
+
+        expect(writes, greaterThanOrEqualTo(2));
+        expect(windowMethods().last, 'close');
+      });
+    }
+
+    testWidgets('hold the window open for a new room too',
+        (WidgetTester tester) async {
+      final _SlowKeychain keychain = _SlowKeychain();
+      await startApp(tester, settings: (MockApp app) async {
+        final ProfilesController profiles =
+            _PresetProfiles(app.options, storage: keychain, sessionOnly: false);
+        profiles.addRoom('Friday Retro', <String>['peer-ada']);
+        return <SingleChildWidget>[
+          ChangeNotifierProvider<ProfilesController>.value(value: profiles),
+        ];
+      });
+
+      await windowEvent(tester, 'close');
+      expect(windowMethods(), isNot(contains('close')));
+
+      keychain.disk.complete();
+      await tester.pump();
+      expect(keychain.records.values.single, contains('Friday Retro'));
+      expect(windowMethods().last, 'close');
+    });
+
+    testWidgets('do not hold it open for longer than three seconds',
+        (WidgetTester tester) async {
+      await start(tester);
+      unawaited(audio.updateOutputVolume(3));
+
+      await windowEvent(tester, 'close');
+      await tester.pump(const Duration(milliseconds: 2900));
+      expect(windowMethods(), isNot(contains('close')));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(windowMethods().last, 'close');
+    });
+
+    testWidgets('do not hold back a second close', (WidgetTester tester) async {
+      await start(tester);
+      unawaited(audio.updateOutputVolume(3));
+
+      await windowEvent(tester, 'close');
+      expect(windowMethods(), isNot(contains('close')));
+      await windowEvent(tester, 'close');
+      expect(windowMethods().last, 'close');
+      await tester.pump(const Duration(seconds: 3));
+    });
   });
 
   testWidgets('a second close does not wait for a shutdown that hangs',

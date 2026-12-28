@@ -20,6 +20,9 @@ class TelepathyApp extends StatefulWidget {
 }
 
 class _TelepathyAppState extends State<TelepathyApp> with WindowListener {
+  /// How long the closing window waits for settings to be saved.
+  static const Duration _maxSaveTime = Duration(seconds: 3);
+
   bool _isClosing = false;
 
   @override
@@ -94,7 +97,19 @@ class _TelepathyAppState extends State<TelepathyApp> with WindowListener {
     // second click (or more): force close, ignore whatever shutdown is doing
     if (!_isClosing) {
       _isClosing = true;
+      final List<Future<void> Function()> settings = <Future<void> Function()>[
+        context.read<ProfilesController>().settled,
+        context.read<AudioSettingsController>().settled,
+        context.read<NetworkSettingsController>().settled,
+        context.read<PreferencesController>().settled,
+        context.read<InterfaceController>().settled,
+      ];
       await context.read<Telepathy>().shutdown();
+      // Changes that wait for the disk end with the process. A disk that hangs
+      // must not keep the window open.
+      await Future.wait(<Future<void>>[
+        for (final Future<void> Function() settled in settings) settled(),
+      ]).timeout(_maxSaveTime, onTimeout: () => const <void>[]);
     }
 
     await windowManager.setPreventClose(false);

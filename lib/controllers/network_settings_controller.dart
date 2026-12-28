@@ -99,6 +99,14 @@ class NetworkSettingsController with ChangeNotifier {
   /// may finish in either order when two run at once.
   final TurnQueue _writes = TurnQueue();
 
+  /// Completes once every change made so far was written.
+  Future<void> settled() async {
+    await _networkChanges.settled;
+    // A change of the recording options ends by adding a write.
+    await _recordingChanges.settled;
+    await _writes.settled;
+  }
+
   /// These settings apply from the moment they are chosen. One that cannot be
   /// saved is in use until the app quits, and the failure is only logged.
   Future<void> _save(String what, Future<void> Function() write) =>

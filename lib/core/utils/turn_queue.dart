@@ -12,4 +12,7 @@ class TurnQueue {
     _last = result.then<void>((_) {}, onError: (Object _) {});
     return result;
   }
+
+  /// Completes once every operation added so far has finished.
+  Future<void> get settled => _last;
 }
