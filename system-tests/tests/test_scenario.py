@@ -602,6 +602,38 @@ async def test_restart_actor_fails_without_a_key_or_when_the_identity_is_refused
         )
 
 
+async def test_expect_absent_after_a_restart_reads_the_new_output() -> None:
+    class Restarted(_ScriptedActor):
+        async def restart(self) -> None:
+            await super().restart()
+            # A restarted CLI starts a new record. This one ends a call a moment later.
+            self._transcript.clear()
+            ended = {"type": "call_state", "call_id": 3, "state": {"CallEnded": ["", False]}}
+            asyncio.get_running_loop().call_later(0.02, self.emit, ended)
+
+    alice = Restarted(events={"start_call": [{"type": "statistics", "loss": 0}] * 3})
+
+    with pytest.raises(AssertionError, match="unexpected event for actor 'alice'"):
+        await _run(
+            _steps(
+                {"actor": "alice", "send": {"cmd": "start_call"}, "expect_ack": {"ok": True}},
+                # The runner has now seen more lines than the new record will have.
+                {"actor": "alice", "send": {"cmd": "set_muted"}, "expect_ack": {"ok": True}},
+                {"restart_actor": "alice"},
+                {
+                    "actor": "alice",
+                    "expect_absent": {
+                        "type": "call_state",
+                        "timeout": 0.2,
+                        "match": {"state": "CallEnded"},
+                    },
+                },
+            ),
+            {"alice.identity_key_b64": "c2VjcmV0"},
+            alice=alice,
+        )
+
+
 async def test_sleep_step_waits_before_the_next_step() -> None:
     alice = _ScriptedActor()
     started = asyncio.get_running_loop().time()
