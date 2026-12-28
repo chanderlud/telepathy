@@ -78,6 +78,11 @@ class ProfilesController with ChangeNotifier {
   bool _disposed = false;
   final TurnQueue _operations = TurnQueue();
 
+  /// Changes to whom the backend admits. They do not wait for [_operations], where a
+  /// slow save would keep a blocked peer connected. A profile switch takes a turn here
+  /// too, because it replaces the backend's block list.
+  final TurnQueue _admissionChanges = TurnQueue();
+
   /// While [isSessionOnly], the profile index in preferences is left alone, so
   /// the saved profiles are still there on the next start.
   bool _sessionOnly = false;
@@ -274,14 +279,16 @@ class ProfilesController with ChangeNotifier {
     profile.contacts
         .removeWhere((_, Contact contact) => contact.peerId() == blockedId);
     _safeNotifyListeners();
-    await _enqueue(() async {
-      if (profile.id == _activeProfile) {
-        await telepathy.blockPeer(peerId: blockedId);
-      }
+    await Future.wait(<Future<void>>[
+      _admissionChanges.add(() async {
+        if (profile.id == _activeProfile) {
+          await telepathy.blockPeer(peerId: blockedId);
+        }
+      }),
       // Loading drops a contact that is also blocked, so the block goes first.
-      await _saveBlockedFor(profile.id);
-      await _saveContactsFor(profile.id);
-    });
+      _enqueueSave(() => _saveBlockedFor(profile.id)),
+      _enqueueSave(() => _saveContactsFor(profile.id)),
+    ]);
   }
 
   /// Lets [peerId] be added again. It does not become a contact.
@@ -290,12 +297,14 @@ class ProfilesController with ChangeNotifier {
     final String blockedId = canonicalPeerId(peerId);
     profile.blocked.remove(blockedId);
     _safeNotifyListeners();
-    return _enqueue(() async {
-      if (profile.id == _activeProfile) {
-        telepathy.unblockPeer(peerId: blockedId);
-      }
-      await _saveBlockedFor(profile.id);
-    });
+    return Future.wait(<Future<void>>[
+      _admissionChanges.add(() async {
+        if (profile.id == _activeProfile) {
+          telepathy.unblockPeer(peerId: blockedId);
+        }
+      }),
+      _enqueueSave(() => _saveBlockedFor(profile.id)),
+    ]);
   }
 
   void removeContact(Contact contact) {
@@ -513,23 +522,25 @@ class ProfilesController with ChangeNotifier {
     _safeNotifyListeners();
 
     try {
-      final List<Contact> snapshot =
-          target.contacts.values.map((Contact c) => c.pubClone()).toList();
-      final PreparedIdentitySwitch prepared =
-          await telepathy.prepareIdentitySwitch(
-        targetKey: target.keypair,
-        targetContacts: snapshot,
-        targetBlocked: target.blocked.keys.toList(),
-      );
-      try {
-        await _setStringOption(_activeProfileKey, id);
-      } catch (error, stackTrace) {
-        prepared.dispose();
-        Error.throwWithStackTrace(error, stackTrace);
-      }
+      await _admissionChanges.add(() async {
+        final List<Contact> snapshot =
+            target.contacts.values.map((Contact c) => c.pubClone()).toList();
+        final PreparedIdentitySwitch prepared =
+            await telepathy.prepareIdentitySwitch(
+          targetKey: target.keypair,
+          targetContacts: snapshot,
+          targetBlocked: target.blocked.keys.toList(),
+        );
+        try {
+          await _setStringOption(_activeProfileKey, id);
+        } catch (error, stackTrace) {
+          prepared.dispose();
+          Error.throwWithStackTrace(error, stackTrace);
+        }
 
-      _activeProfile = id;
-      await prepared.commit();
+        _activeProfile = id;
+        await prepared.commit();
+      });
     } finally {
       _isIdentitySwitchPending = false;
       _safeNotifyListeners();
@@ -917,7 +928,7 @@ class ProfilesController with ChangeNotifier {
   /// unless a change to the profiles is under way.
   void saveNow() => _operations.startWaiting();
 
-  /// Queues the single write of all contacts or all rooms. In a browser the
+  /// Queues the single write of all contacts, rooms or blocked peers. In a browser the
   /// secure storage encrypts first, so two writes at once can end in either
   /// order, and each has to wait for its turn.
   Future<void> _enqueueSave(Future<void> Function() save) =>

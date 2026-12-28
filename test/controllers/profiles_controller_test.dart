@@ -810,6 +810,81 @@ void main() {
       expect(restarted.profiles['alpha']!.blocked.keys, <String>[peerId]);
       expect(restarted.profiles['beta']!.blocked, isEmpty);
     });
+
+    test('a block during a profile switch that fails reaches the backend',
+        () async {
+      final fixture = await _fixture();
+      final String peerId = generateKeys().$1;
+      fixture.telepathy
+        ..prepareError = StateError('a call is active')
+        ..pausePrepare();
+      final Future<void> switching = expectLater(
+          fixture.controller
+              .switchActiveProfile('beta', telepathy: fixture.telepathy),
+          throwsStateError);
+      await fixture.telepathy.prepareEntered.future;
+
+      final Future<void> blocking =
+          fixture.controller.blockPeer(peerId, telepathy: fixture.telepathy);
+      fixture.telepathy.releasePrepare();
+      await switching;
+      await blocking;
+
+      expect(fixture.telepathy.blocks, <String>['block $peerId']);
+    });
+
+    test('a slow save delays neither a block nor its way to the store',
+        () async {
+      final _HeldStorage storage = _HeldStorage();
+      final fixture = await _fixture(storage: storage);
+      final ProfilesController controller = fixture.controller;
+      final String peerId = generateKeys().$1;
+      storage.hold();
+      final Future<void> saving = controller.saveRooms();
+
+      final Future<void> blocking =
+          controller.blockPeer(peerId, telepathy: fixture.telepathy);
+      await pumpEventQueue();
+      expect(fixture.telepathy.blocks, <String>['block $peerId']);
+      expect(storage.written, <String>['alpha-rooms']);
+
+      // A phone app is left while the first save is still under way.
+      controller.saveNow();
+      expect(storage.written,
+          <String>['alpha-rooms', 'alpha-blocked', 'alpha-contacts']);
+
+      final Future<void> unblocking =
+          controller.unblockPeer(peerId, telepathy: fixture.telepathy);
+      await pumpEventQueue();
+      expect(fixture.telepathy.blocks.last, 'unblock $peerId');
+
+      storage.release();
+      await Future.wait(<Future<void>>[saving, blocking, unblocking]);
+      expect((await reload()).blocked, isEmpty);
+    });
+
+    test('a block ahead of a waiting profile switch is for the first profile',
+        () async {
+      final _HeldStorage storage = _HeldStorage();
+      final fixture = await _fixture(storage: storage);
+      final String peerId = generateKeys().$1;
+      storage.hold();
+      final Future<void> saving = fixture.controller.saveRooms();
+      final Future<void> switching = fixture.controller
+          .switchActiveProfile('beta', telepathy: fixture.telepathy);
+
+      final Future<void> blocking =
+          fixture.controller.blockPeer(peerId, telepathy: fixture.telepathy);
+      await pumpEventQueue();
+      expect(fixture.telepathy.blocks, <String>['block $peerId']);
+
+      storage.release();
+      await Future.wait(<Future<void>>[saving, switching, blocking]);
+      expect(fixture.controller.activeProfile, 'beta');
+      expect(fixture.telepathy.switchedBlocked, isEmpty);
+      expect(
+          (await reload()).profiles['alpha']!.blocked.keys, <String>[peerId]);
+    });
   });
 }
 
@@ -976,6 +1051,36 @@ class _ThrowingPreferences extends SharedPreferencesAsync {
 class _ThrowingPreferencesFailures {
   bool failActiveWrite = false;
   bool failIndexWrite = false;
+}
+
+/// Keeps every write that starts after [hold] open until [release].
+class _HeldStorage extends FlutterSecureStorage {
+  Completer<void>? _released;
+
+  /// The keys written since [hold], in order.
+  final List<String> written = <String>[];
+
+  void hold() => _released = Completer<void>();
+
+  void release() => _released!.complete();
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (_released case final Completer<void> released) {
+      written.add(key);
+      await released.future;
+    }
+    await super.write(key: key, value: value);
+  }
 }
 
 /// Stands in for the platform keychain refusing the app, as the macOS data
