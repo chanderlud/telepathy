@@ -97,6 +97,10 @@ Inside the namespace, host discovery is `192.0.2.2`: relay TCP/UDP `3340`, DNS U
 `5300`, and PKARR HTTP `8080`. Nested `100.80.0.0/12` client traffic is masqueraded
 through the Slirp TAP interface.
 
+A SIGINT or SIGTERM for the launcher stops pytest first, as it does for the privileged
+wrapper below. The namespaces end with their last process, so a killed pytest leaves none
+behind.
+
 A lock in `~/.cache/telepathy-system-tests.lock` serializes one account's runs,
 because Compose services bind fixed host ports. A second invocation fails clearly
 instead of stopping an active run. The lock does not cover other accounts, and all
@@ -119,6 +123,15 @@ on the host as root; `TopologyManager` retains canonical relay address
 forwarding for the run, restores the prior sysctl value, removes the test loopback
 alias, restores artifact ownership to the sudo caller, captures logs, and stops
 Compose.
+
+A SIGINT or SIGTERM for the wrapper stops pytest first. Pytest gets 30 seconds to stop its
+CLIs and remove their network, and is then killed. A killed pytest can leave `ns-*`
+namespaces and their forwarding rules behind. The next run removes those it needs.
+
+`test_network.py` creates network namespaces of its own, so it needs root and is skipped
+without it. Under the user-namespace launcher it runs as the root of that namespace.
+`test_user_namespace.py` starts the user-namespace launcher itself. It runs as root under
+the privileged wrapper, and as the user on a host that lets its users make namespaces.
 
 Client veth subnets come from `100.80.0.0/12` (`CLIENT_NETWORK` in
 `system-tests/harness/topology.py`), outside the `10.0.0.0/8` ranges that cloud

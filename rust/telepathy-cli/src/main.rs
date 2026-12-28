@@ -8,6 +8,7 @@
 mod callbacks;
 mod commands;
 mod events;
+mod input;
 mod output;
 mod runner;
 mod stalls;
@@ -16,6 +17,7 @@ mod test_audio;
 use anyhow::{Result, anyhow};
 use runner::RunOptions;
 use serde_json::json;
+use std::io::Write;
 use tracing_subscriber::EnvFilter;
 
 /// System tests run dozens of CLIs side by side, so a worker per core would use up the
@@ -43,7 +45,13 @@ fn main() -> Result<()> {
         .init();
 
     let args = parse_args(std::env::args().collect())?;
-    build_runtime(args.worker_threads)?.block_on(runner::run(args.run))
+    let runtime = build_runtime(args.worker_threads)?;
+    let result = runtime.block_on(runner::run(args.run));
+    if result.is_err() {
+        // Dropping the runtime would wait for a write to stdout that nobody reads.
+        runtime.shutdown_background();
+    }
+    result
 }
 
 fn build_runtime(worker_threads: usize) -> Result<tokio::runtime::Runtime> {
@@ -71,6 +79,7 @@ fn parse_args(args: Vec<String>) -> Result<CliArgs> {
                 .collect()
         })
         .unwrap_or_default();
+    let mut bind_address_flags: Vec<String> = Vec::new();
     let mut relay_url = std::env::var("TELEPATHY_RELAY_URL").ok();
     let mut dns_endpoint = std::env::var("TELEPATHY_DNS_ENDPOINT").ok();
     let mut dns_origin_domain = std::env::var("TELEPATHY_DNS_ORIGIN_DOMAIN").ok();
@@ -103,7 +112,7 @@ fn parse_args(args: Vec<String>) -> Result<CliArgs> {
                     .get(idx)
                     .cloned()
                     .ok_or_else(|| startup_failure("missing value for --bind-address"))?;
-                bind_addresses.push(value);
+                bind_address_flags.push(value);
             }
             "--relay-url" => {
                 idx += 1;
@@ -144,6 +153,9 @@ fn parse_args(args: Vec<String>) -> Result<CliArgs> {
             }
         }
         idx += 1;
+    }
+    if !bind_address_flags.is_empty() {
+        bind_addresses = bind_address_flags;
     }
     if bind_addresses.is_empty() {
         bind_addresses.push("0.0.0.0".to_string());
@@ -193,7 +205,9 @@ fn startup_failure(message: impl Into<String>) -> anyhow::Error {
 }
 
 fn print_startup_error(message: &str) {
-    println!(
+    // println! panics when stdout is closed, which would replace the failure's exit code.
+    let _ = writeln!(
+        std::io::stdout(),
         "{}",
         json!({
             "kind": "event",
@@ -430,6 +444,31 @@ mod tests {
             err.to_string()
                 .contains("invalid value for TELEPATHY_CLI_WORKER_THREADS: 0")
         );
+    }
+
+    #[test]
+    fn bind_address_flags_replace_the_addresses_of_the_environment() {
+        let unset = EnvVarGuard::clear("TELEPATHY_BIND_ADDRESSES");
+        assert_eq!(
+            parse_args(base_args()).unwrap().run.bind_addresses,
+            ["0.0.0.0"]
+        );
+        drop(unset);
+
+        let _env = EnvVarGuard::set("TELEPATHY_BIND_ADDRESSES", " 127.0.0.1, ,10.0.0.7,");
+        assert_eq!(
+            parse_args(base_args()).unwrap().run.bind_addresses,
+            ["127.0.0.1", "10.0.0.7"]
+        );
+        let from_flags = parse_args(vec![
+            "telepathy-cli".to_string(),
+            "--bind-address".to_string(),
+            "::1".to_string(),
+            "--bind-address".to_string(),
+            "192.0.2.7".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(from_flags.run.bind_addresses, ["::1", "192.0.2.7"]);
     }
 
     #[test]

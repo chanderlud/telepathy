@@ -1,14 +1,15 @@
 use crate::callbacks::Hub;
 use crate::commands::{Command, Envelope};
 use crate::events::Event;
+use crate::input::{InputLine, MAX_LINE_LENGTH, read_line};
 use crate::output::{OutputLine, spawn_writer};
 use crate::stalls::StallingAudioHost;
 use crate::test_audio::FrameCapture;
 use anyhow::{Context, Result};
 use base64::Engine;
 use serde_json::{Value, json};
-use std::io::BufRead;
 use std::sync::Arc;
+use std::time::Duration;
 use telepathy_audio::devices::{
     AudioHost, CpalAudioHost, MockAudioHost, MockAudioInput, MockAudioOutput,
 };
@@ -22,6 +23,8 @@ use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, JoinSet};
 
 const MAX_PARSE_LINE_LEN: usize = 240;
+/// How long the remaining output gets after a second SIGINT.
+const INTERRUPTED_OUTPUT_GRACE: Duration = Duration::from_secs(1);
 
 type SharedTelepathy<H> = Arc<TelepathyHandle<StallingAudioHost<H>>>;
 
@@ -69,7 +72,7 @@ where
 {
     let (event_tx, event_rx) = unbounded_channel();
     let (output_tx, output_rx) = unbounded_channel();
-    let writer = spawn_writer(output_rx);
+    let mut writer = spawn_writer(output_rx);
     let hub = Hub::new(event_tx);
 
     let network_settings = NetworkSettings {
@@ -127,9 +130,22 @@ where
 
     let (mut commands, dispatcher) = spawn_command_dispatcher(hub.clone(), output_tx.clone());
     let mut audio_tests = JoinSet::new();
-    let interrupted = tokio::select! {
+    let mut closed_output = None;
+    // Kept across the waits below, so that a SIGINT between two of them is not lost.
+    let mut interrupted = std::pin::pin!(tokio::signal::ctrl_c());
+    let mut interrupted_twice = false;
+    let stopped_early = tokio::select! {
         // Keep polling SIGINT through command execution and shutdown.
-        sig = tokio::signal::ctrl_c() => sig.is_ok(),
+        sig = &mut interrupted => {
+            interrupted.set(tokio::signal::ctrl_c());
+            sig.is_ok()
+        }
+        // The writer only ends this early when stdout is closed. Nobody can read a
+        // reply then, so stop as for SIGINT.
+        written = &mut writer => {
+            closed_output = Some(written);
+            true
+        }
         _ = async {
             loop {
                 let envelope = tokio::select! {
@@ -180,15 +196,15 @@ where
             }
         } => false,
     };
-    if interrupted {
-        // SIGINT dropped the running command, which can be a shutdown that a stall pinned.
-        // Shutdown is cancel-safe, so run it again to send peers a goodbye. A second
+    if stopped_early {
+        // The running command was dropped, and it can be a shutdown that a stall pinned.
+        // Shutdown is cancel-safe, so run it again to send peers a goodbye. Another
         // SIGINT exits without waiting for it.
         hub.stalls().release_all();
         audio_tests.abort_all();
         tokio::select! {
             _ = async { telepathy.shutdown().await } => {}
-            _ = tokio::signal::ctrl_c() => {}
+            _ = &mut interrupted => interrupted_twice = true,
         }
     }
 
@@ -206,8 +222,27 @@ where
     drop(telepathy);
     drop(hub);
     drop(output_tx);
-    let _ = writer.await;
-    Ok(())
+    // A slow reader gets every line, however long it takes. Only the user can tell that
+    // nobody is reading.
+    let give_up = async {
+        if interrupted_twice {
+            tokio::time::sleep(INTERRUPTED_OUTPUT_GRACE).await;
+        } else if interrupted.await.is_err() {
+            // SIGINT cannot be received.
+            std::future::pending::<()>().await;
+        }
+    };
+    let written = match closed_output {
+        Some(written) => written,
+        None => tokio::select! {
+            written = &mut writer => written,
+            _ = give_up => anyhow::bail!("interrupted before all output was written"),
+        },
+    };
+    match written {
+        Ok(Err(error)) => Err(error).context("failed to write to stdout"),
+        _ => Ok(()),
+    }
 }
 
 fn spawn_event_forwarder(
@@ -241,9 +276,10 @@ fn spawn_command_dispatcher(
     hub: Hub,
     output_tx: UnboundedSender<OutputLine>,
 ) -> (UnboundedReceiver<Envelope>, JoinHandle<()>) {
-    let (line_tx, mut line_rx) = unbounded_channel::<std::io::Result<String>>();
+    let (line_tx, mut line_rx) = unbounded_channel::<std::io::Result<InputLine>>();
     std::thread::spawn(move || {
-        for line in std::io::stdin().lock().lines() {
+        let mut stdin = std::io::stdin().lock();
+        while let Some(line) = read_line(&mut stdin, MAX_LINE_LENGTH).transpose() {
             let failed = line.is_err();
             if line_tx.send(line).is_err() || failed {
                 break;
@@ -255,7 +291,29 @@ fn spawn_command_dispatcher(
     let dispatcher = tokio::spawn(async move {
         while let Some(line) = line_rx.recv().await {
             let line = match line {
-                Ok(line) => line,
+                Ok(InputLine::Text(line)) => line,
+                Ok(InputLine::NotUtf8) => {
+                    send_event(
+                        &output_tx,
+                        Event::Error {
+                            id: None,
+                            message: "invalid command: the line is not valid UTF-8".to_string(),
+                        },
+                    );
+                    continue;
+                }
+                Ok(InputLine::TooLong) => {
+                    send_event(
+                        &output_tx,
+                        Event::Error {
+                            id: None,
+                            message: format!(
+                                "invalid command: the line is longer than {MAX_LINE_LENGTH} bytes"
+                            ),
+                        },
+                    );
+                    continue;
+                }
                 Err(err) => {
                     send_event(
                         &output_tx,
@@ -270,7 +328,7 @@ fn spawn_command_dispatcher(
             let mut request_id = None;
             let envelope = serde_json::from_str::<Value>(&line).and_then(|value| {
                 request_id = value.get("id").and_then(Value::as_str).map(str::to_owned);
-                serde_json::from_value::<Envelope>(value)
+                Envelope::from_json(value)
             });
             match envelope {
                 Ok(envelope) if envelope.cmd.is_control() => {

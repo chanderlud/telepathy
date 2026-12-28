@@ -89,6 +89,25 @@ impl Cli {
         self.stdin.flush().expect("flush command");
     }
 
+    /// Writes `bytes` as they are, without a line ending.
+    pub(crate) fn send_bytes(&mut self, bytes: &[u8]) {
+        self.stdin.write_all(bytes).expect("write bytes");
+        self.stdin.flush().expect("flush bytes");
+    }
+
+    /// The most memory the CLI has held at once, in KiB.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn peak_memory_kib(&self) -> u64 {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", self.child.id()))
+            .expect("read the CLI's process status");
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmHWM:"))
+            .and_then(|value| value.trim().strip_suffix("kB"))
+            .and_then(|value| value.trim().parse().ok())
+            .expect("the process status has a peak memory line")
+    }
+
     fn parse(line: &str) -> Value {
         serde_json::from_str(line)
             .unwrap_or_else(|error| panic!("CLI printed non-JSON output {line:?}: {error}"))

@@ -416,3 +416,55 @@ def test_given_host_route_inside_client_network_when_topology_starts_then_setup_
     assert f"100.80.0.2 via {_RUNNER_GATEWAY} dev uplink0" in error
     assert "100.80.0.6" not in error
     assert "ping" not in error
+
+@pytest.mark.parametrize(
+    ("worker_id", "index"),
+    [
+        ("master", 0),
+        ("main", 0),
+        ("gw7", 7),
+        ("7", 7),
+        ("gw0-room-3", 768),
+        ("gw15-room-3", 783),
+        ("0-room-20", 5120),
+    ],
+)
+def test_worker_id_decides_the_topology_numbers(worker_id: str, index: int) -> None:
+    assert TopologyManager(worker_id=worker_id)._worker_index == index
+
+
+def test_client_beyond_the_client_network_is_refused() -> None:
+    subnets = CLIENT_NETWORK.num_addresses // 4
+
+    assert TopologyManager._client_addresses(subnets - 1, 1, 0) == (
+        "100.95.255.253",
+        "100.95.255.254",
+    )
+    with pytest.raises(ValueError, match="exceeds 100.80.0.0/12 capacity"):
+        TopologyManager._client_addresses(subnets, 1, 0)
+
+
+async def test_failed_command_stops_the_setup_and_shows_its_output() -> None:
+    topology = TopologyManager()
+    script = "echo to-stdout; echo caf\\\\xe9 >&2; exit 3"
+
+    assert await topology._run("bash", "-c", "echo zoë") == "zoë\n"
+    with pytest.raises(RuntimeError, match="command failed: bash -c") as failed:
+        await topology._run("bash", "-c", script)
+    assert "stdout: to-stdout\n" in str(failed.value)
+    assert "stderr: caf" in str(failed.value)
+
+
+async def test_refused_rule_stops_the_setup_unless_it_may_be_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    iptables = tmp_path / "iptables"
+    iptables.write_text('#!/bin/sh\necho "no chain $2" >&2\n[ "$1" = -S ]\n', encoding="utf-8")
+    iptables.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    topology = TopologyManager()
+
+    assert await topology._iptables("-S", "FORWARD") == 0
+    assert await topology._iptables("-D", "FORWARD", check=False) == 1
+    with pytest.raises(RuntimeError, match="iptables -I FORWARD\n.*\nstderr: no chain FORWARD"):
+        await topology._iptables("-I", "FORWARD")

@@ -62,9 +62,9 @@ For unit variants, `args` may be `{}` or may be omitted.
 | `audio_test` | _(none; acks on dispatch and reports the outcome as an `audio_test_result` event)_ |
 | `set_muted` | `value: bool` |
 | `set_deafened` | `value: bool` |
-| `set_input_volume_db` | `value: f32` |
-| `set_output_volume_db` | `value: f32` |
-| `set_rms_threshold_db` | `value: f32` |
+| `set_input_volume_db` | `value: f32` (a number beyond the range of a 32-bit float is refused) |
+| `set_output_volume_db` | `value: f32` (a number beyond the range of a 32-bit float is refused) |
+| `set_rms_threshold_db` | `value: f32` (a number beyond the range of a 32-bit float is refused) |
 | `set_denoise` | `value: bool` |
 | `set_efficiency_mode` | `value: bool` |
 | `set_play_custom_ringtones` | `value: bool` |
@@ -235,7 +235,9 @@ number its `accept_call_prompt` carried as `request_id`.
 
 #### `statistics`
 
-Emitted periodically during a call.
+Emitted periodically during a call. The next sample is taken from the core only
+once this line is written, so a reader that falls behind gets fewer samples
+instead of a growing queue.
 Fields are flat (not nested):
 
 ```json
@@ -260,6 +262,7 @@ another type first, and messages still waiting at shutdown are not printed.
 Each event identifies a video attempt by its peer ID and 16-byte session ID.
 `role` describes the local peer (`Sender` or `Receiver`). A share enters
 `Active` when media startup succeeds. Its `Terminal` event includes the reason it ended.
+The next video event is taken from the core only once this line is written.
 
 ```json
 {"kind":"event","type":"video_lifecycle","event":{"identity":{"peer_id":"d8f8e38461a0f93fa52ea93ad61734b64b8c7b94348d3044162f63c48a8c1d11","session_id":[15,12,98,46,92,187,72,6,157,99,114,113,212,7,129,50]},"role":"Sender","source":"Display","phase":"Active","terminal_reason":null}}
@@ -323,8 +326,10 @@ when the CLI exits is aborted and may have no completion event.
 
 #### `error`
 
-Emitted for invalid JSON, invalid envelopes without a string request id,
-stdin errors, and startup failures. These events carry `id: null`.
+Emitted for invalid JSON, lines that are not valid UTF-8, lines longer than
+16 MiB, invalid envelopes without a string request id, stdin errors, and
+startup failures. These events carry `id: null`. The CLI keeps reading commands
+after a line it refused. A stdin error ends the input, as closing stdin does.
 
 ```json
 {"kind":"event","type":"error","id":null,"message":"<string>"}
@@ -346,6 +351,14 @@ then releases every stall and shuts the manager down before exiting, so peers ge
 goodbye; that includes a shutdown SIGINT interrupted, which the core's cancel-safe
 `shutdown()` resumes. A second SIGINT exits without waiting for it.
 An interrupted command may have no reply.
+
+Before exiting, the CLI waits until its reader has taken every line. A SIGINT during
+that wait, or a second SIGINT, ends it with status 1 and drops the lines that were not
+written.
+
+When a write to stdout fails, for example because its reader closed the pipe, the
+CLI stops reading commands, shuts the manager down as it does for SIGINT and exits
+with status 1. Lines that were not written are dropped.
 
 ```mermaid
 sequenceDiagram

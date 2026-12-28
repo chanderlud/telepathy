@@ -859,9 +859,12 @@ async def topology(
                 "network namespace privileges (CAP_NET_ADMIN / ip netns) are required"
             )
         yield manager
-    except Exception as error:
+    except pytest.skip.Exception:
+        raise
+    # A setup that times out is cancelled, and CancelledError is no Exception.
+    except BaseException as error:
         test_failed = True
-        setup_failure = str(error)
+        setup_failure = f"{type(error).__name__}: {error}"
         raise
     finally:
         call_report = getattr(request.node, "rep_call", None)
@@ -876,14 +879,16 @@ async def topology(
                     setup_failure, encoding="utf-8"
                 )
             await capture_live_topology_artifacts(manager, artifact_dir, iteration_id)
+        cleanup = "completed"
         try:
             await manager.teardown()
+        except BaseException as error:
+            cleanup = f"failed: {error}"
+            raise
         finally:
-            if artifact_dir is not None and (
-                test_failed or getattr(call_report, "failed", False)
-            ):
+            if artifact_dir is not None:
                 (artifact_dir / "cleanup.json").write_text(
-                    json.dumps({"topology_teardown": "completed"}), encoding="utf-8"
+                    json.dumps({"topology_teardown": cleanup}), encoding="utf-8"
                 )
 
 
@@ -942,7 +947,7 @@ async def cli_pair(
         )
 
         yield {"alice": alice, "bob": bob}
-    except Exception:
+    except BaseException:
         test_failed = True
         raise
     finally:
@@ -3127,3 +3132,82 @@ async def test_call_crashed_accept_prompt_releases_callee(
         "prompt crashed; the crashed prompt must reject the call instead of "
         "leaving the caller to her 10 s hello timeout (call_negotiation-3)"
     )
+
+
+async def _command_output(*command: str) -> str:
+    process = await asyncio.create_subprocess_exec(
+        *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
+    )
+    output, _ = await process.communicate()
+    return output.decode(errors="replace")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", NETWORK_PROFILES, ids=lambda profile: profile.name)
+async def test_network_profile_shapes_what_each_client_sends(
+    topology: TopologyManager,
+    profile: NetworkProfile,
+) -> None:
+    """The scenarios pass on any network, so they cannot show a profile that was not applied."""
+    alice, bob = topology.client_namespaces
+    for namespace in (alice, bob):
+        interface = topology._client_ifaces[namespace]
+        shown = await _command_output(
+            "ip", "netns", "exec", namespace, "tc", "qdisc", "show", "dev", interface
+        )
+        qdisc = " ".join(shown.split())
+        if profile.delay_ms == 0 and profile.loss_pct == 0:
+            assert "netem" not in qdisc, f"{namespace} shapes a clean profile: {qdisc}"
+            continue
+        correlation = " 25%" if profile.burst_loss else ""
+        shaping = (
+            f"delay {profile.delay_ms}ms {profile.jitter_ms}ms "
+            f"loss {profile.loss_pct:g}%{correlation}"
+        )
+        assert qdisc.startswith("qdisc netem") and qdisc.endswith(shaping), (
+            f"{namespace}: expected {shaping!r} in {qdisc!r}"
+        )
+
+    if profile.delay_ms == 0:
+        return
+    _, bob_address = TopologyManager._client_addresses(topology._worker_index, 2, 1)
+    ping = await _command_output(
+        "ip", "netns", "exec", alice, "ping", "-c", "8", "-i", "0.2", "-q", bob_address
+    )
+    fastest = re.search(r"= ([0-9.]+)/", ping)
+    assert fastest is not None, f"no reply from {bob_address}: {ping}"
+    # The request and the reply each wait at least the delay less the jitter.
+    assert float(fastest.group(1)) >= 2 * (profile.delay_ms - profile.jitter_ms), ping
+
+
+@pytest.mark.asyncio
+async def test_topology_teardown_removes_what_setup_created(worker_tag: str) -> None:
+    manager = TopologyManager(worker_id=f"{worker_tag}-teardown")
+    gateways = [
+        TopologyManager._interface_names(manager._worker_index, index)[0] for index in range(2)
+    ]
+
+    async def present() -> list[str]:
+        namespaces = (await _command_output("ip", "netns", "list")).split()
+        forwarding = await _command_output("iptables", "-S", "FORWARD")
+        links = await _command_output("ip", "-o", "link", "show")
+        found = [name for name in manager_namespaces if name in namespaces]
+        for gateway in gateways:
+            found += [
+                rule
+                for rule in (f"-i {gateway} -j ACCEPT", f"-o {gateway} -j ACCEPT")
+                if f"-A FORWARD {rule}" in forwarding
+            ]
+            found += [gateway] if f": {gateway}@" in links else []
+        return found
+
+    try:
+        await manager.setup(num_clients=2, profile=NETWORK_PROFILES[0])
+        manager_namespaces = list(manager.client_namespaces)
+        created = await present()
+    finally:
+        await manager.teardown()
+
+    assert len(created) == 8, f"setup left out a namespace, a link or a rule: {created}"
+    assert await present() == []
+

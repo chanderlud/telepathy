@@ -7,6 +7,9 @@ use tokio::sync::OwnedSemaphorePermit;
 
 use crate::stalls::StallKind;
 
+/// Held until the event's line is written, so the next event of its kind waits for it.
+pub type OutputTurn = Arc<OwnedSemaphorePermit>;
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
@@ -30,6 +33,8 @@ pub enum Event {
         upload_bandwidth: usize,
         download_bandwidth: usize,
         loss: usize,
+        #[serde(skip)]
+        output_turn: OutputTurn,
     },
     MessageReceived {
         call_id: u32,
@@ -37,12 +42,13 @@ pub enum Event {
         peer: String,
         time: String,
         attachments: Vec<ChatFile>,
-        /// Held until this line is written, so the next chat message waits for it.
         #[serde(skip)]
-        output_turn: Arc<OwnedSemaphorePermit>,
+        output_turn: OutputTurn,
     },
     VideoLifecycle {
         event: VideoLifecycleEvent,
+        #[serde(skip)]
+        output_turn: OutputTurn,
     },
     AcceptCallPrompt {
         request_id: String,
@@ -79,8 +85,8 @@ pub enum Event {
     },
 }
 
-impl From<Statistics> for Event {
-    fn from(value: Statistics) -> Self {
+impl Event {
+    pub fn statistics(value: Statistics, output_turn: OutputTurn) -> Self {
         Self::Statistics {
             input_level: value.input_level,
             output_level: value.output_level,
@@ -88,6 +94,7 @@ impl From<Statistics> for Event {
             upload_bandwidth: value.upload_bandwidth,
             download_bandwidth: value.download_bandwidth,
             loss: value.loss,
+            output_turn,
         }
     }
 }
@@ -97,10 +104,12 @@ mod tests {
     use super::Event;
     use crate::output::OutputLine;
     use serde_json::json;
+    use std::sync::Arc;
     use telepathy_core::types::{
         VideoLifecycleEvent, VideoPhase, VideoRole, VideoSessionId, VideoSessionIdentity,
         VideoSource, VideoTerminalReason,
     };
+    use tokio::sync::Semaphore;
 
     #[test]
     fn video_lifecycle_events_serialize_to_the_cli_wire_format() {
@@ -128,6 +137,11 @@ mod tests {
                         phase,
                         terminal_reason: reason,
                     },
+                    output_turn: Arc::new(
+                        Arc::new(Semaphore::new(1))
+                            .try_acquire_owned()
+                            .expect("a free permit"),
+                    ),
                 },
             };
             assert_eq!(

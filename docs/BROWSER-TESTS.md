@@ -19,6 +19,7 @@ up. Every peer uses the same Compose relay and DNS server as the system tests
 | `test_failed_audio_worklet_releases_the_microphone` | browser calls the CLI, but its audio worklet fails to load | the track ends, the audio context closes and the worklet's URL is revoked |
 | `test_call_moved_to_a_replacement_session_sends_audio` | the CLI's own dial replaces the session of an accepted call | the browser opens its microphone again and its audio reaches the CLI |
 | `test_microphone_opened_too_late_for_its_call_closes` | the session is replaced while the browser still opens its microphone | the late track ends and the call keeps the one the replacement opened |
+| `test_microphone_opened_too_late_for_a_held_call_closes` | the caller crashes and reconnects while the browser still opens its microphone | the late track ends while the call is held |
 | `test_opening_the_app_leaves_the_microphone_closed` | one browser | starting the app requests no microphone, so the browser does not ask for it |
 | `test_fonts_the_app_does_not_bundle_come_from_its_own_server` | one browser | a contact name in Arabic with an emoji loads both fonts from the app's own server, and none from Google |
 | `test_declining_a_call_never_requests_the_microphone` | the CLI calls the browser, which declines | no microphone request while the call rings or after it |
@@ -31,6 +32,10 @@ up. Every peer uses the same Compose relay and DNS server as the system tests
 | `test_audio_test_after_refusing_the_microphone` | one browser runs a Sound Test with the microphone refused, then allowed | the dialog says why, and the second test opens the microphone |
 | `test_leaving_a_room_releases_the_microphone` | one browser in a room | the track ends |
 | `test_ending_an_audio_test_releases_the_microphone` | one browser | the track ends |
+
+`test_startup.py` covers the page around the app, with a few lines of JavaScript in place of
+Flutter and the Rust core. It runs `startup.js` and `index.html` from `web/`, and checks that
+`.github/scripts/smoke_web.py` refuses a build that does not start.
 
 Chromium runs with a fake microphone that beeps once a second, so a call
 carries real audio. The CLI reports the level of the audio it plays in its

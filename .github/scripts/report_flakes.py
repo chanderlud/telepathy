@@ -169,9 +169,11 @@ def main(argv: list[str]) -> int:
             histories, missing = collect_system_tests(Path(argv[1]))
             title = "System test flakes"
         summary, annotations = render(title, histories, missing)
-    except (ET.ParseError, json.JSONDecodeError, OSError, KeyError) as error:
-        # A broken report must not turn a green run red, but it should be loud.
-        print(f"::warning title=Flake report unavailable::{_escape_annotation(str(error))}")
+    except Exception as error:  # noqa: BLE001
+        # A broken report must not turn a green run red, but it should be loud. A report
+        # can be cut off or have another shape, so no list of error types covers it.
+        detail = f"{type(error).__name__}: {error}"
+        print(f"::warning title=Flake report unavailable::{_escape_annotation(detail)}")
         return 0
     for annotation in annotations:
         print(annotation)

@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Protocol
@@ -33,13 +34,16 @@ _PEER_INTERFACE: Final = "tp-preflight1"
 _REQUIRED_COMMANDS: Final = ("mount", "ip", "iptables", "ping", "tc")
 _RELAY_ADDRESS: Final = "100.64.0.1"
 _DISCOVERY_READY_TIMEOUT_SECONDS: Final = 30.0
+# How long an interrupted command gets to stop by itself.
+_INTERRUPT_GRACE_SECONDS: Final = 5.0
+_INTERRUPT_POLL_SECONDS: Final = 0.2
 _DISCOVERY_HOST_ENV: Final = "TELEPATHY_DISCOVERY_HOST"
 _SLIRP_INTERFACE_ENV: Final = "TELEPATHY_SLIRP_INTERFACE"
 _RUN_ARTIFACT_ENV: Final = "TELEPATHY_RUN_ARTIFACT_DIR"
 
 
 class RunnerInterrupted(Exception):
-    """Raised by owned signal handler so runner cleanup can complete."""
+    """Raised once an interrupted command and its process group have been stopped."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -441,27 +445,49 @@ def _capture_artifacts(
 
 
 def _run_owned_command(command: list[str], environment: dict[str, str]) -> int:
-    """Run pytest in owned process group and reap it on interrupt."""
+    """Run pytest in owned process group and stop the whole group on interrupt."""
+    interrupted = False
+
     def interrupt(_signum: int, _frame: object) -> None:
-        raise RunnerInterrupted()
+        # Raising here could cut the start or the cleanup below short.
+        nonlocal interrupted
+        interrupted = True
 
     previous_term = signal.signal(signal.SIGTERM, interrupt)
     previous_int = signal.signal(signal.SIGINT, interrupt)
-    process = subprocess.Popen(
-        command,
-        cwd=_SYSTEM_TEST_ROOT.parent,
-        env=environment,
-        start_new_session=True,
-    )
     try:
-        return process.wait()
-    except RunnerInterrupted:
-        os.killpg(process.pid, signal.SIGTERM)
-        process.wait(timeout=5.0)
-        raise
+        process = subprocess.Popen(
+            command,
+            cwd=_SYSTEM_TEST_ROOT.parent,
+            env=environment,
+            start_new_session=True,
+        )
+        while not interrupted:
+            with suppress(subprocess.TimeoutExpired):
+                return process.wait(timeout=_INTERRUPT_POLL_SECONDS)
+        _stop_process_group(process)
+        raise RunnerInterrupted()
     finally:
         signal.signal(signal.SIGTERM, previous_term)
         signal.signal(signal.SIGINT, previous_int)
+
+
+def _stop_process_group(process: subprocess.Popen[bytes]) -> None:
+    with suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGTERM)
+    with suppress(subprocess.TimeoutExpired):
+        process.wait(timeout=_INTERRUPT_GRACE_SECONDS)
+    # The launcher takes the services down next, so not even a worker that outlived its
+    # leader may keep running.
+    with suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
+    process.wait()
+
+
+def _log(path: Path, line: str) -> None:
+    # The launcher sends the stderr of the runner and the tests to the same file.
+    with path.open("a", encoding="utf-8") as log:
+        log.write(f"{line}\n")
 
 
 def _run_system_tests(command: list[str], context: NamespaceContext) -> int:
@@ -482,11 +508,11 @@ def _run_system_tests(command: list[str], context: NamespaceContext) -> int:
             "TELEPATHY_DISCOVERY_LOG_DIR": str(artifact_root),
         }
         returncode = _run_owned_command(command, environment)
-        runner_log.write_text(f"pytest exit status: {returncode}\n", encoding="utf-8")
+        _log(runner_log, f"pytest exit status: {returncode}")
         _capture_artifacts(artifact_root, context, returncode)
         return returncode
     except RunnerInterrupted:
-        runner_log.write_text("runner interrupted; owned processes stopped\n", encoding="utf-8")
+        _log(runner_log, "runner interrupted; owned processes stopped")
         _capture_artifacts(artifact_root, context, 130)
         return 130
     except (
@@ -495,7 +521,7 @@ def _run_system_tests(command: list[str], context: NamespaceContext) -> int:
         ReadinessTimeoutError,
         subprocess.SubprocessError,
     ) as error:
-        runner_log.write_text(f"namespace runner failed: {error}\n", encoding="utf-8")
+        _log(runner_log, f"namespace runner failed: {error}")
         _capture_artifacts(artifact_root, context, None)
         print(
             f"namespace runner failed; artifacts: {artifact_root}: {error}",

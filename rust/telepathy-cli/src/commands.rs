@@ -1,4 +1,6 @@
-use serde::Deserialize;
+use serde::de::Error;
+use serde::{Deserialize, Deserializer};
+use serde_json::{Map, Value};
 
 use crate::stalls::StallKind;
 
@@ -60,12 +62,15 @@ pub enum Command {
         value: bool,
     },
     SetInputVolumeDb {
+        #[serde(deserialize_with = "finite_f32")]
         value: f32,
     },
     SetOutputVolumeDb {
+        #[serde(deserialize_with = "finite_f32")]
         value: f32,
     },
     SetRmsThresholdDb {
+        #[serde(deserialize_with = "finite_f32")]
         value: f32,
     },
     SetDenoise {
@@ -126,8 +131,40 @@ pub struct Envelope {
     pub cmd: Command,
 }
 
+impl Envelope {
+    pub fn from_json(mut line: Value) -> serde_json::Result<Self> {
+        let has_empty_args = line
+            .get("args")
+            .and_then(Value::as_object)
+            .is_some_and(Map::is_empty);
+        if !has_empty_args {
+            return serde_json::from_value(line);
+        }
+        // docs/CLI.md lets a command without arguments carry `"args": {}`. Serde
+        // reads such a command as a unit variant, which accepts no arguments object.
+        let as_written = serde_json::from_value(line.clone());
+        if as_written.is_ok() {
+            return as_written;
+        }
+        if let Some(fields) = line.as_object_mut() {
+            fields.remove("args");
+        }
+        serde_json::from_value(line).or(as_written)
+    }
+}
+
 fn wait_for_completion() -> bool {
     true
+}
+
+/// Serde reads a JSON number beyond the range of f32 as infinity.
+fn finite_f32<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> {
+    let value = f32::deserialize(deserializer)?;
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(D::Error::custom("number out of range for a 32-bit float"))
+    }
 }
 
 #[cfg(test)]
@@ -179,5 +216,29 @@ mod tests {
             .is_err(),
             "unknown stall kinds are rejected"
         );
+    }
+
+    #[test]
+    fn a_level_beyond_f32_is_refused_instead_of_read_as_infinity() {
+        for cmd in [
+            "set_input_volume_db",
+            "set_output_volume_db",
+            "set_rms_threshold_db",
+        ] {
+            let line =
+                |value: &str| format!(r#"{{"id":"7","cmd":"{cmd}","args":{{"value":{value}}}}}"#);
+            for value in ["1e39", "-1e39", "3.5e38"] {
+                let parsed = serde_json::from_str::<Envelope>(&line(value));
+                assert!(parsed.is_err(), "{cmd} took {value}: {parsed:?}");
+            }
+            for value in ["-96.5", "0", "12", "3.4e38", "-3.4e38", "1e-50"] {
+                let parsed = serde_json::from_str::<Envelope>(&line(value));
+                assert!(parsed.is_ok(), "{cmd} refused {value}: {parsed:?}");
+            }
+        }
+        match parse(r#"{"id":"8","cmd":"set_input_volume_db","args":{"value":-6.5}}"#) {
+            Command::SetInputVolumeDb { value } => assert_eq!(value, -6.5),
+            other => panic!("unexpected {other:?}"),
+        }
     }
 }

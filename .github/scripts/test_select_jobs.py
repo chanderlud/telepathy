@@ -85,6 +85,9 @@ class SelectionTest(unittest.TestCase):
         )
 
         self.assert_selects(["android/build.gradle"], {"build_flutter", "smoke"}, {"apk"})
+        self.assert_selects(["ios/Podfile"], {"build_flutter", "smoke"}, {"ios"})
+        self.assert_selects(["macos/Podfile"], {"build_flutter", "smoke"}, {"macos"})
+        self.assert_selects(["windows/installer.iss"], {"build_flutter", "smoke"}, {"windows"})
         self.assert_selects(
             ["web/index.html"], {"build_flutter", "browser_tests"}, {"web"}
         )
@@ -206,10 +209,14 @@ class CommandTest(unittest.TestCase):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.api["GITHUB_API_URL"] = f"http://127.0.0.1:{server.server_port}"
 
-    def run_command(self, *arguments: str) -> subprocess.CompletedProcess[str]:
+    def run_command(
+        self, *arguments: str, summary: Path | None = None
+    ) -> subprocess.CompletedProcess[str]:
         self.output.write_text("", encoding="utf-8")
         environment = os.environ | self.api | {"GITHUB_OUTPUT": str(self.output)}
         environment.pop("GITHUB_STEP_SUMMARY", None)
+        if summary is not None:
+            environment["GITHUB_STEP_SUMMARY"] = str(summary)
         return subprocess.run(
             [sys.executable, str(SCRIPT), *arguments],
             cwd=self.repository,
@@ -247,6 +254,22 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(set(self.outputs()["jobs"]), APP_JOBS)
 
+    def test_file_name_cannot_add_lines_to_the_summary(self) -> None:
+        # The runner reads a printed line that starts with "::" as a command.
+        self.git("switch", "-c", "topic")
+        self.commit_file("test/zoë\n::error::forged | by a file name.dart", "void main() {}\n")
+        self.merge_pull_request()
+
+        result = self.run_command("master")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertEqual([line for line in lines if line.startswith("::")], [])
+        self.assertIn(
+            "| lint_flutter | test/zoë ::error::forged \\| by a file name.dart |", lines
+        )
+        self.assertEqual(set(self.outputs()["jobs"]), {"lint_flutter", "test_flutter"})
+
     def test_stacked_pull_request_checks_the_whole_stack(self) -> None:
         self.git("switch", "-c", "lower")
         self.commit_file("rust/telepathy-cli/tests/calls.rs", "// A test.\n")
@@ -259,6 +282,7 @@ class CommandTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(set(self.outputs()["jobs"]), {"lint_rust", "test_rust"})
+        self.assertNotIn("skip ci", result.stdout)
 
     def test_skip_label_selects_nothing(self) -> None:
         self.git("switch", "-c", "topic")
@@ -270,7 +294,8 @@ class CommandTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.outputs(), {"jobs": [], "flutter_builds": []})
-        self.assertIn("skip ci", result.stdout)
+        self.assertIn('The pull request is labelled "skip ci".', result.stdout)
+        self.assertIn("Flutter targets: none", result.stdout)
 
     def test_unreadable_labels_fail_without_a_selection(self) -> None:
         result = self.run_command("master", "--pull-request", "12")
@@ -282,8 +307,70 @@ class CommandTest(unittest.TestCase):
         result = self.run_command()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(set(self.outputs()["jobs"]), ALL_JOBS)
-        self.assertEqual(self.outputs()["flutter_builds"], list(FLUTTER_BUILDS))
+        # The names that ci.yml and the artifact downloads spell out.
+        self.assertEqual(
+            self.outputs()["jobs"],
+            [
+                "browser_tests",
+                "build_flutter",
+                "build_linux_arm64",
+                "build_rust",
+                "check_frb_bindings",
+                "lint_flutter",
+                "lint_rust",
+                "smoke",
+                "system_tests",
+                "test_flutter",
+                "test_rust",
+            ],
+        )
+        self.assertEqual(
+            self.outputs()["flutter_builds"],
+            [
+                {"image": "windows-2022", "target": "windows"},
+                {"image": "macos-15", "target": "macos"},
+                {"image": "ubuntu-24.04", "target": "linux"},
+                {"image": "ubuntu-22.04", "target": "linux"},
+                {"image": "ubuntu-24.04", "target": "apk"},
+                {"image": "macos-15", "target": "ios"},
+                {"image": "ubuntu-24.04", "target": "web"},
+            ],
+        )
+
+    def test_summary_names_the_file_that_selected_each_job(self) -> None:
+        self.git("switch", "-c", "topic")
+        self.commit_file("rust/telepathy-cli/tests/calls.rs", "// A test.\n")
+        self.commit_file("android/build.gradle", "// A build.\n")
+        self.merge_pull_request()
+        summary = self.repository.parent / "summary.md"
+
+        result = self.run_command("master", summary=summary)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = summary.read_text(encoding="utf-8")
+        self.assertEqual(result.stdout, text + "\n")
+        self.assertEqual(
+            text.splitlines(),
+            [
+                "## Selected CI jobs",
+                "",
+                "| Job | Runs because of |",
+                "| --- | --- |",
+                "| browser_tests | _skipped_ |",
+                "| build_flutter | android/build.gradle |",
+                "| build_linux_arm64 | _skipped_ |",
+                "| build_rust | _skipped_ |",
+                "| check_frb_bindings | _skipped_ |",
+                "| lint_flutter | _skipped_ |",
+                "| lint_rust | rust/telepathy-cli/tests/calls.rs |",
+                "| smoke | android/build.gradle |",
+                "| system_tests | _skipped_ |",
+                "| test_flutter | _skipped_ |",
+                "| test_rust | rust/telepathy-cli/tests/calls.rs |",
+                "",
+                "Flutter targets: apk",
+            ],
+        )
 
     def test_unknown_base_fails_without_a_selection(self) -> None:
         result = self.run_command("missing-commit")

@@ -14,13 +14,87 @@ from .process import CliProcess
 class ScenarioRunner:
     _VAR_PATTERN = re.compile(r"\$\{([^}]+)\}")
     _DEFAULT_SEND_TIMEOUT_SECONDS = 20.0
+    _STEP_KEYS = {"actor", "send", "send_timeout", "expect_ack", "expect_event", "expect_absent"}
+    _CONCURRENT_STEP_KEYS = {"actor", "send", "send_timeout", "expect_ack"}
+    _EVENT_KEYS = {"type", "timeout", "match"}
 
     def __init__(self) -> None:
         self._variables: dict[str, Any] = {}
+        # Per actor, the number of output lines the scenario has dealt with: those
+        # before its last command and up to the last event it waited for.
+        self._seen_lines: dict[str, int] = {}
 
     def load(self, scenario_path: Path) -> dict[str, Any]:
         with scenario_path.open("r", encoding="utf-8") as handle:
             return yaml.safe_load(handle)
+
+    def check(self, scenario: Any) -> None:
+        """Fails for a scenario with a part that `run` would skip, such as a misspelled
+        key. A scenario that checks nothing would pass."""
+        if not isinstance(scenario, dict):
+            raise AssertionError("scenario is malformed: it is not a mapping")
+        problems = [
+            f"unknown key {key!r}"
+            for key in scenario
+            if key not in ("name", "steps") and not str(key).startswith("x-")
+        ]
+        steps = scenario.get("steps")
+        if not isinstance(steps, list) or not steps:
+            problems.append("it has no steps")
+            steps = []
+        for number, step in enumerate(steps, start=1):
+            problem = self._step_problem(step)
+            if problem is not None:
+                problems.append(f"step {number} {problem}")
+        if problems:
+            raise AssertionError("scenario is malformed: " + "; ".join(problems))
+
+    def _step_problem(self, step: Any) -> str | None:
+        if not isinstance(step, dict):
+            return "is not a mapping"
+        for action in ("concurrent", "restart_actor", "sleep"):
+            if action in step:
+                if len(step) > 1:
+                    return f"has keys beside {action!r}"
+                if action == "concurrent":
+                    return self._concurrent_step_problem(step[action])
+                return None
+
+        unknown = sorted(set(step) - self._STEP_KEYS)
+        if unknown:
+            return f"has unknown keys {unknown}"
+        if "actor" not in step:
+            return "names no actor"
+        if "send" not in step:
+            if "expect_ack" in step or "send_timeout" in step:
+                return "expects an ack without a send"
+            if "expect_event" not in step and "expect_absent" not in step:
+                return "does nothing"
+        elif "expect_ack" not in step:
+            return "sends without an expect_ack"
+        for key in ("expect_event", "expect_absent"):
+            if key in step:
+                spec = step[key]
+                if not isinstance(spec, dict):
+                    return f"has an {key} that is not a mapping"
+                unknown = sorted(set(spec) - self._EVENT_KEYS)
+                if unknown:
+                    return f"has unknown {key} keys {unknown}"
+        return None
+
+    def _concurrent_step_problem(self, substeps: Any) -> str | None:
+        if not isinstance(substeps, list) or not substeps:
+            return "lists no concurrent steps"
+        for substep in substeps:
+            if not isinstance(substep, dict):
+                return "has a concurrent step that is not a mapping"
+            unknown = sorted(set(substep) - self._CONCURRENT_STEP_KEYS)
+            if unknown:
+                return f"has unknown concurrent keys {unknown}"
+            missing = sorted({"actor", "send", "expect_ack"} - set(substep))
+            if missing:
+                return f"has a concurrent step without {missing}"
+        return None
 
     async def run(
         self,
@@ -28,11 +102,11 @@ class ScenarioRunner:
         actors: dict[str, CliProcess],
         initial_variables: dict[str, Any] | None = None,
     ) -> None:
+        self.check(scenario)
         if initial_variables:
             self._variables.update(initial_variables)
 
-        steps = scenario.get("steps", [])
-        for step in steps:
+        for step in scenario["steps"]:
             if "concurrent" in step:
                 await self._run_concurrent_step(step["concurrent"], actors)
                 continue
@@ -50,11 +124,9 @@ class ScenarioRunner:
             if actor_name not in actors:
                 raise AssertionError(f"unknown actor '{actor_name}' in scenario")
             actor = actors[actor_name]
-            absence_baseline: int | None = None
-            if "expect_absent" in step and "send" in step:
-                absence_baseline = len(actor.stdout_lines())
 
             if "send" in step:
+                self._seen_lines[actor_name] = len(actor.stdout_lines())
                 await self._run_send_step(
                     actor_name=actor_name,
                     actor=actor,
@@ -83,19 +155,19 @@ class ScenarioRunner:
 
                 self._capture(actor_name, event)
                 self._assert_subset(subset, event, f"{actor_name} event")
-                if "expect_absent" in step:
-                    absence_baseline = len(actor.stdout_lines())
+                # Lines read together with the event are behind it, and not yet seen.
+                lines = actor.stdout_lines()
+                self._seen_lines[actor_name] = next(
+                    (index + 1 for index, line in enumerate(lines) if line is event),
+                    len(lines),
+                )
 
             if "expect_absent" in step:
                 absent_spec = self._resolve(step["expect_absent"])
                 window = float(absent_spec.get("timeout", 5.0))
                 absent_type = absent_spec.get("type")
                 absent_subset = absent_spec.get("match", {})
-                baseline = (
-                    absence_baseline
-                    if absence_baseline is not None
-                    else len(actor.stdout_lines())
-                )
+                baseline = self._seen_lines.get(actor_name, len(actor.stdout_lines()))
                 await asyncio.sleep(window)
                 for msg in actor.stdout_lines()[baseline:]:
                     if msg.get("kind") != "event":
@@ -127,7 +199,7 @@ class ScenarioRunner:
                 f"{send_timeout:.1f}s.\n{diagnostics}"
             ) from exc
         self._capture(actor_name, response)
-        expected = step.get("expect_ack", {})
+        expected = self._resolve(step["expect_ack"])
         try:
             self._assert_subset(expected, response, f"{actor_name} send response")
         except Exception as exc:
@@ -146,7 +218,8 @@ class ScenarioRunner:
             if actor_name not in actors:
                 raise AssertionError(f"unknown actor '{actor_name}' in scenario")
             actor = actors[actor_name]
-            command = self._resolve(substep.get("send"))
+            self._seen_lines[actor_name] = len(actor.stdout_lines())
+            command = self._resolve(substep["send"])
             send_timeout = float(
                 substep.get("send_timeout", self._DEFAULT_SEND_TIMEOUT_SECONDS)
             )
@@ -174,7 +247,7 @@ class ScenarioRunner:
             prepared_steps, responses, concurrent_steps
         ):
             self._capture(actor_name, response)
-            expected = self._resolve(substep.get("expect_ack", {}))
+            expected = self._resolve(substep["expect_ack"])
             try:
                 self._assert_subset(
                     expected, response, f"{actor_name} concurrent send response"
@@ -195,6 +268,7 @@ class ScenarioRunner:
         actor = actors[actor_name]
         prior_peer_id = actor.identity_peer_id
         await actor.restart()
+        self._seen_lines.pop(actor_name, None)
 
         identity_key = self._variables.get(f"{actor_name}.identity_key_b64")
         if not isinstance(identity_key, str):

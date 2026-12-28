@@ -2,11 +2,19 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${SCRIPT_DIR}/stop-command.sh"
 DISCOVERY_HOST="192.0.2.2"
 SLIRP_INTERFACE="tp-slirp0"
 
 if [[ "$(uname -s)" != "Linux" ]]; then
   printf 'namespace preflight failed: Linux or WSL is required.\n' >&2
+  exit 2
+fi
+
+# The sandbox of slirp4netns detaches the old root. Started as root, that also unmounts
+# what the host has mounted below a shared /dev or /sys.
+if [[ "${EUID}" -eq 0 ]]; then
+  printf 'namespace preflight failed: start this launcher as a normal user, because as root it can unmount parts of the host.\n' >&2
   exit 2
 fi
 
@@ -19,6 +27,15 @@ done
 
 if ! docker compose version >/dev/null 2>&1; then
   printf 'namespace preflight failed: Docker Compose v2 is required.\n' >&2
+  exit 2
+fi
+
+# Under the home directory, where another account cannot create the file first.
+LOCK_FILE="${HOME}/.cache/telepathy-system-tests.lock"
+mkdir -p "${HOME}/.cache"
+exec 9>"${LOCK_FILE}"
+if ! flock -n 9; then
+  printf 'system tests failed: another discovery Compose run holds %s.\n' "${LOCK_FILE}" >&2
   exit 2
 fi
 
@@ -35,23 +52,15 @@ SLIRP_LOG="${RUN_ROOT}/slirp.log"
 CHILD_PID=""
 SLIRP_PID=""
 
-# Under the home directory, where another account cannot create the file first.
-LOCK_FILE="${HOME}/.cache/telepathy-system-tests.lock"
-mkdir -p "${HOME}/.cache"
-exec 9>"${LOCK_FILE}"
-if ! flock -n 9; then
-  printf 'system tests failed: another discovery Compose run holds %s.\n' "${LOCK_FILE}" >&2
-  exit 2
-fi
-
 cleanup() {
   local final_status="$1"
-  trap - EXIT INT TERM
+  trap - EXIT
+  # A second signal must not leave the services running.
+  trap '' INT TERM
   set +e
   if [[ -n "${CHILD_PID}" ]] && kill -0 "${CHILD_PID}" 2>/dev/null; then
     touch "${NAMESPACE_GATE}"
-    kill -TERM "${CHILD_PID}" 2>/dev/null
-    wait "${CHILD_PID}" 2>/dev/null
+    stop_command "${CHILD_PID}"
   fi
   if [[ -n "${SLIRP_PID}" ]] && kill -0 "${SLIRP_PID}" 2>/dev/null; then
     kill -TERM "${SLIRP_PID}" 2>/dev/null
@@ -88,7 +97,7 @@ unshare \
     exec python3 "$3" -- "${@:4}"
   ' namespace-launcher "${NAMESPACE_STARTED}" "${NAMESPACE_GATE}" \
     "${SCRIPT_DIR}/harness/namespace_runner.py" "$@" \
-  2>"${RUN_ROOT}/runner.log" &
+  2>>"${RUN_ROOT}/runner.log" &
 CHILD_PID=$!
 
 STARTED=0
