@@ -293,6 +293,76 @@ MS-AUDIO-13 covers tests that passed while the code under them was broken.
   underruns, all ten sample formats, device loss, volume and device selection.
 - **Jitter buffer, uplink, statistics and audio settings.** Most behavior had no unit test.
 - **Codec bits of the input builder.** The test used the default value, which hid a lost setting.
+- **Codec agreement.** No `media::` test covered how the two sides of a call settle on codec
+  options. The new one checks that both reach the same.
+- **Volume of a new peer.** A stream that started silent instead of at the output volume went
+  unnoticed, and so did a reset of all peers that did nothing.
+- **Rings.** The reader's last samples and a write that does not fit had no test. GLM found both
+  by putting the old code back.
+- **Datagrams, ringtones and errors.** Added the packet that holds only a sequence number, the
+  ringtone of exactly the largest size, and the reason of a failed task.
+- **End of a call.** No test noticed when `CallAudio::stop` returned before its workers had
+  ended.
+- **Mock host.** Nothing checked its signal, its pace or its rates.
+
+## Mutants
+
+cargo-mutants 27.1.0 with nextest and without retries. "First" counts the survivors of the first
+run that is still valid for a file, and "now" those at the end. A timeout means that the mutant
+made a test wait or loop forever.
+
+| File | Mutants | Caught | Survived first | Survive now | Timed out | Unviable |
+|---|---|---|---|---|---|---|
+| `adapters.rs` | 2 | 2 | 0 | 0 | 0 | 0 |
+| `devices/cpal_host.rs` | 57 | 46 | 6 | 4 | 0 | 7 |
+| `devices/direction.rs` | 1 | 1 | 0 | 0 | 0 | 0 |
+| `devices/error.rs` | 3 | 2 | 0 | 0 | 0 | 1 |
+| `devices/mock_host.rs` | 23 | 16 | 18 | 4 | 2 | 1 |
+| `devices/mod.rs` | 2 | 1 | 0 | 0 | 0 | 1 |
+| `error.rs` | 41 | 17 | 11 | 10 | 0 | 14 |
+| `format.rs` | 4 | 4 | 0 | 0 | 0 | 0 |
+| `internal/mod.rs` | 2 | 2 | 0 | 0 | 0 | 0 |
+| `internal/processing.rs` | 27 | 27 | 0 | 0 | 0 | 0 |
+| `internal/processor.rs` | 39 | 31 | 7 | 6 | 0 | 2 |
+| `internal/state.rs` | 16 | 16 | 0 | 0 | 0 | 0 |
+| `internal/thread.rs` | 14 | 2 | 4 | 4 | 0 | 8 |
+| `internal/traits.rs` | 17 | 15 | 1 | 0 | 2 | 0 |
+| `internal/utils.rs` | 88 | 68 | 0 | 0 | 0 | 20 |
+| `io/input.rs` | 36 | 6 | 6 | 5 | 0 | 25 |
+| `io/output.rs` | 18 | 0 | 0 | 0 | 0 | 18 |
+| `io/traits.rs` | 2 | 2 | 1 | 0 | 0 | 0 |
+| `player.rs` | 324 | 291 | 28 | 11 | 4 | 18 |
+| `sea/codec/bits.rs` | 88 | 82 | 4 | 4 | 1 | 1 |
+| `sea/codec/chunk.rs` | 139 | 111 | 25 | 25 | 0 | 3 |
+| `sea/codec/common.rs` | 26 | 24 | 1 | 0 | 0 | 2 |
+| `sea/codec/decoder.rs` | 24 | 21 | 2 | 2 | 0 | 1 |
+| `sea/codec/dqt.rs` | 72 | 69 | 2 | 2 | 0 | 1 |
+| `sea/codec/encoder_base.rs` | 84 | 75 | 8 | 2 | 0 | 7 |
+| `sea/codec/encoder_cbr.rs` | 13 | 12 | 0 | 0 | 0 | 1 |
+| `sea/codec/encoder_vbr.rs` | 171 | 152 | 24 | 13 | 5 | 1 |
+| `sea/codec/encoder_vbr_beam.rs` | 163 | 145 | 16 | 7 | 4 | 7 |
+| `sea/codec/file.rs` | 53 | 27 | 28 | 23 | 0 | 3 |
+| `sea/codec/lms.rs` | 89 | 74 | 8 | 2 | 0 | 13 |
+| `sea/codec/qt.rs` | 60 | 31 | 0 | 0 | 0 | 29 |
+| `sea/decoder.rs` | 2 | 1 | 0 | 0 | 0 | 1 |
+| `sea/encoder.rs` | 13 | 13 | 0 | 0 | 0 | 0 |
+| core `media/audio.rs` | 45 | 11 | 12 | 12 | 0 | 22 |
+| core `media/call_audio.rs` | 11 | 3 | 1 | 0 | 0 | 8 |
+| core `media/connections.rs` | 78 | 60 | 9 | 8 | 2 | 8 |
+| core `media/controls.rs` | 49 | 33 | 3 | 0 | 0 | 16 |
+| core `media/mod.rs` | 6 | 5 | 3 | 0 | 0 | 1 |
+| core `media/statistics.rs` | 30 | 16 | 0 | 0 | 6 | 8 |
+| **All** | **1932** | **1514** | **228** | **144** | **26** | **248** |
+
+- The other files of both areas have no mutants, apart from `platform/web_audio.rs` (see
+  [Not covered](#not-covered)). The scripted test device is left out.
+- The codec ran in a copy of the crate that holds only `sea/` and its tests.
+- The core files ran against the `media::` tests. `audio.rs`, `call_audio.rs` and `mod.rs` also
+  ran against the integration tests of that name, without those for video.
+- Three mutants that the last run missed were caught by hand afterwards, two with a new test. They
+  are `TaskError::source`, `CallAudio::stop` and the text of `SeaError`.
+- Two runs of the core files were cut off by a signal from outside. 21 results of a time when two
+  runs shared a copy were thrown away and repeated.
 
 ## Surviving mutants
 
@@ -308,15 +378,38 @@ These reasons come from reading the code, except where a run is named.
 | `sea/codec/dqt.rs` | Lines 85 and 107 | Equivalent. The step rounds down to the same value, and `take` stops at the end of the table |
 | `sea/codec/encoder_base.rs` | Line 252 | Equivalent. It only ends a losing search early |
 | `sea/codec/encoder_vbr.rs` | Lines 144, 147, 178, 180 and 207 | Equivalent. They change shares that are zero or a count that is discarded |
-| `sea/codec/encoder_vbr.rs` | Lines 234 and 404 | A target of exactly one bit, and a tie between two equal errors |
+| `sea/codec/encoder_vbr.rs` | Line 234 | Unreachable in calls. A target of exactly one bit needs a setting below the 2 bits that peers accept |
+| `sea/codec/encoder_vbr.rs` | Line 404 | Equivalent in quality. It picks the other of two scale factors with the same error |
 | `sea/codec/encoder_vbr_beam.rs` | Lines 160, 279, 309 and 315 | Equivalent. The caller discards the result, the window covers both, or symbols are unique |
-| `sea/codec/encoder_vbr_beam.rs` | Line 267, `len() - 2` to `len() / 2` | **Open.** The exhaustive comparison did not tell them apart |
+| `sea/codec/encoder_vbr_beam.rs` | Line 267, `len() - 2` to `len() / 2` | Equivalent. See below |
 | `sea/codec/lms.rs` | Lines 25 and 49 | Equivalent. 4 - 2 is 4 / 2, and the sign is 1 or -1 |
+| `sea/codec/common.rs` | Error text | Caught in the full crate. The codec's mutants ran in a copy without that test |
 | `player.rs` | Lines 105, 524, 535, 562, 922, 925 and 927 | Equivalent. Wrapping, default values and boundaries where both sides agree |
 | `player.rs` | Line 659 | Changes only the ring's size, which no test measures |
 | `player.rs` | Line 700 | Announces the end of the fade early. The one-second wait after it hides that |
 | `internal/processor.rs` | Lines 217, 220, 239 and 244 | Log output, and adding a loss of zero |
-| `internal/thread.rs`, `error.rs` | wasm items | Not compiled on this platform |
+| `player.rs` | Line 1056 | wasm |
+| `devices/cpal_host.rs` | Line 453 | Equivalent. The iterator ends the write, so a longer length changes nothing |
+| `devices/cpal_host.rs` | Lines 490 and 519 | Equivalent. Both add the case of zero samples, which plays none |
+| `devices/cpal_host.rs` | Line 58 | Debug output |
+| `devices/mock_host.rs` | Line 111 | Equivalent for every buffer that is not empty |
+| `internal/thread.rs`, `error.rs`, `io/input.rs` | wasm items | Not compiled on this platform |
+| core `media/audio.rs` | web and iOS items | Not compiled on this platform |
+| core `media/connections.rs` | Lines 133, 399, 402 and 416 | Log output |
+| core `media/connections.rs` | Line 428 | Equivalent. It only reserves capacity |
+| core `media/connections.rs` | Line 452 | Two sequence numbers exactly 2^31 apart, which have no order |
+
+`encoder_vbr_beam.rs:267` decides when the search may look only at the four pairs around the
+target instead of at all of them. The mutant takes the short way more often, but never when the
+prediction is outside the `i16` range. For a prediction inside it, the four pairs always hold the
+two nearest symbols if the magnitudes strictly rise. A clipped symbol lands on the sample's side
+of the range limit, so it is never better than a nearer one. Two checks support this:
+
+- All 4,080 rows of the codebook, for 1 to 8 scale factor bits and 1 to 8 residual bits, rise
+  strictly.
+- A model with 6-bit samples compared both searches for 1,500 random rows and every prediction
+  and sample, 2,868,736 cases. The mutant differed 10,462 times, only in rows that repeat a
+  magnitude.
 
 ## Stress, fuzzing and sanitizers
 
@@ -329,9 +422,13 @@ These reasons come from reading the code, except where a run is named.
 | Fuzz `wav` | 601 s | 243,565 inputs, clean |
 | Fuzz `wav`, with extensible formats | 301 s | 92,492 inputs, clean |
 | Random encoder layouts and signals | 300 s | 32,149 streams of 20 chunks, no drift |
-| `media::` unit tests in core, 50 times | 103 s | All passed |
+| `media::` unit tests in core, 50 times, at `f7ed7aac` | 40 s | All passed |
 | `cpal_host`, `player` and `internal::traits`, 50 times | 196 s | All passed |
 | `media::` and `room::lifecycle` integration tests, 10 times | 703 s | All passed |
+| `media::` integration tests, 10 times, at `f7ed7aac` | 223 s | All passed |
+| `packets_that_are_not_played_count_as_lost_once`, 20 times | 51 s | All passed |
+| Main suite at `f7ed7aac` | 27 s | 532 of 532 |
+| Core integration suite at `f7ed7aac` | 171 s | 349 of 349 |
 | AddressSanitizer, audio crate | - | 195 of 195 |
 | ThreadSanitizer with a rebuilt `std`, audio crate | - | 197 of 197 |
 
@@ -354,3 +451,6 @@ separate program that links both versions. The repository's Criterion benchmark 
 - Nothing ran on iOS, macOS, Windows or in a browser. The wasm build was only type-checked.
 - `platform/web_audio.rs` was read but not mutated, because it compiles only for wasm.
 - No physical sound device was used.
+- No generated mutant of `io/output.rs` compiles, so only its tests speak for it.
+- The order of the two reads in `RingBufferInput::read_into` has no test. The window between them
+  is a few instructions.
