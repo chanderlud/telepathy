@@ -332,6 +332,162 @@ void main() {
     expect(harness.profilesController.rooms, isEmpty);
   });
 
+  group('add contact', () {
+    String peerIdShown(WidgetTester tester) => tester
+        .widget<EditableText>(textFieldLabelled('Peer ID'))
+        .controller
+        .text;
+
+    Future<Harness> openForm(WidgetTester tester) async {
+      final harness = await Harness.create(
+        contactFactory: ({required nickname, required peerId}) =>
+            peerId == 'peer-refused'
+                ? throw const DartError(message: 'not a peer ID')
+                : FakeContact(id: peerId, contactNickname: nickname),
+      );
+      await tester.pumpWidget(buildDialogApp(harness));
+      await tester.tap(find.text('Contact'));
+      await tester.pumpAndSettle();
+      return harness;
+    }
+
+    testWidgets('refuses the own peer ID and one the backend rejects',
+        (tester) async {
+      final harness = await openForm(tester);
+      final submit = buttonOf(find.text('Add Contact'));
+
+      await tester.enterText(textFieldLabelled('Nickname'), 'Myself');
+      await tester.enterText(textFieldLabelled('Peer ID'), 'layout-peer-id');
+      await tester.pump();
+      await tester.tap(submit);
+      await tester.pump();
+      expect(find.text('You cannot add yourself as a contact'), findsOneWidget);
+
+      await tester.enterText(textFieldLabelled('Peer ID'), 'peer-refused');
+      await tester.pump();
+      expect(find.text('You cannot add yourself as a contact'), findsNothing,
+          reason: 'typing clears the last error');
+      await tester.tap(submit);
+      await tester.pump();
+      expect(find.text('Invalid peer ID'), findsOneWidget);
+      expect(harness.profilesController.contacts, isEmpty);
+      expect(textFieldLabelled('Peer ID'), findsOneWidget,
+          reason: 'the form stays open for a correction');
+    });
+
+    testWidgets('takes the peer ID from the clipboard without its spaces',
+        (tester) async {
+      await openForm(tester);
+      await tester.enterText(textFieldLabelled('Nickname'), 'Myself');
+      await tester.enterText(textFieldLabelled('Peer ID'), 'layout-peer-id');
+      await tester.pump();
+      await tester.tap(buttonOf(find.text('Add Contact')));
+      await tester.pump();
+      expect(find.text('You cannot add yourself as a contact'), findsOneWidget);
+
+      putOnClipboard('  peer-pasted\n');
+      await tester.tap(buttonOf(find.bySemanticsLabel('Paste peer ID')));
+      await tester.pumpAndSettle();
+
+      expect(peerIdShown(tester), 'peer-pasted');
+      expect(find.text('You cannot add yourself as a contact'), findsNothing);
+
+      putOnClipboard('   ');
+      await tester.tap(buttonOf(find.bySemanticsLabel('Paste peer ID')));
+      await tester.pumpAndSettle();
+      expect(peerIdShown(tester), 'peer-pasted',
+          reason: 'a blank clipboard leaves the field alone');
+    });
+
+    for (final String field in <String>['Nickname', 'Peer ID']) {
+      testWidgets(
+          'Enter in the ${field.toLowerCase()} field adds the contact '
+          'once both fields have text', (tester) async {
+        final harness = await openForm(tester);
+        final String other = field == 'Nickname' ? 'Peer ID' : 'Nickname';
+
+        await tester.enterText(textFieldLabelled(field), 'peer-ada');
+        await tester.pump();
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+        expect(harness.profilesController.contacts, isEmpty,
+            reason: 'the other field is still empty');
+
+        await tester.enterText(textFieldLabelled(other), 'peer-ada');
+        await tester.enterText(textFieldLabelled(field), 'peer-ada');
+        await tester.pump();
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+        expect(harness.profilesController.contacts.keys, <String>['peer-ada']);
+      });
+    }
+  });
+
+  testWidgets('add room explains each member it refuses', (tester) async {
+    final harness = await Harness.create(
+        peerIdValidator: (String peerId) => !peerId.contains('?'));
+    await tester.pumpWidget(buildDialogApp(harness));
+    await tester.tap(find.text('Room'));
+    await tester.pumpAndSettle();
+
+    Future<void> addMember(String peerId) async {
+      await tester.enterText(textFieldLabelled('Peer ID'), peerId);
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump();
+    }
+
+    await addMember('peer-bob');
+    expect(find.byType(TpChip), findsOneWidget);
+
+    await addMember(' peer-bob ');
+    expect(find.text('This peer ID is already in the room'), findsOneWidget);
+    await addMember('layout-peer-id');
+    expect(
+        find.text('You are always a member of your own rooms'), findsOneWidget);
+    await addMember('peer?');
+    expect(find.text('The provided peer ID is invalid'), findsOneWidget);
+    expect(find.byType(TpChip), findsOneWidget);
+
+    putOnClipboard('  ');
+    await tester.tap(find.text('Paste room details'));
+    await tester.pumpAndSettle();
+    expect(find.text('Clipboard does not contain any text'), findsOneWidget);
+
+    putOnClipboard(
+        serializeRoomDetails('Retro', <String>['peer-ada', 'peer?']));
+    await tester.tap(find.text('Paste room details'));
+    await tester.pumpAndSettle();
+    expect(
+        find.text('Room details contain an invalid peer ID'), findsOneWidget);
+    expect(find.text('peer-bob'), findsOneWidget,
+        reason: 'refused details leave the form as it was');
+    expect(find.text('peer-ada'), findsNothing);
+  });
+
+  testWidgets('add room refuses the members of a room that exists',
+      (tester) async {
+    final harness = await Harness.create();
+    harness.addRoom(Room(
+      id: 'peer-bob|layout-peer-id',
+      peerIds: const <String>['peer-bob', 'layout-peer-id'],
+      nickname: 'Retro',
+    ));
+    await tester.pumpWidget(buildDialogApp(harness));
+    await tester.tap(find.text('Room'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(textFieldLabelled('Room name'), 'Retro again');
+    await tester.enterText(textFieldLabelled('Peer ID'), 'peer-bob');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    await tester.tap(find.text('Create Room'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('It appears this room already exists'), findsOneWidget);
+    expect(harness.profilesController.rooms, hasLength(1));
+    expect(find.text('Create Room'), findsOneWidget);
+  });
+
   testWidgets('room details shows members grouped by online state',
       (tester) async {
     final harness = await Harness.create();
