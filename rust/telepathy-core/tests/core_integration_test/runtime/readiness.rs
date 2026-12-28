@@ -527,3 +527,20 @@ async fn a_call_cancelled_while_the_manager_starts_returns_at_once() {
     let call = cancelled.expect("a cancelled call must not wait for the manager");
     assert_eq!(call.unwrap(), None);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_audio_test_ended_while_the_manager_starts_returns_at_once() {
+    init_test_tracing();
+    let (handle, gate) = stalled_starting_manager().await;
+    let mut audio_test = Box::pin(handle.audio_test());
+    assert_pending(audio_test.as_mut(), "the test should wait for readiness").await;
+
+    handle.end_call().await;
+    let ended = timeout(TEST_TIMEOUT, audio_test).await;
+
+    gate.release();
+    handle.shutdown().await;
+    ended
+        .expect("an ended test must not wait for the manager")
+        .unwrap();
+}

@@ -1065,49 +1065,55 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn a_speaker_that_fails_ends_the_room_for_every_member() {
-        let studio = Studio::default();
         let members = [
             Member::new().await,
             Member::new().await,
             Member::new().await,
         ];
-        let room = Room::open(&studio, &members).await;
-        let first = room.join(&members[0]).await.admitted().await;
-        // This member's handshake is over, and its leave is still on its way.
-        drop(room.join(&members[1]).await.admitted().await);
-        let third = room.join(&members[2]).await.admitted().await;
+        // The room tells its members in a random order, so one round proves little.
+        for _ in 0..10 {
+            let studio = Studio::default();
+            let room = Room::open(&studio, &members).await;
+            let first = room.join(&members[0]).await.admitted().await;
+            // This member's handshake is over, and its leave is still on its way.
+            drop(room.join(&members[1]).await.admitted().await);
+            let third = room.join(&members[2]).await.admitted().await;
 
-        studio.unplug_speaker(1);
+            studio.unplug_speaker(1);
 
-        room.ended_with("Speaker error").await;
-        for controls in [first, third] {
-            assert_eq!(goodbye(controls).await, GoodbyeReason::AudioDeviceError);
+            room.ended_with("Speaker error").await;
+            for controls in [first, third] {
+                assert_eq!(goodbye(controls).await, GoodbyeReason::AudioDeviceError);
+            }
+            assert_eq!(studio.speakers_in_use.load(Relaxed), 0);
         }
-        assert_eq!(studio.speakers_in_use.load(Relaxed), 0);
     }
 
     #[tokio::test]
     async fn a_member_whose_speaker_cannot_open_ends_the_room_for_the_others() {
-        let studio = Studio::default();
         let members = [
             Member::new().await,
             Member::new().await,
             Member::new().await,
             Member::new().await,
         ];
-        let room = Room::open(&studio, &members).await;
-        let first = room.join(&members[0]).await.admitted().await;
-        drop(room.join(&members[1]).await.admitted().await);
-        let third = room.join(&members[2]).await.admitted().await;
+        // The room tells its members in a random order, so one round proves little.
+        for _ in 0..10 {
+            let studio = Studio::default();
+            let room = Room::open(&studio, &members).await;
+            let first = room.join(&members[0]).await.admitted().await;
+            drop(room.join(&members[1]).await.admitted().await);
+            let third = room.join(&members[2]).await.admitted().await;
 
-        studio.speaker_missing.store(true, Relaxed);
-        room.join(&members[3]).await.refused().await;
+            studio.speaker_missing.store(true, Relaxed);
+            room.join(&members[3]).await.refused().await;
 
-        room.ended_with("Audio device error").await;
-        for controls in [first, third] {
-            assert_eq!(goodbye(controls).await, GoodbyeReason::AudioDeviceError);
+            room.ended_with("Audio device error").await;
+            for controls in [first, third] {
+                assert_eq!(goodbye(controls).await, GoodbyeReason::AudioDeviceError);
+            }
+            assert!(!room.heard().contains(&joined(&members[3])));
         }
-        assert!(!room.heard().contains(&joined(&members[3])));
     }
 
     /// The room hears of the failure once it has given the speaker up.
@@ -1135,6 +1141,53 @@ pub(super) mod tests {
         assert!(!room.is_over());
         assert_eq!(room.heard()[4], left(&members[0]));
         assert!(stays.is_empty() && !stays.is_closed());
+        room.handle.end_call().await;
+    }
+
+    #[tokio::test]
+    async fn a_join_on_an_outdated_session_opens_no_speaker() {
+        let studio = Studio::default();
+        let members = [Member::new().await];
+        let room = Room::open(&studio, &members).await;
+        let mut outdated = Member::new().await;
+        outdated.id = members[0].id;
+
+        room.join(&outdated).await.refused().await;
+        room.join(&members[0]).await.admitted().await;
+
+        assert_eq!(studio.speakers.lock().unwrap().len(), 1);
+        room.handle.end_call().await;
+    }
+
+    #[tokio::test]
+    async fn a_newer_connection_of_a_member_replaces_the_earlier_one() {
+        let studio = Studio::default();
+        let members = [Member::new().await];
+        let room = Room::open(&studio, &members).await;
+        let [earlier] = &members;
+        let mut newer = Member::new().await;
+        newer.id = earlier.id;
+        newer.session = Arc::clone(&earlier.session);
+        room.join(earlier).await.admitted().await;
+
+        room.join(&newer).await.admitted().await;
+
+        let closed = timeout(Duration::from_secs(5), earlier.theirs.closed()).await;
+        let Ok(ConnectionError::ApplicationClosed(close)) = closed else {
+            panic!("the room keeps the earlier connection: {closed:?}");
+        };
+        assert_eq!(close.reason.as_ref(), b"replaced");
+        assert!(newer.theirs.close_reason().is_none());
+        room.leave(earlier).await;
+        room.leave(&newer).await;
+        room.leave(&newer).await;
+        // The answer shows that the room has seen every leave.
+        room.join(&newer).await.admitted().await;
+        assert_eq!(studio.speakers_in_use.load(Relaxed), 1);
+        room.handle.events.flush_invocations().await;
+        let mut heard = room.heard();
+        heard.retain(|state| *state == left(&newer));
+        assert_eq!(heard.len(), 1, "the member left once");
         room.handle.end_call().await;
     }
 

@@ -371,6 +371,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_hang_up_while_the_members_are_told_ends_the_join_with_its_room() {
+        let member = Member::new().await;
+        let studio = Studio::default();
+        let handle = handle(&studio, &Arc::default(), |_| {});
+        // It never answers, which holds the join.
+        let (directory, _task) =
+            DirectoryHandle::new(handle.call_slot.clone(), Arc::clone(&handle.audio));
+        handle
+            .directories
+            .install(&directory, member.ours.remote_id());
+        let operation = CancellationToken::new();
+        let members = vec![member.id.to_string()];
+        let mut join = pin!(handle.room_joins.join(members, &operation));
+        while handle.current_room_generation().await.is_none() {
+            assert!(poll!(join.as_mut()).is_pending());
+            yield_now().await;
+        }
+        assert!(poll!(join.as_mut()).is_pending());
+
+        let room = handle.call_slot.snapshot().id();
+        assert!(handle.rooms.end_call(room).await);
+
+        let joined = timeout(Duration::from_secs(5), join).await;
+        let joined = joined.expect("the join goes on without its room");
+        assert_eq!(joined.unwrap(), Some(room.0));
+        assert_eq!(handle.call_slot.current(), CallSlotState::Idle);
+        assert_eq!(studio.microphones_in_use.load(Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn a_join_cancelled_while_the_user_selects_a_microphone_returns_at_once() {
+        let studio = Studio::default();
+        let handle = handle(&studio, &Arc::default(), |_| {});
+        let operation = CancellationToken::new();
+        let selecting = handle.audio.input_device.lock().await;
+        let mut join = pin!(handle.room_joins.join(vec![], &operation));
+        assert!(poll!(join.as_mut()).is_pending());
+
+        operation.cancel();
+
+        let joined = timeout(Duration::from_secs(5), join).await;
+        assert_eq!(joined.expect("the join goes on").unwrap(), None);
+        assert_eq!(handle.call_slot.current(), CallSlotState::Idle);
+        drop(selecting);
+    }
+
+    #[tokio::test]
     async fn a_join_cancelled_behind_a_shutdown_starts_no_controller() {
         let studio = Studio::default();
         let handle = handle(&studio, &Arc::default(), |_| {});

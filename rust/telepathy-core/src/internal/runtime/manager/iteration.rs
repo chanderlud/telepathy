@@ -389,6 +389,7 @@ mod tests {
     use crate::types::{
         CodecConfig, Contact, CoreEvent, NetworkConfig, ScreenshareConfig, SessionStatus,
     };
+    use futures_util::poll;
     use iroh::SecretKey;
     use std::net::{Ipv4Addr, SocketAddr};
     use std::pin::pin;
@@ -679,5 +680,53 @@ mod tests {
         served.unwrap();
         iteration.drain(events).await.unwrap();
         assert_eq!(prepared.heard().await, ["Active", "Stopped"]);
+    }
+
+    /// A dial and the selection of a microphone hold the requests.
+    #[tokio::test]
+    async fn requests_the_user_takes_back_do_not_wait_for_what_holds_them() {
+        let prepared = Prepared::new(vec![]).await;
+        let mut iteration = prepared.iteration();
+        let (queue, mut starts) = channel(START_QUEUE_CAPACITY);
+        let (handle, contact) = (&prepared.handle, contact("Saoirse"));
+        iteration
+            .directory
+            .begin_direct_attempt(contact.peer_id)
+            .await;
+        let user = async {
+            handle
+                .runtime
+                .await_runtime_applied(None, None)
+                .await
+                .unwrap();
+            let operation = CancellationToken::new();
+            let mut call = pin!(handle.start_call_with_operation(&contact, &operation));
+            let selecting = handle.audio.input_device.lock().await;
+            let mut audio_test = pin!(handle.audio_test());
+            for _ in 0..20 {
+                assert!(poll!(call.as_mut()).is_pending());
+                assert!(poll!(audio_test.as_mut()).is_pending());
+                tokio::task::yield_now().await;
+            }
+
+            operation.cancel();
+            let call = timeout(Duration::from_secs(5), call).await;
+            let ended = async { tokio::join!(audio_test, handle.end_call()) };
+            let ended = timeout(Duration::from_secs(2), ended).await;
+
+            drop(selecting);
+            handle.runtime.stop_manager.cancel();
+            (call, ended)
+        };
+        let (served, (call, ended)) = tokio::join!(
+            iteration.serve(queue, &mut starts, &prepared.target, &handle.events),
+            user
+        );
+
+        served.unwrap();
+        iteration.drain(&handle.events).await.unwrap();
+        assert_eq!(call.expect("the call waits for the dial").unwrap(), None);
+        let (audio_test, ()) = ended.expect("the audio test waits for the microphone");
+        audio_test.unwrap();
     }
 }
