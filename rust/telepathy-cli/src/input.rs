@@ -15,8 +15,8 @@ pub enum InputLine {
     TooLong,
 }
 
-/// Reads one line of at most `limit` bytes. Returns `None` at the end of the input. A
-/// last line needs no line ending.
+/// Reads one line of at most `limit` bytes, not counting its line ending. Returns
+/// `None` at the end of the input. A last line needs no line ending.
 pub fn read_line(input: &mut impl BufRead, limit: usize) -> io::Result<Option<InputLine>> {
     let mut line = Vec::new();
     let mut too_long = false;
@@ -34,7 +34,8 @@ pub fn read_line(input: &mut impl BufRead, limit: usize) -> io::Result<Option<In
         read_any = true;
         let line_ending = available.iter().position(|byte| *byte == b'\n');
         let content = &available[..line_ending.unwrap_or(available.len())];
-        if line.len() + content.len() > limit {
+        // One byte over the limit can still be the carriage return of the line ending.
+        if line.len() + content.len() > limit + 1 {
             too_long = true;
             line = Vec::new();
         } else if !too_long {
@@ -47,11 +48,11 @@ pub fn read_line(input: &mut impl BufRead, limit: usize) -> io::Result<Option<In
     if !read_any {
         return Ok(None);
     }
-    if too_long {
-        return Ok(Some(InputLine::TooLong));
-    }
     if ended && line.last() == Some(&b'\r') {
         line.pop();
+    }
+    if too_long || line.len() > limit {
+        return Ok(Some(InputLine::TooLong));
     }
     Ok(Some(match String::from_utf8(line) {
         Ok(text) => InputLine::Text(text),
@@ -131,6 +132,22 @@ mod tests {
                 text("next"),
                 InputLine::TooLong,
                 text(""),
+                InputLine::TooLong
+            ]
+        );
+    }
+
+    #[test]
+    fn the_line_ending_does_not_count_towards_the_limit() {
+        assert_eq!(
+            lines(b"12345678\r\n123456789\r\n1234567\r\r\n12345678\r\r\nnext\n12345678\r"),
+            [
+                text("12345678"),
+                InputLine::TooLong,
+                text("1234567\r"),
+                InputLine::TooLong,
+                text("next"),
+                // Without a line feed the carriage return is part of the line.
                 InputLine::TooLong
             ]
         );
