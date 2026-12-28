@@ -25,7 +25,7 @@ pub(crate) const VIDEO_PREAMBLE_MAX_LENGTH: usize = 512;
 pub(crate) const VIDEO_MEDIA_MAX_FRAME_LENGTH: usize = 64 * 1024;
 /// The single startup budget for a session, from offer to first media.
 pub(crate) const VIDEO_NEGOTIATION_TIMEOUT: Duration = Duration::from_secs(15);
-const MAX_VIDEO_DIMENSION: u32 = 16_384;
+pub(crate) const MAX_VIDEO_DIMENSION: u32 = 16_384;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VideoWorkerStartup {

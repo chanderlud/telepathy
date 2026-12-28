@@ -1,7 +1,7 @@
 use crate::internal::error::{Error, ErrorKind};
 use crate::internal::messages::Attachment;
-use crate::internal::video::VideoMediaDescriptor;
 use crate::internal::video::platform::{self, Decoder, Device, Encoder};
+use crate::internal::video::{MAX_VIDEO_DIMENSION, VideoMediaDescriptor};
 use chrono::{DateTime, Local, SecondsFormat, Utc};
 use iroh::RelayMap;
 use iroh::RelayUrl;
@@ -26,6 +26,14 @@ const MAX_CONTACT_OUTPUT_VOLUME_DB: f32 = 15.0;
 
 /// The bits per second a screen share can use. The slider in the settings has the same ends.
 const VIDEO_BITRATES: RangeInclusive<u32> = 500_000..=10_000_000;
+
+/// The frames per second a screen share can use.
+const VIDEO_FRAMERATES: RangeInclusive<u32> = 1..=240;
+
+const VIDEO_DIMENSIONS: RangeInclusive<u32> = 1..=MAX_VIDEO_DIMENSION;
+
+/// The playback window's size when none is stored.
+const DEFAULT_PLAYBACK_SIZE: (u32, u32) = (1280, 720);
 
 /// The error message returned when a caller supplies a non-32-byte identity key.
 /// Shared by the Flutter binding and the CLI so the user-facing wording stays in sync.
@@ -646,11 +654,12 @@ pub struct ScreenshareConfig {
 
 impl Default for ScreenshareConfig {
     fn default() -> Self {
+        let (width, height) = DEFAULT_PLAYBACK_SIZE;
         Self {
             capabilities: Default::default(),
             recording_config: Default::default(),
-            width: 1280,
-            height: 720,
+            width,
+            height,
         }
     }
 }
@@ -722,6 +731,22 @@ impl ScreenshareConfig {
             )
             .into());
         }
+        if !VIDEO_FRAMERATES.contains(&framerate) {
+            return Err(format!(
+                "The video framerate must be between {} and {} frames per second",
+                VIDEO_FRAMERATES.start(),
+                VIDEO_FRAMERATES.end()
+            )
+            .into());
+        }
+        if height.is_some_and(|height| !VIDEO_DIMENSIONS.contains(&height)) {
+            return Err(format!(
+                "The video height must be between {} and {} pixels",
+                VIDEO_DIMENSIONS.start(),
+                VIDEO_DIMENSIONS.end()
+            )
+            .into());
+        }
         let encoder =
             platform::encoder_from_str(&encoder).map_err(|_| ErrorKind::InvalidEncoder)?;
 
@@ -769,13 +794,26 @@ impl From<ScreenshareConfigDisk> for ScreenshareConfig {
             config.bitrate = config
                 .bitrate
                 .clamp(*VIDEO_BITRATES.start(), *VIDEO_BITRATES.end());
+            config.framerate = config
+                .framerate
+                .clamp(*VIDEO_FRAMERATES.start(), *VIDEO_FRAMERATES.end());
+            config.height = config
+                .height
+                .filter(|height| VIDEO_DIMENSIONS.contains(height));
             config
         });
+        let window_fits =
+            VIDEO_DIMENSIONS.contains(&d.width) && VIDEO_DIMENSIONS.contains(&d.height);
+        let (width, height) = if window_fits {
+            (d.width, d.height)
+        } else {
+            DEFAULT_PLAYBACK_SIZE
+        };
         Self {
             capabilities: Default::default(),
             recording_config: Arc::new(RwLock::new(recording_config)),
-            width: d.width,
-            height: d.height,
+            width,
+            height,
         }
     }
 }
@@ -1019,24 +1057,48 @@ mod tests {
 
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     #[tokio::test]
-    async fn a_video_bitrate_outside_the_slider_is_refused_and_keeps_the_settings() {
+    async fn a_video_setting_out_of_range_is_refused_by_name_and_keeps_the_settings() {
         let config = ScreenshareConfig::default();
+        let error = |bitrate, framerate, height| {
+            let config = config.clone();
+            async move {
+                config
+                    .update_recording_config(
+                        "h264_nvenc".into(),
+                        "X11 Grab".into(),
+                        bitrate,
+                        framerate,
+                        height,
+                    )
+                    .await
+                    .unwrap_err()
+                    .message
+            }
+        };
         for bitrate in [0, 499_999, 10_000_001, u32::MAX] {
-            let refused = config
-                .update_recording_config(
-                    "h264_nvenc".into(),
-                    "x11grab".into(),
-                    bitrate,
-                    60,
-                    Some(720),
-                )
-                .await
-                .unwrap_err();
-
+            let message = error(bitrate, 60, Some(720)).await;
+            assert!(message.contains("bitrate must be"), "{bitrate}: {message}");
+        }
+        for framerate in [0, 241, u32::MAX] {
+            let message = error(4_000_000, framerate, None).await;
             assert!(
-                refused.message.contains("bitrate must be between"),
-                "{bitrate}: {}",
-                refused.message
+                message.contains("framerate must be"),
+                "{framerate}: {message}"
+            );
+        }
+        for height in [0, 16_385, u32::MAX] {
+            let message = error(4_000_000, 60, Some(height)).await;
+            assert!(message.contains("height must be"), "{height}: {message}");
+        }
+        // These are in range, so the settings get as far as a device this build cannot capture.
+        for (bitrate, framerate, height) in [
+            (500_000, 1, None),
+            (10_000_000, 240, Some(1)),
+            (4_000_000, 60, Some(16_384)),
+        ] {
+            assert_eq!(
+                error(bitrate, framerate, height).await,
+                "Invalid configuration"
             );
         }
         assert!(config.recording_config().await.is_none());
@@ -1066,6 +1128,57 @@ mod tests {
                 config.recording_config().await.unwrap().bitrate(),
                 loaded,
                 "stored as {stored}"
+            );
+        }
+    }
+
+    /// FFmpeg and ffplay refuse these values, and the settings page cannot show or change a
+    /// stored height or window size.
+    #[tokio::test]
+    async fn stored_screenshare_values_that_ffmpeg_refuses_are_replaced() {
+        let load = |framerate, capture_height, width, height| {
+            let stored = ScreenshareConfigDisk {
+                recording_config: Some(RecordingConfig {
+                    encoder: Encoder::H264Nvenc,
+                    device: Device::GdiGrab,
+                    bitrate: 4_000_000,
+                    framerate,
+                    height: capture_height,
+                }),
+                width,
+                height,
+            };
+            let bytes = stored.write_to_vec().unwrap();
+            ScreenshareConfig::from(ScreenshareConfigDisk::read_from_buffer(&bytes).unwrap())
+        };
+        for (stored, loaded) in [(0, 1), (1, 1), (120, 120), (240, 240), (u32::MAX, 240)] {
+            let recording = load(stored, None, 1280, 720).recording_config().await;
+            assert_eq!(recording.unwrap().framerate(), loaded, "stored as {stored}");
+        }
+        for (stored, loaded) in [
+            (Some(0), None),
+            (Some(1), Some(1)),
+            (Some(16_384), Some(16_384)),
+            (Some(16_385), None),
+            (Some(u32::MAX), None),
+            (None, None),
+        ] {
+            let recording = load(60, stored, 1280, 720).recording_config().await;
+            assert_eq!(recording.unwrap().height(), loaded, "stored as {stored:?}");
+        }
+        for (stored, loaded) in [
+            ((1, 1), (1, 1)),
+            ((16_384, 16_384), (16_384, 16_384)),
+            ((0, 720), (1280, 720)),
+            ((1280, 0), (1280, 720)),
+            ((16_385, 900), (1280, 720)),
+            ((1600, u32::MAX), (1280, 720)),
+        ] {
+            let config = load(60, None, stored.0, stored.1);
+            assert_eq!(
+                (config.width, config.height),
+                loaded,
+                "stored as {stored:?}"
             );
         }
     }
