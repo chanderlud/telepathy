@@ -1,0 +1,306 @@
+---
+title: Mutation and stress campaign, rooms, directory and runtime
+date: 2026-12-27
+module: telepathy-core
+tags: [mutation-testing, stress, rooms, room-dial-scheduler, session-directory, session-manager, frontend-events]
+problem_type: test-coverage
+---
+
+# Mutation and stress campaign: rooms, directory and runtime
+
+Base: `origin/master` a485f97b. Branch: `codex/msc-rooms`. Scope: `internal/room/`,
+`internal/directory/`, `internal/runtime/`, `internal.rs`, `internal/frontend_events.rs` and
+`internal/callbacks.rs` in `rust/telepathy-core/src/`, with their unit tests and the `room/`,
+`runtime/` and `frontend/` integration tests.
+
+## Findings
+
+| ID | Kind | Severity | Status | One line |
+|---|---|---|---|---|
+| MS-ROOMS-01 | Bug | High | Fixed | `shutdown()` waits forever for a room that was published between two manager lifetimes. Confirms room-2-2 |
+| MS-ROOMS-02 | Bug | High | Fixed | A room member that comes online more than about a minute after the other is never dialed |
+| MS-ROOMS-03 | Bug | Medium | Fixed | Absent members can keep a reachable member of a large room waiting for its first dial for half an hour or longer |
+| MS-ROOMS-04 | Bug | Medium | Fixed | A contact that was being dialed for a room shows as connecting forever once the user leaves |
+| MS-ROOMS-05 | Bug | Low | Fixed | A session that leaves a room drops the request to offer the next one. This is room_controller-4 |
+| MS-ROOMS-06 | Bug | Low | Fixed | The backoff for offering a room again never starts over |
+| MS-ROOMS-07 | Bug | Low | Fixed | A member ID that cannot be read is left out, and the user waits in another room |
+| MS-ROOMS-08 | Bug | Low | Fixed | A member listed twice cancels itself out of the room hash |
+| MS-ROOMS-09 | Missing test | Medium | Added | No test let a session worker panic |
+| MS-ROOMS-10 | Weak tests | Low | Improved | Mutants of the directory, the registry, the scheduler and the chat limits passed every test |
+| MS-ROOMS-11 | Weak test | Low | Fixed | The frame limit test built its own codec |
+| MS-ROOMS-12 | Flaky test | Low | Fixed | A room leg test waited for one of two events that race |
+| MS-ROOMS-13 | Flaky test | Low | Open | A relay test gives the relay ten seconds, which a starved machine can exceed |
+| MS-ROOMS-14 | Growth | Low | Suspected | Room joins and leaves pile up while the frontend answers nothing |
+
+### MS-ROOMS-01: a room published between two manager lifetimes holds shutdown forever
+
+**Location.** `TelepathyHandle::shutdown` in `internal.rs`, `Iteration::drain` in
+`runtime/manager/iteration.rs`, `RoomJoins::join` in `room/join.rs`.
+
+**Mechanism.** Shutdown cancels a join that is not published, waits for the manager and joins the room
+controllers. Only `Iteration::drain` ends a published room, through `reset_active`. A join does not
+belong to a manager lifetime and can publish after the drain of the one it started in. If the next
+lifetime is still setting up its endpoint at shutdown, it returns without a drain, and
+`join_controllers` waits for a controller that nobody told to end.
+
+**Trigger.** A join whose microphone is slow to open, a change of identity or a failed worker that ends
+the lifetime, and a shutdown while the relay is not reached yet.
+
+**Reproduction.** `a_room_published_between_two_manager_lifetimes_ends_at_shutdown`. Without the fix
+shutdown had not returned after 8 seconds. With it the test takes 0.4 seconds.
+
+**Fix.** 99956e91. [Write-up](../../solutions/runtime-errors/room-published-between-managers-holds-shutdown-2026-12-27.md).
+
+### MS-ROOMS-02: a member that comes online late is never dialed
+
+**Location.** `RoomDialScheduler::take_ready` in `runtime/room_dials.rs`.
+
+**Mechanism.** `dial_targets` lets only the member with the lower key dial. The scheduler stopped after
+ten failed dials. A member that is no contact of the other has no session, does not dial and is not
+dialed any more.
+
+**Trigger.** The member with the lower key joins first. The other one starts its app after the tenth
+dial, 51 seconds later when each dial fails at once.
+
+**Reproduction.** `room_retries_when_the_canonical_peer_starts_late` with its wait raised from 300 ms to
+100 seconds. Before the fix the tenth and last dial came after about 60 seconds, and neither side had a
+session 60 seconds after the second member started. With the fix it passes in 120 seconds. That run is
+too long for the suite, so `an_absent_member_is_dialed_at_the_longest_backoff_until_it_comes` guards it.
+
+**Fix.** a36d63ad. [Write-up](../../solutions/runtime-errors/room-member-that-joins-late-is-never-dialed-2026-12-27.md).
+
+**Why there is no limit.** The limit came with the scheduler in July (7f779641) to "bound the work for
+an unreachable peer". No measurement or incident is recorded for it. runtime-3 of the network race
+audit kept it and named the recovery it needs, which is that the peer dials or the user starts the
+session by hand. A room has neither.
+
+**What it costs.** A dial to a silent address was measured with a UDP socket that never answers. It
+sent 8 packets (9.6 KB) in 10 seconds and 14 packets (16.8 KB) in 30. iroh sends on every path it knows,
+so a member with a relay and two addresses costs about three times that.
+
+| Absent members | Dials per minute | Sent per minute and path | Longest wait of a member that comes online |
+|---|---|---|---|
+| 1 | 1.5 | 14 KB | 40 s |
+| 5 | 7.5 | 72 KB | 40 s |
+| 64 | 96 | 920 KB | 40 s |
+| 255, address known | 96 | 920 KB (123 kbit/s) | 160 s |
+
+These rates follow from the limits. A review ran the real scheduler for the largest room with 16
+members online and 239 away. Every member had its first dial after 140 seconds and nobody was dialed
+twice before that. Over ten minutes it made 976 dials, about 1.6 a second.
+
+A member that publishes no address is given up as soon as the lookup ends and looked up again after 30
+seconds. In a room with 255 of those that is about 500 lookups a minute. Before the fix the same rates
+applied to the first minute or so of a room.
+
+The effect on a phone's battery was not measured. A room keeps the microphone open and a connection to
+the relay, so the radio is in use with or without these dials.
+
+**What the app shows.** Each dial still reports `Connecting` and then `Inactive`. During a room the
+room's panel takes the place of the contacts list in both layouts (`home_page.dart`), so nothing
+flickers. After the room the last status is `Inactive` (MS-ROOMS-04).
+
+### MS-ROOMS-03: absent members keep a reachable one waiting
+
+**Location.** `RoomDialScheduler::take_ready`, `open_room_session` in `session/connect.rs`.
+
+**Mechanism.** Four dials ran at once. A dial to a member that does not answer runs for 30.0 seconds
+(measured), and the scheduler took the ready members in hash order. The first ones in that order were
+ready again after their short first backoffs and took the places again.
+
+**Trigger.** A room in which more members are away than there are places.
+
+**Reproduction.** `every_member_is_dialed_before_an_unreachable_one_is_dialed_again` failed with 28 of
+32 members still waiting for their first dial. With fair order alone,
+`a_member_of_the_largest_room_is_dialed_within_three_minutes` still had 231 of 255 waiting.
+
+**Fix.** 769c3b40 dials the member that has waited longest. 32018751 ends a room dial after 10 seconds
+and runs 16 at once. One round of 255 absent members takes 160 seconds, where four places of 30 seconds
+needed 32 minutes. A member that needs more than 10 seconds to answer is no longer reached.
+
+### MS-ROOMS-04: a contact stays "connecting" after the user leaves a room
+
+**Location.** `open_room_session` in `session/connect.rs`.
+
+**Mechanism.** The dial reports `Connecting`. A dial that leaving the room cancelled reported nothing
+more. `contact_widget.dart` shows its retry button only for an inactive contact.
+
+**Trigger.** Join a room with a contact that is offline, and leave while it is being dialed.
+
+**Reproduction.** `leaving_a_room_ends_the_connecting_status_of_a_member_still_being_dialed` waited 10
+seconds in vain for `Inactive`.
+
+`a_member_that_answers_after_the_user_left_ends_its_connecting_status` covers the other way in which a
+dial outlives its room. The member finishes its handshake while the room still closes the microphone.
+
+**Fix.** 130c8927. [Write-up](../../solutions/runtime-errors/contact-stays-connecting-after-leaving-a-room-2026-12-27.md).
+
+### MS-ROOMS-05 and MS-ROOMS-06: a rejoin can wait for the other member's longest backoff
+
+**Location.** The end of `room_handshake` in `session/room_handshake.rs`, `RoomDialScheduler::rearm`.
+
+**Mechanism.** Joining a room latches a request, with the room's generation, on the session of each
+member. A session that left its previous room took any latched request and its generation. The member
+with the lower key then has to offer the room, with a backoff per room that only grew. A member that
+had been away for a few minutes left it at 30 seconds, also after it had been admitted again.
+
+**Trigger.** Leave a room and join it again before the session has finished leaving. The window is
+short and needs two threads.
+
+**Reproduction.** Unit tests of both steps:
+`a_room_that_ends_discards_only_a_request_to_offer_itself` and
+`an_admission_starts_the_rearm_backoff_over`. The interleaving was not forced end to end.
+
+**Fix.** 91228b09 and cdb00de4. [Write-up](../../solutions/runtime-errors/room-leg-drops-the-next-rooms-trigger-2026-12-27.md).
+
+### MS-ROOMS-07 and MS-ROOMS-08: the core joined another room than it was given
+
+**Location.** `RoomJoins::join`, `room_hash` in `room/registry.rs` and its copy in `flutter/utils.rs`.
+
+**Trigger.** `telepathy-cli` passes `join_room` members on unchecked. The app checks the IDs and
+removes repeats, and always did, so in the app only a profile file that something else wrote can
+contain a repeat.
+
+**Reproduction.** `a_room_with_a_member_id_that_cannot_be_read_is_refused` got `Ok(Some(1))` for an
+empty ID. `a_member_listed_twice_does_not_change_the_room` got two different hashes.
+
+**Fix.** 618fcddd, 2c7e60b5 and ccd2e81d, which leaves one definition of the hash. Its value for lists
+without repeats is pinned. [Write-up](../../solutions/runtime-errors/room-with-an-altered-member-list-2026-12-27.md).
+
+### MS-ROOMS-09: a session worker that panics
+
+`a_session_that_panics_restarts_the_manager_and_every_session` lets the audio driver panic during the
+setup of an incoming call. The manager reports `Stopped`, `Failed`, `Starting` and `Active`, and a
+session with an uninvolved contact is replaced. The behaviour was right.
+
+### MS-ROOMS-10 and MS-ROOMS-11: tests that let mutants pass
+
+Added or changed, with what each now notices:
+
+- `only_the_latest_dial_speaks_for_a_peer_without_a_session`: every condition on dial and session status.
+- `a_start_that_waits_hears_of_a_removal_and_of_the_drain`: the wake-ups of `stop_peer` and `drain`.
+- `the_users_own_call_is_settled_by_any_session_but_a_replaced_one`: both conditions of `settle`.
+- `a_newer_candidate_owes_an_end_only_if_the_same_session_left_a_call_to_the_older`: what a newer
+  waiting connection inherits.
+- `a_removed_contact_takes_its_waiting_connection_with_it`, `a_joined_room_is_offered_on_the_sessions_of_its_members_only`.
+- `a_withdrawal_leaves_those_of_other_offers_and_peers_alone`, `an_offer_is_remembered_while_its_caller_can_still_send_it_again`, `a_peer_is_being_dialed_until_its_last_dial_lands`: the records in `continuity.rs`.
+- `an_unanswered_chat_may_reach_its_limits_and_overflows_past_them`: both limits, to the byte and the
+  message.
+- `a_member_dials_the_members_with_higher_keys_while_the_room_is_live`, `a_leg_that_is_not_the_pending_rooms_does_not_wait_for_its_plan`, `a_join_that_was_cancelled_or_lost_the_slot_is_never_published`: the room registry.
+- `reconciling_again_neither_postpones_a_redial_nor_repeats_a_rearm`: the scheduler between two ticks.
+- `session_codec_takes_the_largest_frame_and_refuses_a_longer_one_at_its_length`: the session's own
+  codec instead of one built in the test.
+- `a_microphone_that_fails_while_a_speaker_opens_still_ends_the_room`: room-2-1.
+- `a_forwarded_event_waits_for_the_frontend_to_answer_the_one_before`: the test it replaces held the
+  sender and not the frontend's answer, and never looked at the events.
+- `a_handle_answers_from_its_own_directory`, `a_status_is_told_exactly_when_the_directory_decides_so`, `only_the_live_directory_answers_for_rooms_and_public_operations`: the methods that forward to the directory's state.
+- `what_the_user_sets_reaches_the_audio_controls`: eleven public controls that no test reached.
+- `a_cancelled_join_returns_once_its_room_has_released_the_slot`, `only_a_task_that_panicked_ends_the_room`, `a_task_that_does_not_stop_is_given_up_and_aborted`.
+- `a_manager_that_cannot_start_waits_longer_after_each_failure`: without the waits a manager that cannot
+  start reports `Failed` without a pause.
+- `an_unanswered_prompt_pauses_the_peer_until_the_user_accepts_or_calls_it`, and a check that a retired
+  iteration stops counting as ready.
+
+### MS-ROOMS-12: a test that needs the slower of two events
+
+`the_later_leg_of_a_rejoined_member_is_retired_when_its_output_ends` closed a member's connection and
+waited for the log line of the output task's end. The session's leave can reach the controller first,
+which retires the leg as well and writes another line. The test failed twice in two isolated runs and
+once in a run of the base code, and passed in the baseline. It now checks the outcome and passed 20 of
+20 runs.
+
+### MS-ROOMS-13: a relay test with a fixed limit
+
+`relay_without_the_url_bound_handshake_is_refused_with_its_reason` waits ten seconds for the relay's
+refusal. It failed once at a load of about 100 on 20 cores with a build beside it, and passed 12 of 12
+runs in about 0.5 seconds each at a load of 45 to 60. Counted as an environment failure. The limit is not
+what the test is about, so it could go, but a longer one alone would hide a real delay.
+
+### MS-ROOMS-14: room events for a frontend that answers nothing
+
+Read, not reproduced. A `RoomJoin` or `RoomLeave` that the frontend has not answered is kept until the
+room ends (`emit_until` in `frontend_events.rs`). A member can join and leave as fast as one
+negotiation takes. It needs a frontend that has stopped, so the app is unusable by then, and leaving the
+room frees everything.
+
+## Older findings assessed again
+
+| Finding | Verdict |
+|---|---|
+| room_controller-4 | Fixed as MS-ROOMS-05. The `start_call` half was already gone. The mitigation was weaker than recorded, see MS-ROOMS-06 |
+| room-2-1 | Confirmed for a microphone error, left as it is. The driver opens a speaker inside one poll, so another `select!` arm would never run. The error ends the room when the driver returns, and a test now checks that |
+| room-2-2 | Fixed as MS-ROOMS-01 |
+
+## Candidates from the reading pass
+
+From `glm-protocol.md`, the ones in this scope.
+
+| Candidate | Verdict |
+|---|---|
+| 4, unreadable member strings | Confirmed. MS-ROOMS-07, and the repeats it mentions are MS-ROOMS-08 |
+| 6, a cancelled rejoin drops the previous publication | Refuted. It needs an installed room whose slot is free. `CallSlot::abandon` leaves a room's slot alone, and `finish` removes the room before it frees the slot, so a publication never displaces one. `stop_previous` is a safeguard that cannot run |
+| 7, no test for a worker panic | Confirmed. MS-ROOMS-09 |
+| Weak assertion 4 | Covered by MS-ROOMS-07 |
+| Weak assertion 6 | Covered by MS-ROOMS-09 |
+| Weak assertion 9, `settle` with no session left | Confirmed and covered, see MS-ROOMS-10 |
+| Weak assertion 12, timing after an admitted session drops at once | Confirmed and covered. `resets_retries_once_per_live_session_transition` and `reconciling_again_neither_postpones_a_redial_nor_repeats_a_rearm` check the five seconds to the millisecond |
+
+## Mutants
+
+cargo-mutants 27.1.0 listed 810 mutants of the base code. One build for each took 20 to 50 seconds, so
+all that compile together were built into one binary that selects one at run time. Slow probes in
+`call/slot.rs` and the media, video and Flutter tests were left out of the unit pass. The integration
+pass ran, for each mutant the unit tests missed, the tests of this area that reach it.
+
+| Base code | Mutants |
+|---|---|
+| Caught by unit tests | 325, and 30 more that hung |
+| Caught by integration tests | 174 |
+| Missed by both | 75, before the other areas' tests ran against them |
+| Reached by no integration test | 27, 8 of them in browser code |
+
+The other mutants do not compile or do not fit in one binary. Of the latter, four were built by hand.
+Three were caught. Deleting the desktop `kx_groups` passed the one integration test it was run against
+and is open. The 10 mutants of constants and 7 in conditions with `let` have not run.
+
+OPEN: the per-file table and the pass over the changed code. That pass was running when the machine
+stopped starting processes on 2026-12-28 at about 04:00 UTC, so none of its results are used here.
+
+Survivors of the base code that the new tests do not address, judged by reading:
+
+| Mutant | Verdict |
+|---|---|
+| `<` to `<=` in `should_keep_new_session` and `dial_targets` | Equivalent. A peer is never its own peer |
+| `<` to `<=` in `WithdrawnOffers::record` | Equivalent. `take_unsent` checks the age again |
+| `>` to `>=` before the manager's wait | Equivalent. The wait would be zero |
+| `PendingRoomJoinGuard::drop` and `abort_pending_room_joins` removed | Equivalent. A dropped sender also counts as not admitted |
+| `RoomPublication::stop_previous` removed | Unreachable, see candidate 6 |
+| `\|\|` to `&&` in the first two cancellation checks of `RoomController::drive` | Equivalent. The next step checks both tokens |
+| `teardown_pending` always false or weakened | Open. It needs a hang-up between two steps of the controller |
+| `\|\|` to `&&` in the cancellation checks of `serve` and `dial` | Open. Later checks seem to cover them |
+| Two conditions on admitted sessions in `reconcile_room_dials` | Open. No test tells them apart |
+| The guard for a superseded restart in `apply_network_settings` | Open. The test that should notice takes 30 seconds and was cut off at 20 |
+
+## Stress and random histories
+
+| Run | Result |
+|---|---|
+| Integration tests of rooms, runtime, frontend, contact removal and session lifecycle, `--stress-count 10 --retries 0 -j 4` | 10 of 10 rounds of 105 tests, 804 s |
+| All integration tests at f169ad51 | 354 of 354, 247 s. The base code had 345 of 345, 304 s |
+| Main suite, before the last test-only commits | 496 of 496, 45 s |
+| System tests for rooms, restarts and shutdown at 14468489, `run-privileged.sh` | 24 of 24, 63 s |
+| Random directory histories, 120 steps each with three peers | 3,000 and 60,000 histories without a missed wake-up or a session left running. With one wake-up removed the probe failed at history 7 |
+| `a_session_that_panics_restarts_the_manager_and_every_session` | 5 of 5 |
+| `the_later_leg_of_a_rejoined_member_is_retired_once_with_its_connection` and `a_microphone_that_fails_while_a_speaker_opens_still_ends_the_room` | 20 of 20 each |
+| `a_member_that_answers_after_the_user_left_ends_its_connecting_status` | 10 of 10, and 0 of 5 without the fix |
+| `a_cancelled_join_returns_once_its_room_has_released_the_slot`, `a_manager_that_cannot_start_waits_longer_after_each_failure` | 10 of 10 each |
+
+OPEN: the result of the random scheduler histories has to be read from its log.
+
+## Not covered
+
+- The browser build. `web_task` in `runtime/mod.rs` and the microphone check in `start_call_with_operation`
+  are not compiled here, so their mutants never ran.
+- The interleaving of MS-ROOMS-05 with two real clients.
+- Battery use and a real mobile network for MS-ROOMS-02.
+- A relay that is reached slowly during a room join, beyond what the frontend gate in MS-ROOMS-01 holds.

@@ -29,5 +29,7 @@ the same live session keep the attempt ID. When the leg drops, keep the
 existing reconnect backoff and leave the failure count at zero.
 
 The scheduler tests use injected timestamps. They cover repeated successful
-dials, the rising admission edge, a stale exit after the redial starts, and
-exhaustion when the member stays unreachable.
+dials, the rising admission edge and a stale exit after the redial starts.
+
+The failure cap itself is gone since 2026-12-27, see [why](room-member-that-joins-late-is-never-dialed-2026-12-27.md). The failure
+count still sets the backoff.
