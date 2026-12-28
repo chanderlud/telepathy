@@ -33,6 +33,8 @@ class _HeldPicker extends FilePickerPlatform {
   /// Resolves the open picker with [file].
   void choose(PlatformFile file) => _picked.complete(file);
 
+  void fail(Object error) => _picked.completeError(error);
+
   @override
   Future<PlatformFile?> pickFile({
     String? dialogTitle,
@@ -208,10 +210,10 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('Grace Hopper'), findsOneWidget);
 
-      picker.choose(_PathlessFile());
+      picker.fail(StateError('The picker lost its window'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Failed to load file'), findsNothing,
+      expect(find.text('Failed to load attachment'), findsNothing,
           reason: 'the failure belongs to the earlier call');
     });
   });
@@ -228,6 +230,16 @@ void main() {
       chat = ChatStateController(FakeSoundPlayer(), calls);
       input = ChatInputController(
           chatStateController: chat, focusNode: FocusNode());
+    });
+
+    test('a file without a path, as browsers report it, is attached', () async {
+      switchCall(calls, _ada);
+      final Future<void> picking = input.chooseFile();
+
+      picker.choose(_PathlessFile());
+      await picking;
+      expect(chat.attachments.single.$1, startsWith('photo'));
+      expect(chat.attachments.single.file, isNull);
     });
 
     test('a file chosen during the call it was picked in is attached',

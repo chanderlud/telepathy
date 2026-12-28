@@ -1,3 +1,13 @@
+// flutter_rust_bridge gives its channels the same names in every tab, and a tab that
+// received another's messages would use their pointers in its own memory. Rust opens the
+// channels again under the names they already have.
+const tabSuffix = `_${crypto.randomUUID()}`;
+window.BroadcastChannel = class extends BroadcastChannel {
+    constructor(name) {
+        super(name.startsWith('__frb_') && !name.endsWith(tabSuffix) ? name + tabSuffix : name);
+    }
+};
+
 window.addEventListener('flutter-first-frame', () => {
     const loader = document.getElementById('telepathy-loader');
     loader.classList.add('is-hidden');
