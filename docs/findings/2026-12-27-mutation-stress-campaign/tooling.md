@@ -18,9 +18,10 @@ was only read. Since the restart of 2026-12-28 its users can make namespaces. Th
 pass ran that launcher, its tests and the mutants of the harness as the normal user.
 Nothing for Android, iOS, macOS or Windows was built or run.
 
-The record has two parts. The sections up to [Second pass](#second-pass) describe the
+The record has three parts. The sections up to [Second pass](#second-pass) describe the
 first pass at `f5002e63`. They are kept as written, apart from the status of a finding
-that the second pass closed. The table of findings covers both passes.
+that a later part closed. [After the merge](#after-the-merge) answers two reviews of the
+merged campaign code. The table of findings covers all three.
 
 ## Findings
 
@@ -76,12 +77,15 @@ that the second pass closed. The table of findings covers both passes.
 | MS-TOOLING-48 | Bug | Low | `stop-command.sh` | After Ctrl-C a launcher waits 30 seconds for tests that have stopped | Fixed |
 | MS-TOOLING-49 | Weak test | - | `harness/scenario.py` | An `expect_absent` that stops at the first other line passes | Improved |
 | MS-TOOLING-50 | Weak test | - | `tests/test_namespace_runner.py` | The SIGINT cases of the launcher test fail under a pytest that ignores SIGINT | Improved |
+| MS-TOOLING-51 | Bug | Medium | `telepathy-cli` `callbacks.rs` | Session statuses, call states and accept prompts queue without a bound behind a stalled stdout | Fixed |
+| MS-TOOLING-52 | Bug | Low | `stop-command.sh` | A process that the tests of an interrupted launcher leave running outlives it | Fixed |
+| MS-TOOLING-53 | Bug | Low | `run-in-user-namespace.sh` | A `slirp4netns` that ignores SIGTERM holds the launcher for good | Fixed |
 
 Solution notes:
 [command lines](../../solutions/runtime-errors/cli-command-lines-read-the-wrong-way-2026-12-27.md) (01, 02, 03, 05, 21, 32),
-[output nobody reads](../../solutions/runtime-errors/cli-output-nobody-reads-2026-12-27.md) (04, 06, 07, 28),
+[output nobody reads](../../solutions/runtime-errors/cli-output-nobody-reads-2026-12-27.md) (04, 06, 07, 28, 51),
 [scenarios](../../solutions/conventions/system-test-scenarios-that-cannot-pass-by-accident-2026-12-27.md) (08 to 11, 17, 37, 42, 49) and
-[launchers and reports](../../solutions/workflow-issues/test-launchers-and-reports-under-interruption-2026-12-27.md) (13, 15, 18, 19, 24, 30, 31, 33 to 36, 38, 39, 46, 48).
+[launchers and reports](../../solutions/workflow-issues/test-launchers-and-reports-under-interruption-2026-12-27.md) (13, 15, 18, 19, 24, 30, 31, 33 to 36, 38, 39, 46, 48, 52, 53).
 
 ## Baseline
 
@@ -255,6 +259,9 @@ has read were delivered".
 The core abandons a peer's older unanswered session status when a newer one arrives, so a
 status that waited for its turn could disappear, and frontends and scenarios wait for
 single statuses. Command replies follow the frontend's own commands.
+
+Session statuses, call states and prompts were changed after the merge, see
+[MS-TOOLING-51](#ms-tooling-51-statuses-call-states-and-prompts-behind-a-stalled-stdout).
 
 ### MS-TOOLING-21: `--bind-address` and `TELEPATHY_BIND_ADDRESSES`
 
@@ -1339,3 +1346,201 @@ in the foreground.
   line that waits for the view is deleted. No case of the smoke tests is such a page.
 - The PowerShell and macOS installer scripts beyond the probe above, the Inno Setup
   script and every platform build, as in the first pass.
+
+## After the merge
+
+By then `codex/msc-tooling` pointed at the merged campaign code of calls, video, audio,
+rooms and tooling (`f6dd4068`). Two reviews of that code had points for this area.
+
+| Review | Point | Answer |
+|---|---|---|
+| Kimi, merged code | R1, the CLI answers statuses, prompts, ends of prompts and video events at once | MS-TOOLING-51, `224e1fe7`. Video events were held since `eb0d5b72`, which the reviewed merge did not contain |
+| GLM, late commits | GLM-LATE-03, a grandchild that ignores SIGTERM survives the launchers | MS-TOOLING-52, `cfbb1029` and `1204fc9c` |
+| GLM, late commits | GLM-LATE-04, the stop of `slirp4netns` has no bound | MS-TOOLING-53, `cfbb1029` |
+| GLM, late commits | `host-setup.md` has nothing for someone whose only account is root, and `docs/SYSTEM-TESTS.md` says that `test_user_namespace.py` runs the launcher as root | `780726b0` |
+| GLM, late commits | The solution note says the launcher kills the job "with everything below it" | True since `cfbb1029`, and the note says how |
+
+### MS-TOOLING-51: statuses, call states and prompts behind a stalled stdout
+
+Kimi's R1. MS-TOOLING-07 had held back statistics and video events and left these.
+
+**Mechanism.** For a frontend that has not answered, the core holds back what a peer can
+repeat without end: the next session status of a peer and the next `Connected`,
+`RoomJoin` or `RoomLeave` of a room, of which it keeps the latest, and a fourth accept
+prompt (MS-ROOMS-14, 20 and 21, `ae3f09cf`). The CLI answered each of these callbacks as
+soon as the line was in its queue. Behind a stdout that nobody reads the core so held
+nothing back, and a contact that connects and leaves, a room member that joins and leaves,
+or a caller that gives up and calls again filled the queue at its own pace.
+
+**Trigger.** A CLI whose reader has stopped reading, and a contact or a room member that
+repeats.
+
+**Reproduction.** Kimi delivered 128 statuses through the handler and the forwarder with
+nobody reading, and all 128 were answered and kept.
+`stalled_output_holds_back_statuses_room_states_and_prompts` fails on the old handler with
+"the core was told that events nobody has read were delivered".
+
+**Why the first pass left it, and why that no longer holds.** The core then abandoned an
+unanswered status of a peer for a newer one, so a status that waited in its handler could
+disappear. Since `ae3f09cf` a status that the frontend got is never taken back. Only the
+one that still waits in the core is replaced by a newer one, and a `Connecting` that a
+dial waits for never waits. A reader that is awake can lose a status only when two more
+of the same peer follow before the line of the first is written.
+
+**Fix.** `224e1fe7`. The handler of a session status, a call state and an accept prompt
+puts the line in the queue at once and answers when the writer has written it. The CLI
+then holds what the core gives a frontend that sleeps, which the
+[rooms record](rooms.md#what-a-peer-can-send-to-a-frontend-that-sleeps) lists.
+
+It does not use an output turn, as chat, statistics and video events do. With a turn the
+next event of a kind waits in its handler before it is queued, and the events behind it
+pass it. The scenario runner takes events from a queue in order and discards the ones it
+did not wait for, so a status that came out behind a call state it preceded in the core
+would fail scenarios. Queued at once, the lines keep the order of the core.
+
+**Still answered at once.** The end of a prompt, because the core emits one for each
+prompt it gave: at most three wait behind the lines of their prompts, and one more for a
+call that still rings. Manager states, which no peer causes. Replies follow the frontend's
+own commands, and nothing in the CLI holds one up:
+`an_event_nobody_has_read_delays_no_line_behind_it` queues a reply behind five unread
+events.
+
+**Checked with mutants.** Four changes to the handler, each applied by hand
+(`mut_r1.py`). A status, a call state or a prompt that is answered at once fails the first
+test. An event that waits for the line before it, as chat does, fails the second.
+
+**Scenarios.** `test_scenarios.py` through `run-privileged.sh` with eight workers and
+pytest's reruns off:
+
+| Run | Result |
+|---|---|
+| 3 iterations | 228 passed in 201 s |
+| 5 iterations, while Clippy built on the same machine | 380 passed in 335 s |
+| 3 iterations with `TELEPATHY_CLI_WORKER_THREADS=1`, where the writer shares its one thread with the core | 228 passed in 205 s |
+
+No scenario failed, so the change stays.
+
+**Not covered.** No test runs two CLIs with a reader that has stopped. The bound rests on
+the core's tests of a frontend that sleeps and on the CLI's tests of when it answers. The
+browser tests, whose CLI peers wait for statuses too, did not run, because the web build
+was deleted with the other build output after the second pass.
+
+### MS-TOOLING-52: a process that the tests leave running outlives an interrupted launcher
+
+GLM-LATE-03.
+
+**Mechanism.** `stop_command` sent SIGTERM to the launcher's job and looked at the
+processes below it only when the job still ran after the grace period. A job that ends at
+the signal takes the way to its children with it. A process it had started, and that
+ignores SIGTERM or never gets it, ran on after each of the three launchers had taken the
+services down and ended.
+
+**Trigger.** SIGINT or SIGTERM for a launcher whose tests have started a process that does
+not end with them.
+
+**Reproduction.** GLM's `orphan_grandchild.py`: exit 143 and "tests stopped" for each
+launcher, and the subshell alive afterwards.
+`test_launcher_kills_what_its_tests_leave_running` fails on the old launchers with "a
+process of the tests outlived the launcher".
+
+**Fix.** `cfbb1029`. `stop_command` notes the processes below the job before the signal,
+each with its start time from `/proc`. It waits for the job and for them, and after the
+grace period it kills the ones that are still the same process, with what the job has
+started since if the job still runs. The start time keeps the kill from a later process
+that got a noted pid. A process that has ended and that nobody has collected counts as
+ended.
+
+A process that the tests leave behind now costs an interrupted run the 30 seconds of the
+grace period, and the launcher prints "the tests had to be killed after 30 seconds." It
+gets the grace period because the launcher cannot tell a process that was left behind from
+one that is still cleaning up.
+
+**Also found.** The cleanup of `run-in-user-namespace.sh` made the gate file of the
+namespace before it stopped the namespace. A launcher whose `slirp4netns` had failed could
+so start the tests it was about to stop. The time for that was a few microseconds, and the
+look at the process tree made it 20 milliseconds:
+`test_namespace_launcher_whose_network_does_not_come_up_runs_no_tests` failed in two of
+its four cases with "tests started" in the log. The cleanup no longer makes the gate file.
+The shell that waits for it ends at SIGTERM. The second pass had sorted that line as
+equivalent among the survivors of the shell mutation, which was wrong.
+
+**Measured** with the real launcher as the normal user (`userns_interrupt.sh`):
+
+| Tests | Signal | Result | Left behind |
+|---|---|---|---|
+| Room scenarios, twelve CLIs | SIGTERM | exit 143 after 12.8 s | nothing |
+| The same | SIGINT | exit 130 after 12.7 s | nothing |
+| A command that ignores SIGTERM and SIGINT | SIGTERM | exit 143 after 18.1 s | nothing |
+| A command that ends at SIGTERM, and that has started a process in a session of its own that ignores it | SIGTERM | exit 143 after 41.9 s, with "the tests had to be killed after 30 seconds." | nothing, and that process is gone |
+
+The first three took 11.9, 11.6 and 17.1 seconds in the second pass.
+
+**Mutants.** `shmut.py` deleted each line of the new `stop-command.sh`. The first run left
+12 of 55 lines, two of them for want of a test: the walk up the process tree, without
+which only the children of the job are found, and the second look at a job that still
+runs. A third came from a change by hand: a process that has ended and that nobody
+collected counted as running. `1204fc9c` adds a process two levels below the tests, one
+that the tests start after the signal, and a test process that inherits the processes of
+the tests and does not collect them, as the first process of a container can. Each of the
+three mutants fails now (`stop-hand-mutants.log`). The run at `1204fc9c` leaves 10 of
+55 lines: eight `local` declarations, the last `return 1` of `job_is_running` (see
+MS-TOOLING-48) and the `wait` after the kill, which only collects a status.
+
+The same run on `run-in-user-namespace.sh` leaves 30 of 124 lines. They are the ones the
+second pass lists, without the two lines that the cleanup lost, and two more: the
+`sleep 0.05` in the wait for the namespace, which only makes that wait shorter, and the
+`set -e` behind the wait for the tests, which no failing line follows.
+
+One mutant by hand stays alive: a noted pid that is taken for the same process without
+its start time. No run can give a later process the pid of a noted one.
+
+**Not run.** A real `run-privileged.sh` was not interrupted. Its stop would pass the list
+of this new code to `sudo kill`, and the campaign starts nothing new as root. The tests
+run the same lines with a stand-in for `sudo`.
+
+### MS-TOOLING-53: a `slirp4netns` that ignores SIGTERM holds the launcher for good
+
+GLM-LATE-04.
+
+**Mechanism.** The cleanup of `run-in-user-namespace.sh` sent `slirp4netns` a SIGTERM and
+waited for it without a bound. Since MS-TOOLING-35 the cleanup ignores SIGINT and SIGTERM,
+so only SIGKILL ended such a launcher, and the services and the state folder stayed.
+
+**Trigger.** A `slirp4netns` that is stuck. The real one ends at SIGTERM.
+
+**Reproduction.** GLM's `slirp_hang.py`: the launcher was still in its cleanup 15 seconds
+after a SIGTERM and after a second one.
+`test_namespace_launcher_kills_a_slirp4netns_that_ignores_its_signal` ran into its 30
+seconds on the old launcher.
+
+**Fix.** `cfbb1029`. The launcher stops `slirp4netns` with `stop_command`, which now takes
+a name for its message: "slirp4netns had to be killed after 30 seconds." The message for
+the tests changed with it, from "the tests did not stop within 30 seconds and were
+killed."
+
+### The documents for MS-TOOLING-36
+
+`780726b0`. `host-setup.md` of the system-tests skill has a section for a machine whose
+only account is root, such as a new WSL distribution or a container: both launchers refuse
+root, so it makes a normal user with the Docker group and a sudoers file. `SKILL.md`
+points there for that case. The four commands were not run, because they need root.
+`docs/SYSTEM-TESTS.md` now says that `test_user_namespace.py` starts the launcher as the
+user in both cases, through `setpriv` when pytest is root.
+
+### Checks after the merge
+
+pytest ran with `-p no:rerunfailures` and nextest with `--retries 0`. Each launcher was
+started as the normal user in the foreground.
+
+| Check | Command | At | Result |
+|---|---|---|---|
+| CLI tests, ten times | `cargo nextest run -p telepathy-cli -j 6 --retries 0 --stress-count 10` | `1204fc9c` | 10 of 10 iterations, 58 tests each, 81 s |
+| Format | `cargo fmt --manifest-path rust/Cargo.toml --all --check` | `1204fc9c` | exit 0 |
+| Clippy | `cargo clippy --manifest-path rust/Cargo.toml -p telepathy-cli --all-targets --all-features` | `1204fc9c` | exit 0. One warning, for the import of `room_hash` in `telepathy-core/src/internal/room/mod.rs`, which only the `flutter` feature uses. It came with the merge and is not of this area |
+| Harness tests without root | `pytest` on every `tests/test_*.py` except the two scenario files, four workers | `1204fc9c` | 261 passed, 10 skipped in 48 s |
+| System tests, privileged | `system-tests/run-privileged.sh … pytest system-tests/tests --test-iterations 1`, eight workers | `1204fc9c` | 304 passed, 46 skipped in 101 s, exit 0 |
+
+The 46 skips of the privileged suite are 45 cases that start a launcher which refuses
+root, and the test of the privileged wrapper that must start as a user. The ten of the
+harness tests are the ones that need root. The commit after `1204fc9c` changes only the
+records.

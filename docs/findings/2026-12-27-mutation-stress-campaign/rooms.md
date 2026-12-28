@@ -397,6 +397,9 @@ to the new code were built by hand, and all are caught.
 | Statistics | None | One sample for a call. The collector waits for the answer |
 | Manager states | None. They follow from the user, the network or a fault of the core | The manager waits for the answer to `Starting` before it goes on |
 
+`telepathy-cli` answers a session status, a call state and a prompt once its line is written, so
+these bounds hold for its output queue too (MS-TOOLING-51).
+
 ## Older findings assessed again
 
 | Finding | Verdict |
