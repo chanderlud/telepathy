@@ -46,7 +46,7 @@ def test_debug_artifact_payload_includes_order_seed() -> None:
         failed=True,
         setup_report=report,
         call_report=report,
-        teardown_report=report,
+        teardown_error=None,
         funcargs={},
         order_seed="seed-alpha",
     )
@@ -204,7 +204,7 @@ def test_debug_artifact_payload_keeps_the_network_and_every_actor() -> None:
             failed=failed,
             setup_report=None,
             call_report=no_report,
-            teardown_report=SimpleNamespace(longreprtext="left a rule"),
+            teardown_error=OSError("left a rule"),
             funcargs=fixtures,
             order_seed="seed-alpha",
         )
@@ -220,7 +220,7 @@ def test_debug_artifact_payload_keeps_the_network_and_every_actor() -> None:
     )
 
     transcript = lambda name: {"stdout": [{"type": "ready", "name": name}], "stderr": [name]}
-    assert failed["reports"] == {"setup": "", "call": "", "teardown": "left a rule"}
+    assert failed["reports"] == {"setup": "", "call": "", "teardown": "OSError: left a rule\n"}
     assert failed["profile"] == {
         "name": "wan", "delay_ms": 80, "jitter_ms": 20, "loss_pct": 0.2, "burst_loss": False,
         "seed": 101,

@@ -187,10 +187,10 @@ def test_session_reports_every_failure_and_keeps_its_evidence(tmp_path: Path) ->
     assert stat.S_IMODE(artifacts.stat().st_mode) == 0o700
     debug = _debug_files(tmp_path)
     kept = {name.split("[")[0]: files for name, files in debug.items()}
-    assert set(kept) == {"test_fails", "test_passes_on_the_second_attempt", "test_setup_fails"}
     assert {name: len(files) for name, files in kept.items()} == {
         "test_fails": 3,
         "test_passes_on_the_second_attempt": 1,
+        "test_leaves_a_cli_running": 3,
         "test_setup_fails": 3,
     }
     failure = kept["test_fails"][0]
@@ -203,6 +203,62 @@ def test_session_reports_every_failure_and_keeps_its_evidence(tmp_path: Path) ->
         "stderr": ["opening the microphone"],
     }
     assert "no namespace" in kept["test_setup_fails"][0]["reports"]["setup"]
+
+
+TEARDOWN_TESTS = """
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from harness.process import CliProcess
+
+HERE = Path(__file__).parent
+
+
+@pytest.fixture
+async def room_cli_three():
+    cli = CliProcess(str(HERE / "cli"), None, 0, ["127.0.0.1"])
+    await cli.start()
+    await cli.expect_event(lambda event: event["type"] == "ready", 10)
+    yield SimpleNamespace(actors={"carol": cli})
+    await cli.terminate()
+    raise RuntimeError("a forwarding rule is left")
+
+
+async def test_room_whose_teardown_fails(room_cli_three):
+    pass
+
+
+async def test_leaves_a_cli_running():
+    await CliProcess(str(HERE / "cli"), None, 0, ["127.0.0.1"]).start()
+"""
+
+
+def test_failure_in_teardown_keeps_its_evidence(tmp_path: Path) -> None:
+    """Both tests pass their call. A fixture cannot see what fails after it."""
+    (tmp_path / "test_teardown.py").write_text(TEARDOWN_TESTS, encoding="utf-8")
+    cli = tmp_path / "cli"
+    cli.write_text(FAKE_CLI, encoding="utf-8")
+    cli.chmod(0o755)
+
+    result = _run_session(tmp_path, "--test-iterations", "1", "-p", "no:rerunfailures")
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    debug = {name.split("[")[0]: files for name, files in _debug_files(tmp_path).items()}
+    assert set(debug) == {"test_room_whose_teardown_fails", "test_leaves_a_cli_running"}, output
+    [room] = debug["test_room_whose_teardown_fails"]
+    assert room["failed"] is True
+    assert room["reports"]["call"] == ""
+    assert "RuntimeError: a forwarding rule is left" in room["reports"]["teardown"]
+    assert room["room_cli_three"]["carol"] == {
+        "stdout": [{"kind": "event", "type": "ready", "version": "zoë"}],
+        "stderr": ["opening the microphone"],
+    }
+    [leak] = debug["test_leaves_a_cli_running"]
+    assert leak["failed"] is True
+    assert "CLI processes outlived their test and were killed" in leak["reports"]["teardown"]
 
 
 @pytest.mark.parametrize(("mode", "kept"), [("all", 2), ("failures", 0), ("none", 0)])

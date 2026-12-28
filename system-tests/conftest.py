@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sys
+import traceback
 from random import Random
 from datetime import UTC, datetime
 from pathlib import Path
@@ -139,6 +140,15 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
     order_seed = getattr(item.config, "_system_test_order_seed", None)
     if isinstance(order_seed, str):
         rep.user_properties.append((SYSTEM_TEST_ORDER_SEED_PROPERTY, order_seed))
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_teardown(item: pytest.Item) -> Any:
+    # A fixture would run before the teardown of the fixtures it was set up before, and
+    # could not see them fail.
+    outcome = yield
+    error = outcome.excinfo[1] if outcome.excinfo is not None else None
+    _record_test_artifacts(item, error)
 
 
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
@@ -307,7 +317,7 @@ def _build_debug_artifact_payload(
     failed: bool,
     setup_report: Any,
     call_report: Any,
-    teardown_report: Any,
+    teardown_error: BaseException | None,
     funcargs: dict[str, Any],
     order_seed: str | None,
 ) -> dict[str, Any]:
@@ -317,7 +327,9 @@ def _build_debug_artifact_payload(
         "reports": {
             "setup": getattr(setup_report, "longreprtext", ""),
             "call": getattr(call_report, "longreprtext", ""),
-            "teardown": getattr(teardown_report, "longreprtext", ""),
+            "teardown": "".join(traceback.format_exception(teardown_error))
+            if teardown_error is not None
+            else "",
         },
     }
 
@@ -336,6 +348,40 @@ def _build_debug_artifact_payload(
         payload[SYSTEM_TEST_ORDER_SEED_PROPERTY] = order_seed
 
     return payload
+
+
+def _record_test_artifacts(item: pytest.Item, teardown_error: BaseException | None) -> None:
+    config = item.config
+    save_mode = getattr(config, "_system_test_save_artifacts", "failures")
+    if save_mode == "none":
+        return
+
+    setup_report = getattr(item, "rep_setup", None)
+    call_report = getattr(item, "rep_call", None)
+
+    failed = teardown_error is not None or any(
+        report is not None and report.failed for report in (setup_report, call_report)
+    )
+    if save_mode == "failures" and not failed:
+        return
+
+    artifacts_root = getattr(config, "_system_test_artifacts_dir", SYSTEM_TEST_ROOT / "artifacts")
+    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    test_dir = artifacts_root / f"{_sanitize_nodeid(item.nodeid)}__{timestamp}"
+    test_dir.mkdir(parents=True, exist_ok=True)
+
+    payload = _build_debug_artifact_payload(
+        nodeid=item.nodeid,
+        failed=failed,
+        setup_report=setup_report,
+        call_report=call_report,
+        teardown_error=teardown_error,
+        funcargs=getattr(item, "funcargs", None) or {},
+        order_seed=getattr(config, "_system_test_order_seed", None),
+    )
+
+    payload_path = test_dir / "debug.json"
+    payload_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
 def _resolve_order_seed(config: pytest.Config) -> str | None:
@@ -365,46 +411,6 @@ def no_cli_outlives_its_test() -> Any:
             f"CLI processes outlived their test and were killed: pids {leftovers}",
             pytrace=False,
         )
-
-
-@pytest.fixture(autouse=True)
-def record_test_artifacts(request: pytest.FixtureRequest) -> Any:
-    yield
-
-    config = request.config
-    save_mode = getattr(config, "_system_test_save_artifacts", "failures")
-    if save_mode == "none":
-        return
-
-    setup_report = getattr(request.node, "rep_setup", None)
-    call_report = getattr(request.node, "rep_call", None)
-    teardown_report = getattr(request.node, "rep_teardown", None)
-
-    failed = any(
-        report is not None and report.failed
-        for report in (setup_report, call_report, teardown_report)
-    )
-    if save_mode == "failures" and not failed:
-        return
-
-    artifacts_root = getattr(config, "_system_test_artifacts_dir", SYSTEM_TEST_ROOT / "artifacts")
-    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    test_dir = artifacts_root / f"{_sanitize_nodeid(request.node.nodeid)}__{timestamp}"
-    test_dir.mkdir(parents=True, exist_ok=True)
-
-    funcargs = getattr(request.node, "funcargs", {})
-    payload = _build_debug_artifact_payload(
-        nodeid=request.node.nodeid,
-        failed=failed,
-        setup_report=setup_report,
-        call_report=call_report,
-        teardown_report=teardown_report,
-        funcargs=funcargs,
-        order_seed=getattr(config, "_system_test_order_seed", None),
-    )
-
-    payload_path = test_dir / "debug.json"
-    payload_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
 @pytest.fixture
