@@ -25,8 +25,8 @@ Findings: [MS-VIDEO-02 and MS-VIDEO-03](../../findings/2026-12-27-mutation-stres
 
 Every share a peer offers and stops causes two lifecycle events. A task hands them to the frontend one
 at a time, and the queue in front of it had no limit. A peer sends offers faster than a busy frontend
-takes the events. A test queued 1002 events in 0.3 seconds behind a frontend that had stopped
-answering.
+takes the events. A test offered and stopped 501 shares within 0.3 seconds behind a frontend that had
+stopped answering, and the core admitted the next one.
 
 A control that cannot be read ends the session it names. That covered running sessions and local
 offers. A remote offer whose player was still being prepared was missed, so the player was started

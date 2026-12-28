@@ -46,7 +46,7 @@ font that is added from memory.
 `overlay.rs` and `overlay/` need only a few crates. A small crate that includes them by symbolic link
 builds with `cargo xwin build --target x86_64-pc-windows-msvc` and runs under Wine and Xvfb. CI builds
 the Windows app and does not run its Rust tests, so run the tests in `overlay.rs` this way after a
-change to the overlay.
+change to the overlay. Give each test a process of its own. Two windows in one process fail now and then.
 
 ## Test coverage
 
