@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import http.server
 import json
@@ -119,7 +120,14 @@ def web_url(pytestconfig: pytest.Config, discovery: Discovery) -> Iterator[str]:
             f"{directory} is not a web build; run web/build_web.sh, then "
             "'flutter build web --debug --no-web-resources-cdn'"
         )
-    headers = _pages_headers(directory / "_headers", discovery.connect_sources())
+    headers = pages_headers(directory / "_headers", discovery.connect_sources())
+    with serve_pages(directory, headers) as url:
+        yield url
+
+
+@contextlib.contextmanager
+def serve_pages(directory: Path, headers: list[tuple[str, str]]) -> Iterator[str]:
+    """Serves the directory with these headers on a loopback port, and yields its URL."""
 
     class PagesHandler(http.server.SimpleHTTPRequestHandler):
         def end_headers(self) -> None:
@@ -141,7 +149,7 @@ def web_url(pytestconfig: pytest.Config, discovery: Discovery) -> Iterator[str]:
             thread.join()
 
 
-def _pages_headers(path: Path, connect_sources: list[str]) -> list[tuple[str, str]]:
+def pages_headers(path: Path, connect_sources: list[str]) -> list[tuple[str, str]]:
     scope, *lines = path.read_text(encoding="utf-8").strip().splitlines()
     if scope != "/*" or any(not line.startswith("  ") for line in lines):
         raise ValueError("Expected a single /* rule in the Pages _headers file")
