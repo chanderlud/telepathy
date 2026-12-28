@@ -577,8 +577,11 @@ def test_launcher_that_finds_the_lock_held_creates_nothing(tmp_path: Path, launc
     assert list((tmp_path / "artifacts").glob("run-*")) == []
 
 
+@pytest.mark.parametrize(("sent", "status"), [(signal.SIGTERM, 143), (signal.SIGINT, 130)])
 @pytest.mark.parametrize("launcher", ["run-privileged.sh", "browser/run.sh"])
-def test_terminated_launcher_stops_its_tests_and_cleans_up(tmp_path: Path, launcher: str) -> None:
+def test_terminated_launcher_stops_its_tests_and_cleans_up(
+    tmp_path: Path, launcher: str, sent: signal.Signals, status: int
+) -> None:
     """Bash runs a trap only once the foreground command has ended, so a launcher that
     waited for pytest in the foreground ignored the signal until the tests were done."""
     if launcher == "run-privileged.sh" and os.geteuid() == 0:
@@ -601,7 +604,7 @@ def test_terminated_launcher_stops_its_tests_and_cleans_up(tmp_path: Path, launc
         'exec "$@"',
     )
     for command in ("ip", "chown"):
-        _write_fake_command(commands / command, "exit 0")
+        _write_fake_command(commands / command, f'printf "{command} %s\\n" "$*" >> "{log}"')
     _write_fake_command(
         commands / "python3",
         'if [[ "$1" == *wait-for-discovery.py ]]; then exit 0; fi\n'
@@ -629,15 +632,23 @@ def test_terminated_launcher_stops_its_tests_and_cleans_up(tmp_path: Path, launc
             assert process.poll() is None, "the launcher exited before the tests started"
             time.sleep(0.05)
 
-        process.terminate()
-        status = process.wait(timeout=30)
+        process.send_signal(sent)
+        exit_status = process.wait(timeout=30)
     finally:
         process.kill()
         process.wait()
 
     lines = log.read_text(encoding="utf-8").splitlines()
-    assert status == 143
+    assert exit_status == status
     assert "tests stopped" in lines
+    assert list(tmp_path.glob("telepathy-*-tests-*")) == [], "the state folder is left"
+    if launcher == "run-privileged.sh":
+        # The host gets back what the launcher changed.
+        assert "ip addr del 100.64.0.1/32 dev lo" in lines
+        assert lines.index("sysctl -w net.ipv4.ip_forward=1") < lines.index(
+            "sysctl -w net.ipv4.ip_forward=0"
+        )
+        assert any(line.startswith("chown -R ") for line in lines)
     assert lines.index("tests stopped") < lines.index("docker compose -f "
         f"{Path(__file__).parents[1] / 'docker-compose.yml'} down")
 
