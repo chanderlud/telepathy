@@ -148,6 +148,61 @@ void main() {
         reason: 'the content makes room for the menu again');
   });
 
+  testWidgets('the menu slides in from the edge and out again',
+      (WidgetTester tester) async {
+    double menuLeft() => tester.getTopLeft(find.byType(SettingsMenu)).dx;
+    final ValueNotifier<double> width = ValueNotifier<double>(500);
+    addTearDown(width.dispose);
+    await _pumpSettingsPage(tester, maxWidth: 500, resizedTo: width);
+
+    await tester.tap(_menuButton);
+    await tester.pump();
+    expect(menuLeft(), lessThan(-150));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(menuLeft(), inExclusiveRange(-200, 0));
+    await tester.pumpAndSettle();
+    expect(menuLeft(), 0);
+
+    // It starts from outside again the next time.
+    await tester.tap(_menuButton);
+    await tester.pumpAndSettle();
+    await tester.tap(_menuButton);
+    await tester.pump();
+    expect(menuLeft(), lessThan(-150));
+    await tester.tap(_menuButton);
+    await tester.pumpAndSettle();
+
+    width.value = 700;
+    await tester.pump();
+    expect(menuLeft(), lessThan(-150));
+    await tester.pumpAndSettle();
+    expect(menuLeft(), 0, reason: 'a page that became wide shows its menu');
+  });
+
+  testWidgets('a wide page starts with its menu in place',
+      (WidgetTester tester) async {
+    await _pumpSettingsPage(tester, maxWidth: 700);
+    expect(tester.getTopLeft(find.byType(SettingsMenu)).dx, 0);
+    expect(tester.hasRunningAnimations, isFalse);
+  });
+
+  testWidgets('an open narrow menu takes the keyboard',
+      (WidgetTester tester) async {
+    await _pumpSettingsPage(tester, maxWidth: 500);
+    await _openMenu(tester);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
+
+    final BuildContext focused = FocusManager.instance.primaryFocus!.context!;
+    expect(
+        focused.findAncestorWidgetOfExactType<SettingsMenu>() ??
+            focused.findAncestorWidgetOfExactType<SettingsHeader>(),
+        isNotNull,
+        reason: 'Tab goes on from the menu');
+    expect(find.byType(SettingsMenu), findsOneWidget);
+  });
+
   testWidgets('menu items report selection and switch sections by keyboard',
       (WidgetTester tester) async {
     await _pumpSettingsPage(tester, maxWidth: 700);

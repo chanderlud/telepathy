@@ -299,21 +299,11 @@ class ContactWidgetState extends State<ContactWidget> {
                     semanticLabel: 'End call icon',
                     size: 32,
                   ),
-                  onPressed: () async {
-                    outgoingSoundHandle?.cancel();
-
-                    stateController.cancelCurrentStartOperation();
-                    if (!stateController.beginCallEnding()) return;
-                    await telepathy.endCall(callId: stateController.callId);
-                    stateController.endOfCall();
-
-                    List<int> bytes = await readSeaBytes('call_ended');
-                    otherSoundHandle = await playSoundEffect(
-                      player: player,
-                      bytes: bytes,
-                      sound: 'call-ended',
-                    );
-                  },
+                  onPressed: () => endCallOnScreen(
+                    stateController: stateController,
+                    telepathy: telepathy,
+                    player: player,
+                  ),
                 ),
               if (!active && !pending && online)
                 TpIconButton(

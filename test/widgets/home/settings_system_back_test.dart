@@ -217,6 +217,46 @@ void main() {
     expectBackOnHome();
   }, variant: android);
 
+  testWidgets('another section asks first too, and Cancel stays',
+      (WidgetTester tester) async {
+    await openSettingsPage(tester);
+    await showNetworking(tester);
+    await typeListenPort(tester, '40199');
+
+    await tester.tap(find.text('General'));
+    await settle(tester);
+    expect(find.text('Unsaved Changes'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await settle(tester);
+    expect(find.text('Use Custom Relays'), findsOneWidget);
+
+    await tester.tap(find.text('General'));
+    await settle(tester);
+    await tester.tap(find.text('Leave'));
+    await settle(tester);
+    expect(find.text('Primary Color'), findsOneWidget);
+    expect(find.text('Use Custom Relays'), findsNothing);
+  });
+
+  testWidgets('an answer that comes after Settings is gone changes nothing',
+      (WidgetTester tester) async {
+    await openSettingsPage(tester);
+    await showNetworking(tester);
+    await typeListenPort(tester, '40199');
+    final Element page = tester.element(find.byType(SettingsPage));
+    final Route<Object?> route = ModalRoute.of(page)!;
+
+    await tester.tap(find.text('General'));
+    await settle(tester);
+    route.navigator!.removeRoute(route);
+    await settle(tester);
+    await tester.tap(find.text('Leave'));
+    await settle(tester);
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('Ada Lovelace'), findsOneWidget);
+  });
+
   testWidgets(
       'the header back button still asks first with an unsaved listen port',
       (WidgetTester tester) async {

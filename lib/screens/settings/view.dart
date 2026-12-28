@@ -72,6 +72,7 @@ class SettingsPageState extends State<SettingsPage>
 
   @override
   void dispose() {
+    _searchController.dispose();
     _menuFocusNode.dispose();
     _animationController.dispose();
     super.dispose();
@@ -265,7 +266,7 @@ class SettingsPageState extends State<SettingsPage>
         (_key.currentState?.unsavedChanges ?? false)) {
       bool leave = await unsavedConfirmation(context);
 
-      if (!leave) {
+      if (!leave || !mounted) {
         return;
       }
     }
