@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -56,5 +57,22 @@ void main() {
 
     expect(loaded, <String>['assets/models/Hogwash.rnn']);
     expect(telepathy.models.single, <int>[7, 8, 9]);
+  });
+
+  test('the model chosen last is used, however long an earlier one loads',
+      () async {
+    final Completer<void> disk = Completer<void>();
+    stubRootBundle((String key) async {
+      await disk.future;
+      return ByteData.sublistView(Uint8List.fromList(<int>[7, 8, 9]));
+    });
+    final _ModelTelepathy telepathy = _ModelTelepathy();
+
+    final Future<void> slow = updateDenoiseModel('Hogwash', telepathy);
+    await updateDenoiseModel('Vanilla', telepathy);
+    disk.complete();
+    await slow;
+
+    expect(telepathy.models, <Uint8List?>[null]);
   });
 }

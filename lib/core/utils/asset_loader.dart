@@ -11,12 +11,16 @@ Future<List<int>> readAssetBytes(String assetName) async {
   return bytes;
 }
 
-Future<void> updateDenoiseModel(String? model, Telepathy telepathy) async {
-  if (model == null || model == 'Vanilla') {
-    await telepathy.setModel(model: null);
-    return;
-  }
+int _modelChoices = 0;
 
-  List<int> bytes = await readAssetBytes('models/$model.rnn');
-  await telepathy.setModel(model: Uint8List.fromList(bytes));
+/// Null and Vanilla select the built-in model. The one chosen last is used,
+/// even when an earlier one takes longer to load.
+Future<void> updateDenoiseModel(String? model, Telepathy telepathy) async {
+  final int choice = ++_modelChoices;
+  Uint8List? bytes;
+  if (model != null && model != 'Vanilla') {
+    bytes = Uint8List.fromList(await readAssetBytes('models/$model.rnn'));
+    if (choice != _modelChoices) return;
+  }
+  await telepathy.setModel(model: bytes);
 }

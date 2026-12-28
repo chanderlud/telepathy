@@ -112,39 +112,18 @@ Future<void> main(List<String> args) async {
   // read by the defaults.
   networkSettingsController.networkSettings = telepathy.networkSettings();
 
-  // The manager dials these contacts itself. It needs them before it starts, or
-  // a contact that connects early would be refused.
-  await telepathy.setIdentity(
-    key: profilesController.keypair,
-    contacts: profilesController.contacts.values
-        .map((Contact contact) => contact.pubClone())
-        .toList(),
+  await startBackend(
+    telepathy,
+    profiles: profilesController,
+    audioSettings: audioSettingsController,
+    preferences: preferencesController,
   );
-  await telepathy.startManager();
 
   final audioDevices = AudioDevices(telepathy: telepathy);
   audioDevices.addListener(() => audioSettingsController.rememberDeviceNames(
         inputDevices: audioDevices.inputDevices,
         outputDevices: audioDevices.outputDevices,
       ));
-
-  telepathy.setRmsThreshold(decimal: audioSettingsController.inputSensitivity);
-  telepathy.setInputVolume(decibel: audioSettingsController.inputVolume);
-  telepathy.setOutputVolume(decibel: audioSettingsController.outputVolume);
-  telepathy.setDenoise(denoise: audioSettingsController.useDenoise);
-  telepathy.setPlayCustomRingtones(
-      play: preferencesController.playCustomRingtones);
-  unawaited(telepathy.setInputDevice(
-      deviceId: audioSettingsController.inputDeviceId));
-  unawaited(telepathy.setOutputDevice(
-      deviceId: audioSettingsController.outputDeviceId));
-  await preferencesController.restoreCustomRingtone(telepathy);
-  telepathy.setEfficiencyMode(enabled: preferencesController.efficiencyMode);
-
-  if (audioSettingsController.denoiseModel != null) {
-    unawaited(
-        updateDenoiseModel(audioSettingsController.denoiseModel, telepathy));
-  }
 
   final InterfaceController interfaceController =
       InterfaceController(options: options);
@@ -169,4 +148,34 @@ Future<void> main(List<String> args) async {
       child: const TelepathyApp(),
     ),
   );
+}
+
+/// Gives [telepathy] the active profile, starts it, and hands it the settings
+/// that were stored in an earlier run.
+Future<void> startBackend(
+  Telepathy telepathy, {
+  required ProfilesController profiles,
+  required AudioSettingsController audioSettings,
+  required PreferencesController preferences,
+}) async {
+  // The manager dials these contacts itself. It needs them before it starts, or
+  // a contact that connects early would be refused.
+  await telepathy.setIdentity(
+    key: profiles.keypair,
+    contacts: profiles.contacts.values
+        .map((Contact contact) => contact.pubClone())
+        .toList(),
+  );
+  await telepathy.startManager();
+
+  telepathy.setRmsThreshold(decimal: audioSettings.inputSensitivity);
+  telepathy.setInputVolume(decibel: audioSettings.inputVolume);
+  telepathy.setOutputVolume(decibel: audioSettings.outputVolume);
+  telepathy.setDenoise(denoise: audioSettings.useDenoise);
+  telepathy.setPlayCustomRingtones(play: preferences.playCustomRingtones);
+  unawaited(telepathy.setInputDevice(deviceId: audioSettings.inputDeviceId));
+  unawaited(telepathy.setOutputDevice(deviceId: audioSettings.outputDeviceId));
+  await preferences.restoreCustomRingtone(telepathy);
+  telepathy.setEfficiencyMode(enabled: preferences.efficiencyMode);
+  unawaited(updateDenoiseModel(audioSettings.denoiseModel, telepathy));
 }
