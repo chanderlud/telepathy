@@ -316,8 +316,6 @@ class ChatStateController extends ChangeNotifier {
         text: rest,
         selection: TextSelection.collapsed(offset: rest.length),
       );
-    } else if (current == sentText) {
-      messageInput.clear();
     }
     notifyListeners();
   }

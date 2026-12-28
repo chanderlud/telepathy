@@ -295,6 +295,46 @@ void main() {
     expect(chat.attachments, isEmpty);
   });
 
+  test('the rest of a file is not read once its call has ended', () async {
+    bool cancelled = false;
+    final StreamController<List<int>> disk =
+        StreamController<List<int>>(onCancel: () => cancelled = true);
+    final Future<bool> adding = chat.addAttachment(
+        'scan.pdf', () => disk.stream,
+        generation: chat.callGeneration);
+    disk.add(_bytes('first page'));
+    await pumpEventQueue();
+    expect(cancelled, isFalse);
+
+    calls.endOfCall();
+    disk.add(_bytes('second page'));
+
+    expect(await adding, isTrue);
+    expect(cancelled, isTrue);
+    expect(chat.attachments, isEmpty);
+  });
+
+  test('files that are no images do not count as previews', () async {
+    await receive([
+      message('photos', attachments: [
+        for (int i = 0; i < 50; i++) ('photo-$i.png', _png),
+      ]),
+      message('papers', attachments: [
+        for (int i = 0; i < 10; i++) ('paper-$i.pdf', _bytes('page')),
+      ]),
+      message('one more', attachments: [('last.txt', _bytes('text'))]),
+    ]);
+    chat.messageSent(_sent('mine'), sentText: 'mine', sentAttachments: [
+      ('mine.png', _png, file: null),
+    ]);
+
+    expect(
+        chat.messages.first.attachments
+            .where((ChatAttachment photo) => photo.preview != null),
+        hasLength(49),
+        reason: '50 previews are kept, and one of them is the new image');
+  });
+
   test(
       'a call with another contact that follows without a pause starts a '
       'new chat', () async {
