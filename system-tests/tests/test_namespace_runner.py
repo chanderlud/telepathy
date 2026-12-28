@@ -1206,6 +1206,56 @@ def test_launcher_without_what_it_needs_says_so_and_touches_nothing(
     assert not (tmp_path / ".cache").exists(), "the lock was taken"
 
 
+@pytest.mark.parametrize("launcher", ALL_LAUNCHERS)
+def test_launcher_does_not_wait_for_tests_that_bash_lost_track_of(
+    tmp_path: Path, launcher: str
+) -> None:
+    """Bash can lose the end of a background job when a trap interrupts the wait for it,
+    as a Ctrl-C for the launcher and the tests alike does. It lists the job as running
+    from then on. That race cannot be forced, so this replaces "jobs" with one that never
+    forgets a job."""
+    _skip_if_launcher_refuses_root(launcher)
+    log = tmp_path / "log"
+    command, environment, _ = _launcher_that_logs(
+        tmp_path,
+        launcher,
+        f"""trap 'echo "tests stopped" >> "{log}"; exit 143' TERM\n"""
+        "while true; do sleep 0.1; done",
+    )
+    seen = tmp_path / "seen-jobs"
+    forgetful = tmp_path / "jobs.sh"
+    forgetful.write_text(
+        f'jobs() {{ builtin jobs "$@" >> "{seen}"; sort -u "{seen}"; }}\n', encoding="utf-8"
+    )
+    # The launcher counts its grace period in sleeps of one second.
+    _write_fake_command(
+        tmp_path / "commands" / "sleep",
+        f'if [[ "$1" == 1 ]]; then echo "waited a second" >> "{log}"; fi\nexec /bin/sleep 0.01',
+    )
+
+    with (tmp_path / "stderr").open("wb") as stderr:
+        process = subprocess.Popen(
+            command,
+            env=environment | {"BASH_ENV": str(forgetful)},
+            stdout=subprocess.DEVNULL,
+            stderr=stderr,
+        )
+    try:
+        _wait_for_line(process, log, "tests started")
+        process.send_signal(signal.SIGTERM)
+        exit_status = process.wait(timeout=30)
+    finally:
+        process.kill()
+        process.wait()
+
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert exit_status == 143
+    assert "tests stopped" in lines
+    assert lines.count("waited a second") < 30, "the launcher waited out its grace period"
+    assert "were killed" not in (tmp_path / "stderr").read_text(encoding="utf-8")
+    _nothing_is_left(tmp_path)
+
+
 def test_browser_launcher_without_a_command_shows_its_usage(tmp_path: Path) -> None:
     command, environment, log = _launcher_that_logs(tmp_path, "browser/run.sh")
 
