@@ -376,7 +376,6 @@ void main() {
     final _RecordingOverlay overlay = _RecordingOverlay();
     await _pumpOverlaySettings(tester, overlay, StateController());
 
-    // The corner covers a box of the smallest size, so the box moves first.
     await _drag(tester, _overlayBox, const Offset(-3000, -3000));
     await _drag(tester, _resizeCorner, const Offset(-3000, -3000));
 
@@ -386,6 +385,14 @@ void main() {
     // The box has a border of 2 px around the part that is measured here.
     expect(
         tester.getTopLeft(_overlayBox), preview.topLeft + const Offset(2, 2));
+
+    // Its top left part is clear of the corner, so it can still be moved.
+    await tester.dragFrom(tester.getTopLeft(_overlayBox) + const Offset(1, 1),
+        const Offset(50, 40),
+        kind: PointerDeviceKind.mouse);
+    await tester.pump();
+    expect(tester.getSize(_overlayBox), const Size(10, 10));
+    expect(tester.getTopLeft(_overlayBox).dx, greaterThan(preview.left + 40));
   }, variant: _windows);
 
   testWidgets('a color picked for the overlay reaches it and is kept',

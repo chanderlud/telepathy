@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' show max;
 
 import 'package:flutter/widgets.dart' hide Overlay;
 import 'package:provider/provider.dart';
@@ -153,8 +154,9 @@ class OverlayPositionWidgetState extends State<OverlayPositionWidget> {
                 ),
               ),
               Positioned(
-                left: _x + _width - 10,
-                top: _y + _height - 10,
+                // A small box keeps its top left half free to be dragged by.
+                left: _x + max(_width - 10, _width / 2),
+                top: _y + max(_height - 10, _height / 2),
                 child: GestureDetector(
                   onPanUpdate: _onResizeUpdate,
                   onPanStart: (_) {},
