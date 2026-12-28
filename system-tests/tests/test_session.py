@@ -244,3 +244,65 @@ def test_session_repeats_each_test_and_replays_the_order_of_a_seed(tmp_path: Pat
     refused = _run_session(tmp_path, "--test-iterations", "-1")
     assert refused.returncode != 0
     assert "--test-iterations must be >= 1" in refused.stdout + refused.stderr
+
+
+HANGING_SETUP_TESTS = """
+import asyncio
+
+import pytest
+
+from harness.topology import TopologyManager
+from tests import test_scenarios
+from tests.test_scenarios import topology
+
+PROFILE = test_scenarios.NETWORK_PROFILES[0]
+
+
+class HangingTopology(TopologyManager):
+    async def setup(self, num_clients, profile):
+        self.client_namespaces = ["ns-hang-cli-0"]
+        await asyncio.sleep(300)
+
+    async def teardown(self):
+        TEARDOWN
+
+
+@pytest.fixture(autouse=True)
+def hanging(monkeypatch):
+    monkeypatch.setattr(test_scenarios, "TopologyManager", HangingTopology)
+
+
+@pytest.mark.timeout(1)
+@pytest.mark.parametrize("profile", [PROFILE], ids=lambda profile: profile.name)
+async def test_call(topology, profile):
+    pass
+"""
+
+
+@pytest.mark.parametrize(
+    ("teardown", "cleanup"),
+    [
+        ("self.client_namespaces = []", "completed"),
+        ("raise OSError('ip is gone')", "failed: ip is gone"),
+    ],
+    ids=["teardown works", "teardown fails"],
+)
+def test_setup_that_times_out_keeps_its_evidence(
+    tmp_path: Path, teardown: str, cleanup: str
+) -> None:
+    (tmp_path / "test_hang.py").write_text(
+        HANGING_SETUP_TESTS.replace("TEARDOWN", teardown), encoding="utf-8"
+    )
+
+    result = _run_session(tmp_path, "--test-iterations", "1", "-p", "no:rerunfailures")
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    errors = list((tmp_path / "artifacts").glob("*/setup-error.txt"))
+    assert len(errors) == 1, output
+    folder = errors[0].parent
+    assert errors[0].read_text().strip(), "the setup error names no reason"
+    assert json.loads((folder / "topology-context.json").read_text())["namespaces"] == [
+        "ns-hang-cli-0"
+    ]
+    assert json.loads((folder / "cleanup.json").read_text()) == {"topology_teardown": cleanup}

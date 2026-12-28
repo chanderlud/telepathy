@@ -859,9 +859,12 @@ async def topology(
                 "network namespace privileges (CAP_NET_ADMIN / ip netns) are required"
             )
         yield manager
-    except Exception as error:
+    except pytest.skip.Exception:
+        raise
+    # A setup that times out is cancelled, and CancelledError is no Exception.
+    except BaseException as error:
         test_failed = True
-        setup_failure = str(error)
+        setup_failure = f"{type(error).__name__}: {error}"
         raise
     finally:
         call_report = getattr(request.node, "rep_call", None)
@@ -876,14 +879,16 @@ async def topology(
                     setup_failure, encoding="utf-8"
                 )
             await capture_live_topology_artifacts(manager, artifact_dir, iteration_id)
+        cleanup = "completed"
         try:
             await manager.teardown()
+        except BaseException as error:
+            cleanup = f"failed: {error}"
+            raise
         finally:
-            if artifact_dir is not None and (
-                test_failed or getattr(call_report, "failed", False)
-            ):
+            if artifact_dir is not None:
                 (artifact_dir / "cleanup.json").write_text(
-                    json.dumps({"topology_teardown": "completed"}), encoding="utf-8"
+                    json.dumps({"topology_teardown": cleanup}), encoding="utf-8"
                 )
 
 
@@ -942,7 +947,7 @@ async def cli_pair(
         )
 
         yield {"alice": alice, "bob": bob}
-    except Exception:
+    except BaseException:
         test_failed = True
         raise
     finally:
