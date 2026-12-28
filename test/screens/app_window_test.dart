@@ -23,6 +23,11 @@ import '../support/mock_app.dart';
 import '../support/parked_preferences.dart';
 import '../support/ringtone_files.dart';
 
+class _PreparedSwitch extends Fake implements PreparedIdentitySwitch {
+  @override
+  Future<void> commit() async {}
+}
+
 /// The mock backend, recording what the window asks of it.
 class _WindowTelepathy extends MockAppTelepathy {
   _WindowTelepathy({required super.stateController});
@@ -37,6 +42,14 @@ class _WindowTelepathy extends MockAppTelepathy {
 
   @override
   void resumeStatistics() => calls.add('resume');
+
+  @override
+  Future<PreparedIdentitySwitch> prepareIdentitySwitch(
+      {required List<int> targetKey,
+      required List<Contact> targetContacts}) async {
+    calls.add('prepare a switch');
+    return _PreparedSwitch();
+  }
 
   /// Holds the change to other network settings until it is completed.
   final Completer<void> restarting = Completer<void>();
@@ -452,6 +465,44 @@ void main() {
         expect(keychain.writes, 2, reason: 'each is written once');
       }, variant: phones);
     }
+
+    testWidgets(
+        'keep a switch of the profile in its turn when a phone app is left',
+        (WidgetTester tester) async {
+      final _SlowKeychain keychain = _SlowKeychain();
+      late final ProfilesController profiles;
+      await startApp(tester, settings: (MockApp app) async {
+        profiles =
+            _PresetProfiles(app.options, storage: keychain, sessionOnly: false);
+        profiles.profiles['work'] = Profile(
+          id: 'work',
+          nickname: 'Work',
+          peerId: 'peer-work',
+          keypair: List<int>.filled(ProfilesController.identityKeyLength, 2),
+          contacts: <String, Contact>{},
+          rooms: <String, Room>{},
+        );
+        return <SingleChildWidget>[
+          ChangeNotifierProvider<ProfilesController>.value(value: profiles),
+        ];
+      });
+      profiles.addRoom('Friday Retro', <String>['peer-ada']);
+      final Future<void> switched =
+          profiles.switchActiveProfile('work', telepathy: telepathy);
+      await tester.pump();
+      addTearDown(() => tester.binding
+          .handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      expect(telepathy.calls, isNot(contains('prepare a switch')),
+          reason: 'it takes several steps, and the new room comes first');
+
+      keychain.disk.complete();
+      await tester.pumpAndSettle();
+      await switched;
+      expect(profiles.activeProfile, 'work');
+    }, variant: phones);
 
     testWidgets('keep their turn when a desktop window loses the focus',
         (WidgetTester tester) async {
