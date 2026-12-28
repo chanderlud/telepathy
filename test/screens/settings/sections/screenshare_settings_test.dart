@@ -21,7 +21,7 @@ class _Capabilities extends Fake implements Capabilities {
   final List<String> captureDevices;
 
   @override
-  List<String> encoders() => ['h264'];
+  List<String> encoders() => ['h264', 'hevc'];
 
   @override
   List<String> devices() => captureDevices;
@@ -173,7 +173,16 @@ void main() {
     late _SavingConfig config;
     final Finder save = buttonOf(find.text('Save'));
 
-    Future<void> open(WidgetTester tester) async {
+    /// Opens the select showing [current] and picks [option].
+    Future<void> pick(
+        WidgetTester tester, String current, String option) async {
+      await tester.tap(buttonOf(find.text(current)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(option).hitTestable());
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> openPage(WidgetTester tester) async {
       SharedPreferencesAsyncPlatform.instance =
           InMemorySharedPreferencesAsync.empty();
       addTearDown(() => SharedPreferencesAsyncPlatform.instance = null);
@@ -187,10 +196,52 @@ void main() {
         providers: [ChangeNotifierProvider.value(value: settings)],
       );
       await tester.pumpAndSettle();
-      await tester.tap(buttonOf(find.text('30 FPS')));
+    }
+
+    /// The page with 60 FPS chosen, which is not saved yet.
+    Future<void> open(WidgetTester tester) async {
+      await openPage(tester);
+      await pick(tester, '30 FPS', '60 FPS');
+    }
+
+    testWidgets('carries every option changed since the page opened',
+        (tester) async {
+      await open(tester);
+      await pick(tester, 'h264', 'hevc');
+      await pick(tester, 'gdigrab', 'ddagrab');
+      await pick(tester, '60 FPS', '120 FPS');
+      final Rect slider = tester.getRect(findSlider());
+      await tester
+          .tapAt(Offset(slider.left + slider.width * 0.75, slider.center.dy));
+      await tester.pump();
+
+      await tester.tap(save);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('60 FPS').hitTestable());
-      await tester.pumpAndSettle();
+
+      final (encoder, device, bitrate, framerate, _) = config.saved.single;
+      expect((encoder, device, framerate), ('hevc', 'ddagrab', 120));
+      // Three quarters of the way from 0.5 to 10 Mbit/s.
+      expect(bitrate, closeTo(7625000, 200000));
+    });
+
+    for (final (String current, String option, (String, String) expected)
+        in <(String, String, (String, String))>[
+      ('h264', 'hevc', ('hevc', 'gdigrab')),
+      ('gdigrab', 'ddagrab', ('h264', 'ddagrab')),
+    ]) {
+      testWidgets('can start from a change of $current to $option',
+          (tester) async {
+        await openPage(tester);
+        expect(tester.getSemantics(save), isEnabledControl(false));
+
+        await pick(tester, current, option);
+        expect(tester.getSemantics(save), isEnabledControl(true));
+        await tester.tap(save);
+        await tester.pumpAndSettle();
+
+        expect(
+            config.saved.single, (expected.$1, expected.$2, 2000000, 30, null));
+      });
     }
 
     testWidgets('hands the chosen values to the backend and stores them',

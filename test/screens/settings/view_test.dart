@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -113,6 +114,40 @@ void main() {
     expect(find.byType(SettingsMenu), findsNothing);
   });
 
+  testWidgets('a page resized across the breakpoint keeps a usable menu',
+      (WidgetTester tester) async {
+    final ValueNotifier<double> width = ValueNotifier<double>(700);
+    addTearDown(width.dispose);
+    await _pumpSettingsPage(tester, maxWidth: 700, resizedTo: width);
+    expect(find.byType(SettingsMenu), findsOneWidget);
+
+    width.value = 500;
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsMenu), findsNothing,
+        reason: 'a page that became narrow closes its menu');
+    expect(tester.getTopLeft(find.text('Primary Color')).dx, lessThan(200));
+
+    await _openMenu(tester);
+    width.value = 700;
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsMenu), findsOneWidget);
+    expect(_menuButton, findsNothing);
+    await tester.tapAt(const Offset(850, 800));
+    await tester.pump();
+    expect(find.byType(SettingsMenu), findsOneWidget,
+        reason: 'the menu of a wide page stays');
+
+    width.value = 500;
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsMenu), findsNothing);
+
+    width.value = 700;
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsMenu), findsOneWidget);
+    expect(tester.getTopLeft(find.text('Primary Color')).dx, greaterThan(200),
+        reason: 'the content makes room for the menu again');
+  });
+
   testWidgets('menu items report selection and switch sections by keyboard',
       (WidgetTester tester) async {
     await _pumpSettingsPage(tester, maxWidth: 700);
@@ -171,6 +206,7 @@ Future<void> _pumpSettingsPage(
   WidgetTester tester, {
   required double maxWidth,
   FocusNode? outsideFocusNode,
+  ValueListenable<double>? resizedTo,
 }) async {
   final options = SharedPreferencesAsync();
   final audioSettingsController = AudioSettingsController(options: options);
@@ -181,10 +217,19 @@ Future<void> _pumpSettingsPage(
   await interfaceController.init();
   final telepathy = _FakeTelepathy();
 
+  // With [resizedTo] the page keeps its state while its width changes, as it
+  // does when the window is resized.
   final page = TestPage(
-    child: SettingsPage(
-      constraints: BoxConstraints(maxWidth: maxWidth, maxHeight: 900),
-    ),
+    child: resizedTo == null
+        ? SettingsPage(
+            constraints: BoxConstraints(maxWidth: maxWidth, maxHeight: 900),
+          )
+        : ValueListenableBuilder<double>(
+            valueListenable: resizedTo,
+            builder: (BuildContext context, double width, _) => SettingsPage(
+              constraints: BoxConstraints(maxWidth: width, maxHeight: 900),
+            ),
+          ),
   );
   final home = outsideFocusNode == null
       ? page

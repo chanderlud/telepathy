@@ -85,6 +85,29 @@ void main() {
     expect(profilesController.createdNames, isEmpty);
   });
 
+  testWidgets('a name that differs in case or outer spaces is a duplicate',
+      (WidgetTester tester) async {
+    final profilesController = FakeProfilesController()
+      ..addProfile(' Existing ');
+
+    await tester.pumpProfileSettings(profilesController: profilesController);
+    await tester.openCreateProfileDialog();
+    await tester.enterText(find.byType(EditableText), '  EXISTING ');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('A profile named "EXISTING" already exists.'),
+      findsOneWidget,
+    );
+
+    await tester.enterText(find.byType(EditableText), '   ');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('Profile name is required.'), findsOneWidget);
+    expect(profilesController.createdNames, isEmpty);
+  });
+
   testWidgets('a profile that cannot be saved is reported',
       (WidgetTester tester) async {
     final profilesController = FakeProfilesController()
