@@ -195,10 +195,14 @@ def _record_attempt(report: pytest.TestReport) -> None:
 def _failure_headline(report: pytest.TestReport) -> str:
     crash = getattr(report.longrepr, "reprcrash", None)
     message = getattr(crash, "message", None)
+    wanted = 0
     if not isinstance(message, str):
+        # xdist reports a worker that died as plain text. The platform of the worker comes
+        # first in it and what happened comes last.
         message = getattr(report, "longreprtext", "") or ""
+        wanted = -1
     lines = [line for line in message.strip().splitlines() if line.strip()]
-    headline = lines[0] if lines else "no failure message"
+    headline = lines[wanted] if lines else "no failure message"
     return f"{report.when}: {headline[:300]}"
 
 

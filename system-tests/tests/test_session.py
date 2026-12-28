@@ -256,9 +256,56 @@ def test_failure_in_teardown_keeps_its_evidence(tmp_path: Path) -> None:
         "stdout": [{"kind": "event", "type": "ready", "version": "zoë"}],
         "stderr": ["opening the microphone"],
     }
+    assert re.search(r"test_room_whose_teardown_fails\[\S+\] profile=none$", result.stdout, re.M)
     [leak] = debug["test_leaves_a_cli_running"]
     assert leak["failed"] is True
     assert "CLI processes outlived their test and were killed" in leak["reports"]["teardown"]
+
+
+DYING_WORKER_TESTS = """
+import os
+from pathlib import Path
+
+from harness.process import CliProcess
+
+HERE = Path(__file__).parent
+
+
+async def test_takes_its_worker_down():
+    cli = CliProcess(str(HERE / "cli"), None, 0, ["127.0.0.1"])
+    await cli.start()
+    await cli.expect_event(lambda event: event["type"] == "ready", 10)
+    with (HERE / "cli-pids").open("a") as pids:
+        pids.write(f"{cli.pid}\\n")
+    # As a worker that the kernel kills when the machine has no memory or no task left.
+    os.kill(os.getpid(), 9)
+
+
+def test_passes():
+    pass
+"""
+
+
+def test_worker_that_dies_is_a_failure_and_leaves_no_cli(tmp_path: Path) -> None:
+    (tmp_path / "test_dying.py").write_text(DYING_WORKER_TESTS, encoding="utf-8")
+    cli = tmp_path / "cli"
+    cli.write_text(FAKE_CLI, encoding="utf-8")
+    cli.chmod(0o755)
+
+    result = _run_session(tmp_path, "--test-iterations", "1", workers=2)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    summary = json.loads((tmp_path / "artifacts" / "test-outcomes.json").read_text())
+    assert summary["counts"] == {"failed": 1, "passed": 1}, output
+    [died] = [test for test in summary["tests"] if test["outcome"] == "failed"]
+    assert "test_takes_its_worker_down" in died["nodeid"]
+    # The test gets its two further attempts on new workers.
+    assert died["failed_attempts"] == 3
+    assert all("crashed while running" in reason for reason in died["failure_reasons"]), died
+    clis = [int(pid) for pid in (tmp_path / "cli-pids").read_text().split()]
+    assert len(clis) == 3
+    assert not any(map(_is_running, clis)), "a CLI outlived its worker"
 
 
 @pytest.mark.parametrize(("mode", "kept"), [("all", 2), ("failures", 0), ("none", 0)])
