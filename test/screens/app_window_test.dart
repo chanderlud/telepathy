@@ -18,6 +18,7 @@ import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/models/index.dart';
 
+import '../support/fake_contact.dart';
 import '../support/mock_app.dart';
 import '../support/parked_preferences.dart';
 import '../support/ringtone_files.dart';
@@ -372,6 +373,54 @@ void main() {
       await tester.pump();
       expect(keychain.records.values.single, contains('Compilers 101'));
     }, variant: phones);
+
+    final FakeContact ines =
+        FakeContact(id: 'peer-ines', contactNickname: 'Inês Álvarez');
+    final Room compilers = Room(
+        id: 'compilers',
+        peerIds: <String>['peer-grace'],
+        nickname: 'Compilers 101');
+    final Map<String, void Function(ProfilesController profiles)> edits =
+        <String, void Function(ProfilesController profiles)>{
+      'a changed contact': (ProfilesController profiles) =>
+          unawaited(profiles.saveContact(ines, telepathy: telepathy)),
+      'a removed contact': (ProfilesController profiles) =>
+          profiles.removeContact(ines),
+      'a removed room': (ProfilesController profiles) =>
+          profiles.removeRoom(compilers),
+      'a renamed room': (ProfilesController profiles) {
+        compilers.nickname = 'Compilers 102';
+        unawaited(profiles.saveRooms());
+      },
+    };
+    for (final MapEntry(key: what, value: edit) in edits.entries) {
+      testWidgets('go out for $what when a phone app is left',
+          (WidgetTester tester) async {
+        final _SlowKeychain keychain = _SlowKeychain();
+        late final ProfilesController profiles;
+        await startApp(tester, settings: (MockApp app) async {
+          profiles = _PresetProfiles(app.options,
+              storage: keychain, sessionOnly: false);
+          profiles.contacts[ines.id()] = ines;
+          profiles.rooms[compilers.id] = compilers;
+          return <SingleChildWidget>[
+            ChangeNotifierProvider<ProfilesController>.value(value: profiles),
+          ];
+        });
+        profiles.addRoom('Friday Retro', <String>['peer-ada']);
+        edit(profiles);
+        await tester.pump();
+        expect(keychain.writes, 1, reason: 'the edit waits for the new room');
+        addTearDown(() => tester.binding
+            .handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+
+        expect(keychain.writes, 2);
+        keychain.disk.complete();
+        await tester.pump();
+      }, variant: phones);
+    }
 
     testWidgets('keep their turn when a desktop window loses the focus',
         (WidgetTester tester) async {
