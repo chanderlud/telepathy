@@ -12,7 +12,7 @@ Area `flutter` of the campaign of 2026-12-27. It covers every file under `lib/` 
 | Security | No security finding. Hostile text and file names from a peer were put through the chat (MS-FLUTTER-29) and stored data was damaged on purpose (MS-FLUTTER-12, 27, 48, 57 and 73). |
 | Tests | 611 passed and 2 skipped at the base. 1,128 passed at `872a9d45`, and 14 more in Chrome. Line coverage of the files under `lib/` that are not generated went from 6,112 of 6,788 lines (90.0%) to 6,807 of 7,057 (96.5%). |
 | Mutants | 5,021 mutants that are not styling values. 356 do not compile, 3,708 of the other 4,665 are caught (79%), and 957 are open. The first pass at the base caught 1,966 of 4,007 (49%). Every open mutant has a class and a reason below. |
-| Waiting for the owner | What to do with stored contacts and rooms that cannot be read. See the section on them. |
+| Accepted by the owner | Stored contacts and rooms that cannot be read are dropped by the next save. See the section on them. |
 
 The fixes are also described in two notes under `docs/solutions/`. [Flutter work that finishes after its page, its call or its turn](../../solutions/runtime-errors/flutter-work-outlives-its-page-call-or-turn-2026-12-27.md) covers the races. [Flutter boundaries, orderings and long names that no test reached](../../solutions/ui-bugs/flutter-boundaries-orderings-and-long-names-2026-12-27.md) covers the rest.
 
@@ -1263,7 +1263,7 @@ A reading pass before the campaign left five candidates for this area.
 
 ## Stored rooms and contacts that cannot be read
 
-This question came from the review of the rooms area. The behavior is as it was before the campaign, and what to do about it is a decision for the owner.
+This question came from the review of the rooms area. The behavior is as it was before the campaign. The owner accepted it on 2026-12-28, which is option 1 below.
 
 **What happens now.** A one-off probe on the current code with the real bridge gave this.
 
@@ -1303,4 +1303,4 @@ Nothing is left from the first part of the campaign. Its seven suspicions were c
 
 | Where | What | Why it is open |
 | --- | --- | --- |
-| `lib/controllers/profiles_controller.dart` | Stored contacts and rooms that cannot be read are dropped by the next save. | A decision for the owner. The options are in the section on them. |
+| `lib/controllers/profiles_controller.dart` | Stored contacts and rooms that cannot be read are dropped by the next save. | Accepted by the owner. See the section on them. |

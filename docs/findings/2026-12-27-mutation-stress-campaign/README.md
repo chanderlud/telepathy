@@ -72,7 +72,7 @@ On 2026-12-28 at about 04:00 UTC a run of the campaign broke `/dev` of the works
 ## Open
 
 - **MS-AUDIO-14.** On Windows a call ends when the default audio device changes. `cpal` 0.18.2 reports the change as an invalid stream, and its next release takes that back.
-- **Stored contacts and rooms that cannot be read.** The next save drops them, and the user is not told. The options are in [flutter.md](flutter.md), and the owner has to decide.
+- **Stored contacts and rooms that cannot be read.** The next save drops them, and the user is not told. The owner accepted this on 2026-12-28. [flutter.md](flutter.md) has the details.
 - **Chat of earlier calls.** Messages that the frontend has not answered stay when their call ends. The limit is for each call. This is what [SEC-049](../2026-12-19-security-audit/SEC-049-unanswered-chat-deliveries-survive-call-teardown.md) left open.
 - **Platforms.** Nothing ran on a real Windows, macOS, iOS or Android device. The overlay ran under Wine. The fixes for iOS audio (MS-AUDIO-09 and 12) and for settings on phones (MS-FLUTTER-70) come from the platforms' documentation and sources. Sound through headphones and Bluetooth on iOS needs a check on a device.
 - **Not covered.** Each record ends with what it could not cover.
