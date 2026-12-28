@@ -208,6 +208,9 @@ yet to apply the runtime configuration.
 #### `session_status`
 
 Emitted when a peer's connection state changes.
+The core gets its answer only once this line is written, and until then it keeps only
+the latest later status of that peer. A reader that falls behind gets fewer statuses
+instead of a growing queue.
 `peer` is the contact's peer ID string.
 `status` values:
 
@@ -221,6 +224,8 @@ Emitted when a peer's connection state changes.
 #### `call_state`
 
 Emitted when call state changes.
+The core gets its answer only once this line is written, and until then it keeps only
+the latest later `Connected` of a room and `RoomJoin` or `RoomLeave` of a member.
 `call_id` names the call or room the state belongs to. An accepted offer keeps the
 number its `accept_call_prompt` carried as `request_id`.
 `state` values:
@@ -272,6 +277,8 @@ The next video event is taken from the core only once this line is written.
 #### `accept_call_prompt`
 
 Emitted when an incoming call arrives and user confirmation is required.
+The core gets its answer only once this line is written. While three prompts wait for
+that, it holds the next one back and drops it if the caller gives up first.
 Respond with `accept_call` and the provided `request_id`:
 
 ```json

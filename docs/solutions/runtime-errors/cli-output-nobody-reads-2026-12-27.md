@@ -22,7 +22,7 @@ tags: [cli, stdout, backpressure, broken-pipe, exit-code]
 
 # Decide What the CLI Does When Nobody Reads Its Output
 
-Findings MS-TOOLING-04, 06, 07 and 28 in the [tooling record](../../findings/2026-12-27-mutation-stress-campaign/tooling.md). The earlier
+Findings MS-TOOLING-04, 06, 07, 28 and 51 in the [tooling record](../../findings/2026-12-27-mutation-stress-campaign/tooling.md). The earlier
 [SEC-045](../../findings/2026-12-19-security-audit/SEC-045-cli-stdout-backpressure-bypasses-the-core-chat-b.md)
 fix covered chat only.
 
@@ -35,6 +35,12 @@ fix covered chat only.
   frontend answers. A handler that answers after an unbounded send defeats that. Statistics
   and video events now carry an output turn, as chat does, and the next one waits in its
   handler until the line is written.
+- The core also holds back the next session status of a peer, the next state of a room
+  member and the fourth accept prompt until the frontend answers. The handler of a status,
+  a call state and a prompt queues its line at once and answers when the line is written.
+  An output turn would be wrong for these. A line that waits in its handler is passed by
+  the events behind it, and a scenario reads the events in order and discards the ones it
+  did not wait for.
 - Print a startup error with `writeln!` and ignore the result. `println!` panics on a
   closed stdout, and exit code 101 reads as a task limit in the system tests.
 - After a shutdown the CLI waits for its reader without a time limit, because a slow reader
@@ -47,6 +53,6 @@ fix covered chat only.
 
 ## Not changed
 
-Session statuses, call states and command replies still queue without a bound. The core
-abandons a peer's older session status when a newer one arrives, so holding one back would
-make statuses disappear that frontends and scenarios wait for.
+Command replies, manager states and the end of a prompt are still answered at once. A
+reply follows the frontend's own command, no peer causes a manager state, and the core
+emits one end for each prompt it has given.
