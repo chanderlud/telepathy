@@ -1280,12 +1280,15 @@ def test_launcher_kills_what_its_tests_leave_running(
             f"""trap 'echo "tests stopped" >> "{log}"; exit 143' TERM\n"""
             f'while [[ ! -s "{left_running}" ]]; do /bin/sleep 0.01; done\n'
         )
+        # Bash runs the trap at once in "wait", so the tests are gone right after the signal.
+        go_on = "wait"
     else:
         tests = f"trap '{leave_one_running}' TERM\n"
+        go_on = "while true; do /bin/sleep 0.1; done"
     command, environment, _ = _launcher_that_logs(
         tmp_path,
         launcher,
-        f'{tests}echo "ready for the signal" >> "{log}"\nwhile true; do /bin/sleep 0.1; done',
+        f'{tests}echo "ready for the signal" >> "{log}"\n{go_on}',
     )
     # The launcher counts its grace period in sleeps of one second.
     _write_fake_command(

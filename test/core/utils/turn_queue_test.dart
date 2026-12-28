@@ -130,6 +130,22 @@ void main() {
       expect(settled, isTrue);
     });
 
+    test('include the last one when an earlier one has already ended',
+        () async {
+      for (final String value in <String>['a', 'b', 'c']) {
+        unawaited(turns.add(() => write(value), mayStartEarly: true));
+      }
+      await pumpEventQueue();
+      await end('a');
+
+      turns.startWaiting();
+      expect(log, <String>['a starts', 'a ends', 'b starts', 'c starts']);
+
+      await end('b');
+      await end('c');
+      await turns.settled;
+    });
+
     test('are only those before one that has to wait', () async {
       unawaited(turns.add(() => write('a'), mayStartEarly: true));
       unawaited(turns.add(() => write('b'), mayStartEarly: true));
