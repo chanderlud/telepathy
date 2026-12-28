@@ -613,7 +613,14 @@ class _MemberChip extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(label, style: context.tp.type.caption),
+          Flexible(
+            child: Text(
+              label,
+              style: context.tp.type.caption,
+              overflow: TextOverflow.ellipsis,
+              maxLines: 1,
+            ),
+          ),
           const SizedBox(width: 4),
           SizedBox.square(
             dimension: 24,

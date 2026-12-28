@@ -333,6 +333,28 @@ void main() {
   });
 
   /// Opens [card] in a dialog the way the list header does.
+  testWidgets('a member with a very long name can be taken out of a room again',
+      (WidgetTester tester) async {
+    final Harness harness = await Harness.create();
+    final String name = 'Ada Lovelace, Countess of ' * 8;
+    harness.addContact(FakeContact(id: 'peer-ada', contactNickname: name));
+    await tester.pumpWidget(buildDialogApp(harness));
+    await tester.tap(find.text('Room'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull, reason: 'the select has the name');
+
+    await tester.tap(buttonOf(find.bySemanticsLabel('Add contact to room')));
+    await tester.pump();
+    expect(tester.takeException(), isNull, reason: 'the chip has the name');
+    final Finder remove = buttonOf(find.bySemanticsLabel('Remove $name'));
+    expect(tester.getRect(remove).right,
+        lessThanOrEqualTo(tester.getRect(find.byType(TpDialog)).right));
+
+    await tester.tap(remove);
+    await tester.pump();
+    expect(remove, findsNothing);
+  });
+
   Future<Harness> openInDialog(WidgetTester tester, String card) async {
     final harness = await Harness.create();
     await tester.pumpWidget(buildPageInShell(
