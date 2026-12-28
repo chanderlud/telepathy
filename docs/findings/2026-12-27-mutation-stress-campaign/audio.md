@@ -278,18 +278,33 @@ with a widget test. The Flutter area fixes it in `lib/`, and the page is wrong u
 
 **Mechanism.** The FFT resampler gives the sound out half a block late and keeps an incomplete
 last block. The player counted its position from the resampler's first frame and stopped at the
-last sample of the file.
+last sample of the file. It also took the length of the fades from the frames of the file, while
+the position counts those of the device.
 
 **Trigger.** Every shipped sound on a 48 kHz device, because they all have 44.1 kHz. From 44.1 to
 48 kHz a mono sound came 320 frames, or 6.7 ms, late. Of 9,600 samples, 208 more output frames
 were missing at the end, so 11 ms of the sound were not played. The fade-out was cut off, and in
-a sound of less than 0.7 s the fade-in was over before the sound began.
+a sound of less than 0.7 s the fade-in was over before the sound began. The unit of the fades
+matters most at rates far apart. From 8 to 192 kHz they were 24 times too short, and in the other
+direction 24 times too long.
 
-**Reproduction.** `player::tests::a_resampled_sound_keeps_its_fades_and_its_end` compares each
-frame with its expected level for three pairs of rates. It failed with 10,240 of 10,448 frames.
+**Reproduction.** `player::tests::a_sound_keeps_its_length_and_its_fades_at_every_rate` checks the
+exact length and the levels for both directions of the rate, mono and stereo, a sound shorter
+than a block and the device's own rate. The first version of this test failed with 10,240 of
+10,448 frames.
 
-**Fix.** `0d9ed079`. It also counts frames in `f64`, so a sound of more than 2^24 output frames,
-5.8 minutes at 48 kHz, has its fade-out again. This was a candidate below before.
+**Fix.** `0d9ed079` skips the delay and empties the resampler after the last sample. Kimi found two
+faults that it left, and measured both. `31c62f54` fixes them:
+
+- The resampler's last block was written whole, with silence after the end of the sound. 9,600
+  frames from 8 to 192 kHz gave 236,160 frames instead of 230,400, and 37 frames gave 5,760
+  instead of 888. The output now ends at the length of the sound, rounded up to a frame.
+- The fades still had the length of the file's frames, and the first test expected the same. They
+  now last a hundredth of the output.
+
+On the code before `31c62f54` the new test failed for every pair of different rates and passed at
+the device's own rate. Frames are counted in whole numbers now, so a sound of more than 2^24 output
+frames, 5.8 minutes at 48 kHz, has its fade-out again. That was a candidate below before.
 
 ### MS-AUDIO-19: a buffer error without a cause
 
@@ -367,7 +382,8 @@ above were made by hand. 65 are caught and one runs into the time limit. The las
 last chunk in the buffer that empties the resampler. It changes only input after the end of the
 sound, and the fade-out covers what the filter carries over. Two others survived at first. The
 closed stream in the blocking writer got a test, and the table of errors now checks that each
-text shows its cause.
+text shows its cause. After `31c62f54`, nine mutants of the length, the delay and the fades ran
+again: eight are caught, and the last one is this survivor.
 
 ## Mutants
 
@@ -506,6 +522,10 @@ The checks after the work on the [lines that no test ran](#lines-that-no-test-ra
 | Main suite | 25 s | 699 of 699, 2 skipped |
 | Core integration suite | 189 s | 408 of 408 |
 | New tests, `--stress-count 10`, in the audio crate, the core and its integration suite | 48 s | 10 of 10 rounds each |
+
+After `31c62f54`, also without retries: `cargo fmt` and Clippy as above, the main suite with 699 of 699
+and 2 skipped, the `media::` integration tests with 61 of 61, and 10 of 10 stress rounds of the 53
+player tests and the 2 ALSA sound tests.
 
 An earlier 50-times run failed seven times on a new test that assumed a volume change right
 after `play` could not reach that sound. The test was wrong and was corrected.
