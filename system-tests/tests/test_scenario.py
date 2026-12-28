@@ -587,52 +587,127 @@ async def test_unknown_actor_fails(step: dict) -> None:
     assert alice.sent == []
 
 
-# A scenario that checks nothing passes, so a misspelled key must not be skipped.
-@pytest.mark.parametrize(
-    "scenario",
-    [
-        {"name": "no steps"},
-        {"name": "empty", "steps": []},
-        {"name": "misspelled", "stpes": [{"actor": "alice", "send": {"cmd": "end_call"}}]},
+_END_CALL = {"cmd": "end_call"}
+_ACKED = {"ok": True}
+# Each scenario has a part that the runner would skip, with the problem it must name.
+_MALFORMED_SCENARIOS = {
+    "not a mapping": (["steps"], "it is not a mapping"),
+    "no steps": ({"name": "no steps"}, "it has no steps"),
+    "empty steps": ({"name": "empty", "steps": []}, "it has no steps"),
+    "steps that are no list": ({"steps": {"actor": "alice"}}, "it has no steps"),
+    "misspelled steps": (
+        {"stpes": [{"actor": "alice", "send": _END_CALL, "expect_ack": _ACKED}]},
+        "unknown key 'stpes'; it has no steps",
+    ),
+    "step that is not a mapping": (_steps("alice sends end_call"), "step 1 is not a mapping"),
+    "misspelled expect_event": (
         _steps({"actor": "alice", "expect_evnt": {"type": "call_state", "timeout": 1.0}}),
-        _steps({"actor": "alice", "send": {"cmd": "end_call"}, "expect_akc": {"ok": False}}),
-        _steps({"actor": "alice"}),
-        _steps({"actor": "alice", "expect_ack": {"ok": True}}),
+        "step 1 has unknown keys ['expect_evnt']",
+    ),
+    "misspelled expect_ack": (
+        _steps({"actor": "alice", "send": _END_CALL, "expect_akc": {"ok": False}}),
+        "step 1 has unknown keys ['expect_akc']",
+    ),
+    "step without an actor": (
+        _steps({"send": _END_CALL, "expect_ack": _ACKED}),
+        "step 1 names no actor",
+    ),
+    "step without an action": (_steps({"actor": "alice"}), "step 1 does nothing"),
+    "expect_ack without send": (
+        _steps({"actor": "alice", "expect_ack": _ACKED, "expect_event": {"type": "ready"}}),
+        "step 1 expects an ack without a send",
+    ),
+    "send_timeout without send": (
+        _steps({"actor": "alice", "send_timeout": 5.0, "expect_event": {"type": "ready"}}),
+        "step 1 expects an ack without a send",
+    ),
+    "send without expect_ack": (
+        _steps({"actor": "alice", "send": _END_CALL}),
+        "step 1 sends without an expect_ack",
+    ),
+    "event that is not a mapping": (
+        _steps({"actor": "alice", "expect_event": "ready"}),
+        "step 1 has an expect_event that is not a mapping",
+    ),
+    "misspelled event field": (
         _steps({"actor": "alice", "expect_event": {"type": "ready", "timeuot": 1.0}}),
+        "step 1 has unknown expect_event keys ['timeuot']",
+    ),
+    "misspelled absent field": (
         _steps({"actor": "alice", "expect_absent": {"tpye": "ready", "timeout": 0}}),
-        _steps({"concurrent": [{"actor": "alice", "expect_ack": {"ok": True}}]}),
+        "step 1 has unknown expect_absent keys ['tpye']",
+    ),
+    "concurrent without steps": (_steps({"concurrent": []}), "step 1 lists no concurrent steps"),
+    "concurrent step that is not a mapping": (
+        _steps({"concurrent": ["alice"]}),
+        "step 1 has a concurrent step that is not a mapping",
+    ),
+    "concurrent without send": (
+        _steps({"concurrent": [{"actor": "alice", "expect_ack": _ACKED}]}),
+        "step 1 has a concurrent step without ['send']",
+    ),
+    "concurrent without expect_ack": (
+        _steps({"concurrent": [{"actor": "alice", "send": _END_CALL}]}),
+        "step 1 has a concurrent step without ['expect_ack']",
+    ),
+    "concurrent with an event": (
         _steps(
-            {"concurrent": [{"actor": "alice", "send": {"cmd": "end_call"}, "expect_event": {}}]}
+            {
+                "concurrent": [
+                    {"actor": "alice", "send": _END_CALL, "expect_ack": _ACKED, "expect_event": {}}
+                ]
+            }
         ),
-        _steps({"sleep": 0, "actor": "alice", "send": {"cmd": "end_call"}}),
-        _steps({"actor": "alice", "send": {"cmd": "end_call"}}),
-        _steps({"concurrent": [{"actor": "alice", "send": {"cmd": "end_call"}}]}),
-    ],
-    ids=[
-        "no steps",
-        "empty steps",
-        "misspelled steps",
-        "misspelled expect_event",
-        "misspelled expect_ack",
-        "step without an action",
-        "expect_ack without send",
-        "misspelled event field",
-        "misspelled absent field",
-        "concurrent without send",
-        "concurrent with an event",
-        "sleep with a send",
-        "send without expect_ack",
-        "concurrent send without expect_ack",
-    ],
+        "step 1 has unknown concurrent keys ['expect_event']",
+    ),
+    "sleep with a send": (
+        _steps({"sleep": 0, "actor": "alice", "send": _END_CALL, "expect_ack": _ACKED}),
+        "step 1 has keys beside 'sleep'",
+    ),
+    "restart with a send": (
+        _steps({"restart_actor": "alice", "send": _END_CALL}),
+        "step 1 has keys beside 'restart_actor'",
+    ),
+    "two problems after a good step": (
+        _steps(
+            {"actor": "alice", "send": _END_CALL, "expect_ack": _ACKED},
+            {"actor": "alice"},
+            {"actor": "alice", "send": _END_CALL},
+        ),
+        "scenario is malformed: step 2 does nothing; step 3 sends without an expect_ack",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("scenario", "problem"), _MALFORMED_SCENARIOS.values(), ids=list(_MALFORMED_SCENARIOS)
 )
-async def test_scenario_with_a_part_the_runner_would_skip_fails(scenario: dict) -> None:
+async def test_scenario_with_a_part_the_runner_would_skip_fails(
+    scenario: object, problem: str
+) -> None:
     alice = _ScriptedActor()
     alice.emit({"type": "ready", "version": "0.1.0"})
 
-    with pytest.raises(AssertionError, match="scenario"):
+    with pytest.raises(AssertionError, match="scenario is malformed: ") as refused:
         await _run(scenario, alice=alice)
+
+    assert problem in str(refused.value)
     assert alice.sent == [], "nothing runs before the whole scenario is checked"
 
+
+async def test_scenario_may_carry_a_name_and_extension_keys() -> None:
+    alice = _ScriptedActor()
+
+    await _run(
+        {
+            "name": "anchors",
+            "x-shared-ack": {"ok": True},
+            "steps": [{"actor": "alice", "send": _END_CALL, "expect_ack": {"ok": True}}],
+        },
+        alice=alice,
+    )
+
+    assert alice.sent == [_END_CALL]
 
 
 async def test_expect_absent_step_covers_everything_since_the_last_awaited_event() -> None:
