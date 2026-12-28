@@ -781,6 +781,9 @@ void main() {
 
       await open();
       expect(tester.widget<EditableText>(port).readOnly, isTrue);
+      // A page that is left again before the save ends no longer shows it.
+      await tester.pumpWidget(const SizedBox());
+      await open();
       restart.complete();
       await tester.pumpAndSettle();
 
