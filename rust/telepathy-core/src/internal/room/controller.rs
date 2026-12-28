@@ -145,7 +145,6 @@ where
         let mut next_leg: u64 = 0;
         let mut peer_connections: HashMap<PublicKey, usize> = HashMap::new();
         let (stream_error_sender, mut stream_error_receiver) = unbounded_channel();
-        let mut stream_errors_open = true;
         let terminal_error = &mut workers.terminal_error;
         // Each per-peer output task reports its connection and leg here when it returns,
         // so that its entry is removed promptly.
@@ -223,9 +222,6 @@ where
             statistics.clone(),
         )));
 
-        if end_sessions.is_cancelled() || operation.is_cancelled() {
-            return RoomControllerOutcome::Silent;
-        }
         if self.teardown_pending() {
             return RoomControllerOutcome::Silent;
         }
@@ -242,33 +238,30 @@ where
                 _ = operation.cancelled() => {
                     break;
                 }
-                error = stream_error_receiver.recv(), if stream_errors_open => {
-                    if let Some(error) = error {
-                        // A leg can fail while its member leaves or reconnects.
-                        if error.is_retired() {
-                            info!(event = "room_retired_stream_error_ignored", ?error);
-                            continue;
-                        }
-                        let message = CallEndMessage::from_stream_error(&error).into_string();
-                        let remote_reason = error.remote_reason();
-                        // Each installed handshake owns the framed control writer, so terminal
-                        // commands preserve control-stream ordering without opening a new stream.
-                        for (connection_id, room_connection) in connections.iter() {
-                            if room_connection
-                                .terminal_sender
-                                .send(RoomControl::Goodbye(remote_reason))
-                                .is_err()
-                            {
-                                warn!(
-                                    event = "room_audio_error_goodbye_signal_failed",
-                                    connection.id = connection_id
-                                );
-                            }
-                        }
-                        outcome = RoomControllerOutcome::Notify { message };
-                        break;
+                Some(error) = stream_error_receiver.recv() => {
+                    // A leg can fail while its member leaves or reconnects.
+                    if error.is_retired() {
+                        info!(event = "room_retired_stream_error_ignored", ?error);
+                        continue;
                     }
-                    stream_errors_open = false;
+                    let message = CallEndMessage::from_stream_error(&error).into_string();
+                    let remote_reason = error.remote_reason();
+                    // Each installed handshake owns the framed control writer, so terminal
+                    // commands preserve control-stream ordering without opening a new stream.
+                    for (connection_id, room_connection) in connections.iter() {
+                        if room_connection
+                            .terminal_sender
+                            .send(RoomControl::Goodbye(remote_reason))
+                            .is_err()
+                        {
+                            warn!(
+                                event = "room_audio_error_goodbye_signal_failed",
+                                connection.id = connection_id
+                            );
+                        }
+                    }
+                    outcome = RoomControllerOutcome::Notify { message };
+                    break;
                 }
                 message = receiver.recv() => {
                     match message {
@@ -331,12 +324,6 @@ where
                                 Err(error) => {
                                     let _ = admission_sender.send(RoomJoinAdmission::Aborted);
                                     let reason = GoodbyeReason::AudioDeviceError;
-                                    if terminal_sender.send(RoomControl::Goodbye(reason)).is_err() {
-                                        warn!(
-                                            event = "room_audio_error_goodbye_signal_failed",
-                                            connection.id = connection_id
-                                        );
-                                    }
                                     for (installed_connection_id, room_connection) in connections.iter() {
                                         if room_connection
                                             .terminal_sender
