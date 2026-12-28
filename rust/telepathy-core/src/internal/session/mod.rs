@@ -683,6 +683,28 @@ mod tests {
     }
 
     #[test]
+    fn relay_identifier_puts_an_ipv6_address_in_brackets_only_before_a_port() {
+        let with_port: RelayUrl = "https://[2001:db8::7]:3340"
+            .parse()
+            .expect("valid relay URL with a port");
+        let without_port: RelayUrl = "https://[2001:db8::7]"
+            .parse()
+            .expect("valid relay URL without a port");
+
+        assert_eq!(relay_identifier(&with_port), "[2001:db8::7]:3340");
+        assert_eq!(relay_identifier(&without_port), "2001:db8::7");
+    }
+
+    #[test]
+    fn relay_identifier_of_a_url_without_a_host_is_unknown() {
+        let hostless: RelayUrl = "mailto:relay@example.com"
+            .parse()
+            .expect("a URL that names no host");
+
+        assert_eq!(relay_identifier(&hostless), "unknown");
+    }
+
+    #[test]
     fn a_room_that_ends_discards_only_a_request_to_offer_itself() {
         let session = session();
         session.notify_room_reconcile(7);

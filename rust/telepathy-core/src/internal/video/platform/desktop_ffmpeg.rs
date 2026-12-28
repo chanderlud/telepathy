@@ -1003,6 +1003,26 @@ mod tests {
         );
     }
 
+    /// A scaled capture is as wide as 16:9 makes it, which a height within the limit can
+    /// push past it.
+    #[test]
+    fn a_saved_height_whose_width_does_not_fit_is_rejected() {
+        let config = RecordingConfig {
+            height: Some(10_000),
+            ..recording_config()
+        };
+        let caps = Capabilities {
+            encoders: vec![config.encoder],
+            devices: vec![config.device.clone()],
+            ..Default::default()
+        };
+        let formats = [super::VideoMediaFormat::MpegTs(VideoCodec::H264)];
+        assert_eq!(
+            prepare_sender(&config, &caps, &formats),
+            Err(VideoUnavailable::ConfigurationUnavailable)
+        );
+    }
+
     #[test]
     fn desktop_duplication_scales_in_its_capture_graph() {
         let mut config = recording_config();

@@ -935,3 +935,277 @@ async fn aborted_preparation_drops_the_probe_without_submitting_a_start() {
         Err(tokio::sync::mpsc::error::TryRecvError::Empty)
     ));
 }
+
+/// The user gave the request up before the call took it up, so nothing is offered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_nobody_waits_for_offers_nothing() {
+    let mut call = Coordinator::connect().await;
+    let mut video = CallVideo::new(&call.state.video, &call.config, &call.local, idle_port());
+    let (result, outcome) = oneshot::channel();
+    drop(outcome);
+    let abandoned = VideoCommand::Start {
+        config: recording(),
+        descriptor: display(1920, 1080),
+        result,
+    };
+    video
+        .handle_command(call.peer, &mut call.control, abandoned)
+        .await
+        .unwrap();
+    assert!(call.lifecycle.try_recv().is_err(), "no session began");
+
+    let session_id = start(&mut video, call.peer, &mut call.control).await;
+    assert_eq!(
+        Coordinator::peer_receives(&call.remote, &mut call.peer_reads).await,
+        VideoControl::offer(session_id, display(1920, 1080)),
+        "the peer's first control is the offer of the share the user waits for"
+    );
+    drop(video);
+    call.state.teardown().await;
+    call.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_share_of_the_display_is_refused_while_the_first_is_offered() {
+    let mut call = Coordinator::connect().await;
+    let mut video = CallVideo::new(&call.state.video, &call.config, &call.local, idle_port());
+    start(&mut video, call.peer, &mut call.control).await;
+
+    let (result, outcome) = oneshot::channel();
+    let second = VideoCommand::Start {
+        config: recording(),
+        descriptor: display(1920, 1080),
+        result,
+    };
+    video
+        .handle_command(call.peer, &mut call.control, second)
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.await.unwrap(), VideoStartOutcome::AlreadyActive);
+    let phases: Vec<_> = std::iter::from_fn(|| call.lifecycle.try_recv().ok())
+        .map(|event| event.phase)
+        .collect();
+    assert_eq!(phases, [VideoPhase::Offering]);
+    drop(video);
+    call.state.teardown().await;
+    call.close().await;
+}
+
+/// The control stream is gone when the offer is to be written. The user hears that the
+/// share failed, and its session ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_whose_offer_cannot_be_sent_fails_and_ends_its_session() {
+    let mut call = Coordinator::connect().await;
+    let mut video = CallVideo::new(&call.state.video, &call.config, &call.local, idle_port());
+    call.local.close(0u32.into(), b"network lost");
+
+    let (result, outcome) = oneshot::channel();
+    let start = VideoCommand::Start {
+        config: recording(),
+        descriptor: display(1920, 1080),
+        result,
+    };
+    let sent = video
+        .handle_command(call.peer, &mut call.control, start)
+        .await;
+
+    assert!(
+        sent.is_err(),
+        "the call hears that its control stream failed"
+    );
+    assert_eq!(
+        outcome.await.unwrap(),
+        VideoStartOutcome::Failed(VideoTerminalReason::Failed)
+    );
+    let offering = call.lifecycle.recv().await.unwrap();
+    assert_eq!(offering.phase, VideoPhase::Offering);
+    assert_eq!(
+        terminal(&mut call.lifecycle, offering.identity.session_id)
+            .await
+            .terminal_reason,
+        Some(VideoTerminalReason::Failed)
+    );
+    drop(video);
+    call.close().await;
+}
+
+/// The user gives the request up while its offer is being made. The peer may read the
+/// offer, so it reads the end of the share as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_given_up_while_it_is_offered_is_withdrawn() {
+    let mut call = Coordinator::connect().await;
+    let mut video = CallVideo::new(&call.state.video, &call.config, &call.local, idle_port());
+    let (result, outcome) = oneshot::channel();
+    let start = VideoCommand::Start {
+        config: recording(),
+        descriptor: display(1920, 1080),
+        result,
+    };
+    {
+        // The offer waits for the sessions, which gives the user time to leave.
+        let sessions = call.state.video.sessions.lock().await;
+        let mut starting = Box::pin(video.handle_command(call.peer, &mut call.control, start));
+        assert!(futures_util::poll!(&mut starting).is_pending());
+        drop(outcome);
+        drop(sessions);
+        starting.await.unwrap();
+    }
+
+    let offer = Coordinator::peer_receives(&call.remote, &mut call.peer_reads).await;
+    let session_id = offer.session_id();
+    assert_eq!(offer, VideoControl::offer(session_id, display(1920, 1080)));
+    assert_eq!(
+        Coordinator::peer_receives(&call.remote, &mut call.peer_reads).await,
+        VideoControl::stop(session_id, VideoTerminalReason::Stopped)
+    );
+    assert_eq!(
+        terminal(&mut call.lifecycle, session_id)
+            .await
+            .terminal_reason,
+        Some(VideoTerminalReason::Stopped)
+    );
+    drop(video);
+    call.close().await;
+}
+
+/// Two stops of one share reach the call before its player has exited. One of them
+/// stopped it, and the peer hears of it once.
+#[tokio::test]
+async fn a_second_stop_of_a_share_that_is_still_ending_finds_nothing_to_stop() {
+    let mut call = Coordinator::connect().await;
+    let mut video = CallVideo::new(&call.state.video, &call.config, &call.local, idle_port());
+    let session_id = VideoSessionId::new();
+    let deadline = Instant::now() + VIDEO_NEGOTIATION_TIMEOUT;
+    assert_eq!(
+        admit(&mut video, session_id, deadline).await,
+        VideoControl::ready(session_id)
+    );
+
+    // Nothing between the two stops waits, so the player cannot exit before the second.
+    let (first_result, first) = oneshot::channel();
+    let (second_result, second) = oneshot::channel();
+    for result in [first_result, second_result] {
+        video
+            .handle_command(
+                call.peer,
+                &mut call.control,
+                VideoCommand::Stop { session_id, result },
+            )
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(first.await.unwrap(), VideoStopOutcome::Stopped);
+    assert_eq!(second.await.unwrap(), VideoStopOutcome::NotFound);
+    assert_eq!(
+        Coordinator::peer_receives(&call.remote, &mut call.peer_reads).await,
+        VideoControl::stop(session_id, VideoTerminalReason::Stopped)
+    );
+    let next = start(&mut video, call.peer, &mut call.control).await;
+    assert_eq!(
+        Coordinator::peer_receives(&call.remote, &mut call.peer_reads).await,
+        VideoControl::offer(next, display(1920, 1080)),
+        "the peer hears of the stop once"
+    );
+    drop(video);
+    call.state.teardown().await;
+    call.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_of_an_impossible_size_is_rejected_before_any_preparation() {
+    let mut call = Coordinator::connect().await;
+    let mut video = CallVideo::new(&call.state.video, &call.config, &call.local, idle_port());
+    let session_id = VideoSessionId::new();
+    let offer = VideoEnvelope::seal(VideoControl::offer(session_id, display(0, 720)));
+
+    assert_eq!(
+        video.receive(&offer).await,
+        Some(VideoControl::reject(
+            session_id,
+            VideoRejectReason::InvalidDescriptor
+        ))
+    );
+    assert!(video.admission.is_none());
+    assert!(call.lifecycle.try_recv().is_err(), "no session began");
+    drop(video);
+    call.close().await;
+}
+
+/// The peer repeats its offer, for example because it did not read the answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_repeated_after_its_admission_is_answered_as_ready_again() {
+    let mut call = Coordinator::connect().await;
+    let mut video = CallVideo::new(&call.state.video, &call.config, &call.local, idle_port());
+    let session_id = VideoSessionId::new();
+    let deadline = Instant::now() + VIDEO_NEGOTIATION_TIMEOUT;
+    assert_eq!(
+        admit(&mut video, session_id, deadline).await,
+        VideoControl::ready(session_id)
+    );
+
+    let again = VideoEnvelope::seal(VideoControl::offer(session_id, display(1280, 720)));
+    assert_eq!(
+        video.receive(&again).await,
+        Some(VideoControl::ready(session_id))
+    );
+
+    assert!(video.admission.is_none(), "playback is prepared once");
+    let phases: Vec<_> = std::iter::from_fn(|| call.lifecycle.try_recv().ok())
+        .map(|event| event.phase)
+        .collect();
+    assert_eq!(phases, [VideoPhase::Starting]);
+    drop(video);
+    call.state.teardown().await;
+    call.close().await;
+}
+
+/// The session is torn down between the admission of a share and the start of its player.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_stopped_before_its_player_starts_is_refused() {
+    let mut call = Coordinator::connect().await;
+    let mut video = CallVideo::new(&call.state.video, &call.config, &call.local, idle_port());
+    let session_id = VideoSessionId::new();
+    let deadline = Instant::now() + VIDEO_NEGOTIATION_TIMEOUT;
+    let sessions = Arc::clone(&call.state.video);
+
+    // The stop queues behind the admission and ahead of the player's installation.
+    let held = sessions.sessions.lock().await;
+    let mut admitting = Box::pin(admit(&mut video, session_id, deadline));
+    assert!(futures_util::poll!(&mut admitting).is_pending());
+    let mut stopping = Box::pin(sessions.stop(session_id, VideoTerminalReason::Teardown));
+    assert!(futures_util::poll!(&mut stopping).is_pending());
+    drop(held);
+    let (reply, _) = tokio::join!(admitting, stopping);
+
+    let refused = VideoRejectReason::SessionUnavailable;
+    assert_eq!(reply, VideoControl::reject(session_id, refused));
+    assert_eq!(
+        terminal(&mut call.lifecycle, session_id)
+            .await
+            .terminal_reason,
+        Some(VideoTerminalReason::Teardown)
+    );
+    drop(video);
+    call.close().await;
+}
+
+/// The call ends in the moment the capture has been probed.
+#[tokio::test]
+async fn a_start_whose_call_ends_as_its_preparation_finishes_finds_no_session() {
+    let (commands, receiver) = channel(1);
+    let prepared = async move {
+        drop(receiver);
+        Ok((recording(), display(1920, 1080)))
+    };
+
+    let outcome = timeout(
+        Duration::from_secs(5),
+        prepare_video_start(commands, prepared),
+    )
+    .await
+    .expect("the start is answered");
+
+    assert_eq!(outcome, VideoStartOutcome::NoSession);
+}

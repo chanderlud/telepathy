@@ -1831,6 +1831,37 @@ async fn a_room_offer_waits_for_the_answer_behind_a_goodbye() {
     call.shut_down().await;
 }
 
+/// No answer follows the goodbye, so the member is not in the room. The wait ends half a
+/// second after the first goodbye, also while more of them arrive, and an answer that
+/// comes after that joins nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_offer_gives_the_member_up_when_no_answer_follows_its_goodbye() {
+    let mut call = ScriptedCall::connected().await;
+    let (_, own_offer) = offer_room(&mut call).await;
+    let peer = call.caller.get_peer_id().to_string();
+    let gave_up = || !log_lines_containing(&["room_goodbye_grace_elapsed", &peer]).is_empty();
+    // Each goodbye comes well inside the wait that the one before it would start.
+    for _ in 0..10 {
+        if gave_up() {
+            break;
+        }
+        call.send(ScriptedControl::Goodbye { reason: HUNG_UP })
+            .await;
+        sleep(Duration::from_millis(200)).await;
+    }
+    assert!(gave_up(), "more goodbyes must not extend the wait");
+
+    call.send(ScriptedControl::hello_ack(own_offer)).await;
+
+    wait_for_log_line(
+        &["stale_offer_answer_ignored", &peer, &own_offer.to_string()],
+        "the app reads the late answer",
+    )
+    .await;
+    assert_eq!(call.room_joins(), 0, "the late answer joins nothing");
+    call.shut_down().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn sess_03_control_an_idle_session_declines_another_rooms_offer() {
     let mut call = ScriptedCall::connected_sorting_last().await;
@@ -2430,6 +2461,38 @@ async fn call_ended_by_a_failed_microphone() -> ScriptedCall {
     assert_eq!(read_scripted_control(&mut call.recv).await, device_failed);
     call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
     call
+}
+
+/// The callee has answered when its speaker cannot be opened. The caller is in the call,
+/// so it hears a goodbye with the reason, and the user hears of the failure once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_callee_whose_speaker_fails_after_its_answer_says_goodbye_with_the_reason() {
+    /// `GoodbyeReason::AudioDeviceError`.
+    const DEVICE_FAILED: u32 = 1;
+    let host = audio_host();
+    let speaker_fails = Arc::clone(&host.fail_output_synchronously);
+    speaker_fails.store(true, Relaxed);
+    let mut call = ScriptedCall::connected_with(host).await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+
+    call.prompts.accept();
+
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        ScriptedControl::hello_ack(OFFER)
+    );
+    let device_failed = ScriptedControl::Goodbye {
+        reason: DEVICE_FAILED,
+    };
+    assert_eq!(read_scripted_control(&mut call.recv).await, device_failed);
+    call.hears_one_end().await;
+    call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
+    // The session goes on, and the next offer asks the user again.
+    speaker_fails.store(false, Relaxed);
+    call.send(ScriptedControl::hello(OFFER + 1)).await;
+    call.prompts.wait_opened_count(2).await;
+    call.shut_down().await;
 }
 
 /// The peer hung up in the moment the app ended the call over its microphone, and the
