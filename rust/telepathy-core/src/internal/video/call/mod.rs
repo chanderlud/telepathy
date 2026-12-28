@@ -21,6 +21,7 @@ use iroh::{
     endpoint::{Connection, RecvStream},
 };
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::{Instant, sleep_until};
 use tokio::{
@@ -561,12 +562,15 @@ pub(in crate::internal) fn session_video(
 ) -> VideoSessions {
     let (events, mut video_events) = unbounded_channel();
     let dispatcher = frontend.clone();
+    let sessions = VideoSessions::new(peer.to_string(), events);
+    let waiting_events = sessions.waiting_events();
     spawn_task(async move {
         while let Some(event) = video_events.recv().await {
             dispatcher.video(event).await;
+            waiting_events.fetch_sub(1, Relaxed);
         }
     });
-    VideoSessions::new(peer.to_string(), events)
+    sessions
 }
 
 pub(in crate::internal) async fn prepare_video_start(

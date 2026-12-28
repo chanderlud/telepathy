@@ -84,7 +84,9 @@ use crate::internal::video::{VIDEO_PROTOCOL_REVISION, VideoCodec};
 use crate::types::{VideoLifecycleEvent, VideoPhase};
 use speedy::{Readable, Writable};
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
+use tokio::sync::Semaphore;
 use tokio::sync::mpsc::{UnboundedReceiver, channel};
 use tokio::time::timeout;
 use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
@@ -704,6 +706,57 @@ async fn concurrent_stop_during_call_end_reports_one_terminal_event() {
         terminals[0].terminal_reason,
         Some(VideoTerminalReason::Teardown | VideoTerminalReason::Stopped)
     ));
+    call.close().await;
+}
+
+/// A peer can offer and stop shares faster than the frontend takes their events.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_that_keeps_offering_shares_fills_no_queue_behind_a_stalled_frontend() {
+    let call = Coordinator::connect().await;
+    let delivered = Arc::new(AtomicUsize::new(0));
+    let answers = Arc::new(Semaphore::new(0));
+    let frontend = FrontendEvents::new({
+        let (delivered, answers) = (Arc::clone(&delivered), Arc::clone(&answers));
+        Arc::new(move |_| {
+            delivered.fetch_add(1, Relaxed);
+            let answers = Arc::clone(&answers);
+            Box::pin(async move {
+                answers.acquire().await.unwrap().forget();
+                Ok(())
+            })
+        })
+    });
+    let sessions = Arc::new(session_video(&frontend, call.peer));
+    let mut video = CallVideo::new(&sessions, &call.config, &call.local, idle_port());
+    let deadline = Instant::now() + VIDEO_NEGOTIATION_TIMEOUT;
+    let mut offer_and_stop = async || {
+        let session_id = VideoSessionId::new();
+        let answer = admit(&mut video, session_id, deadline).await;
+        let stop = VideoControl::stop(session_id, VideoTerminalReason::Stopped);
+        video.receive(&VideoEnvelope::seal(stop)).await;
+        sessions.stop_all(VideoTerminalReason::Stopped).await;
+        answer.message()
+    };
+    let refused = VideoMessage::Reject(VideoRejectReason::SessionUnavailable);
+
+    assert_eq!(offer_and_stop().await, VideoMessage::Ready);
+    for _ in 0..500 {
+        offer_and_stop().await;
+    }
+    assert_eq!(offer_and_stop().await, refused);
+
+    answers.add_permits(Semaphore::MAX_PERMITS);
+    timeout(Duration::from_secs(5), async {
+        while offer_and_stop().await == refused {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("shares are admitted again once the frontend has caught up");
+    let delivered = delivered.load(Relaxed);
+    assert!(delivered < 100, "{delivered} events were waiting");
+    drop(offer_and_stop);
+    drop(video);
     call.close().await;
 }
 
