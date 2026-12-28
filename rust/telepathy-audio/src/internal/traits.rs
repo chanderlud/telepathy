@@ -229,21 +229,32 @@ mod tests {
     }
 
     #[test]
-    fn a_chunk_that_does_not_fit_loses_only_its_end_and_is_read_before_the_stream_ends() {
-        use crate::io::input::RingBufferSender;
-
-        let (producer, consumer) = RingBuffer::<f32>::new(100);
-        let notify = Arc::new(Condvar::new());
-        let mut input = RingBufferInput::new(consumer, notify.clone());
-        let mut sender = RingBufferSender::new(producer, notify);
-        sender.write(150, (0..150).map(|sample| sample as f32));
-        drop(sender);
+    fn a_reader_gets_what_has_arrived_before_the_stream_ends() {
+        let (mut producer, consumer) = RingBuffer::<f32>::new(480);
+        let mut input = RingBufferInput::new(consumer, Arc::new(Condvar::new()));
+        let written: Vec<f32> = (0..100).map(|sample| sample as f32).collect();
+        let chunk = producer.write_chunk_uninit(written.len()).unwrap();
+        chunk.fill_from_iter(written.iter().copied());
+        drop(producer);
 
         let mut samples = [0.0; 480];
         assert_eq!(input.read_into(&mut samples).unwrap(), 100);
-        let expected: Vec<f32> = (0..100).map(|sample| sample as f32).collect();
-        assert_eq!(samples[..100], expected);
+        assert_eq!(samples[..100], written);
         assert_eq!(input.read_into(&mut samples).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_chunk_that_does_not_fit_loses_only_its_end() {
+        use crate::io::input::RingBufferSender;
+
+        let (producer, mut consumer) = RingBuffer::<f32>::new(100);
+        let mut sender = RingBufferSender::new(producer, Arc::new(Condvar::new()));
+        sender.write(150, (0..150).map(|sample| sample as f32));
+
+        assert_eq!(consumer.slots(), 100);
+        let kept: Vec<f32> = consumer.read_chunk(100).unwrap().into_iter().collect();
+        let expected: Vec<f32> = (0..100).map(|sample| sample as f32).collect();
+        assert_eq!(kept, expected);
     }
 
     /// Widens the gap between the wake-up and the abandon that audio-1 in
