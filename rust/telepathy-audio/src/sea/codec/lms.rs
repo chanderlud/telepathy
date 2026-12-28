@@ -146,4 +146,20 @@ mod tests {
             "expected convergence, head_avg={head_avg}, tail_avg={tail_avg}"
         );
     }
+
+    #[test]
+    fn only_large_weights_are_penalized() {
+        for (weights, penalty) in [
+            ([0, 0, -8_192, 16_384], 0),
+            ([24_570, 0, 0, 0], 0),
+            ([24_580, 0, 0, 0], 1),
+            ([32_767, -32_767, 32_767, -32_767], 14_080 * 14_080),
+        ] {
+            let lms = SeaLMS {
+                history: [0; 4],
+                weights,
+            };
+            assert_eq!(lms.get_weights_penalty(), penalty, "{weights:?}");
+        }
+    }
 }

@@ -11,6 +11,7 @@ use telepathy_audio::sea::{
 };
 
 const SAMPLE_RATE: u32 = 48_000;
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 
 fn sine_frame(samples_per_channel: usize, channels: usize, freq_hz: f32) -> [i16; FRAME_SIZE] {
     let mut frame = [0_i16; FRAME_SIZE];
@@ -590,12 +591,6 @@ fn a_vbr_frame_with_a_width_outside_one_to_eight_bits_is_refused() {
 /// pinned. A changed hash means that the encoder's output changed.
 #[test]
 fn every_layout_stays_in_step_and_keeps_its_output() {
-    fn hash(state: u64, bytes: &[u8]) -> u64 {
-        bytes.iter().fold(state, |hash, &byte| {
-            (hash ^ byte as u64).wrapping_mul(0x0100_0000_01b3)
-        })
-    }
-
     let mut noise = 0x9E37_79B9_7F4A_7C15_u64;
     let signal: Vec<[i16; FRAME_SIZE]> = (0..4)
         .map(|chunk| {
@@ -614,7 +609,7 @@ fn every_layout_stays_in_step_and_keeps_its_output() {
     for vbr in [false, true] {
         for channels in [1_u8, 2, 4, 8] {
             let frames_per_chunk = (FRAME_SIZE / channels as usize) as u16;
-            let mut layout_hash = 0xcbf2_9ce4_8422_2325;
+            let mut layout_hash = FNV_OFFSET;
             for (scale_factor_frames, scale_factor_bits, residual_bits) in (1..=8)
                 .map(|bits| (20, bits, 3.0))
                 .chain((1..=8).map(|bits| (20, 4, bits as f32)))
@@ -628,29 +623,7 @@ fn every_layout_stays_in_step_and_keeps_its_output() {
                     vbr,
                     vbr_residual_beam_width: 0,
                 };
-                let mut encoder = SeaEncoder::new(channels, SAMPLE_RATE, settings.clone()).unwrap();
-                let mut decoder = None;
-                let mut decoded = [0_i16; FRAME_SIZE];
-                let mut encoded = BytesMut::new();
-                for frame in &signal {
-                    encoder.encode_frame(*frame, &mut encoded).unwrap();
-                    layout_hash = hash(layout_hash, &encoded);
-                    let decoder = decoder.get_or_insert_with(|| {
-                        SeaDecoder::new(header_from_encoder(
-                            channels,
-                            frames_per_chunk,
-                            SAMPLE_RATE,
-                            encoder.chunk_size(),
-                        ))
-                        .unwrap()
-                    });
-                    assert_eq!(
-                        carried_history(&encoded, channels as usize),
-                        decoded[FRAME_SIZE - 4 * channels as usize..],
-                        "{channels} channels, {settings:?}"
-                    );
-                    decoder.decode_frame(&encoded, &mut decoded).unwrap();
-                }
+                layout_hash = hash_in_step(layout_hash, channels, settings, &signal);
             }
             hashes.push((vbr, channels, layout_hash));
         }
@@ -668,6 +641,127 @@ fn every_layout_stays_in_step_and_keeps_its_output() {
             (true, 8, 0x0b93_3b6e_8f9d_a4b6),
         ]
     );
+}
+/// The beam search, the split between 7 and 8 bits and the penalty on large weights only
+/// show in the output for some settings and for loud audio. A changed hash means that the
+/// encoder's output changed.
+#[test]
+fn every_effort_stays_in_step_and_keeps_its_output_on_loud_audio() {
+    // A clipped tone after a quiet start, with a beat that keeps the channels apart. The
+    // sine of `libm` gives the same samples on every platform.
+    let signal: [[i16; FRAME_SIZE]; 5] = std::array::from_fn(|chunk| {
+        std::array::from_fn(|index| {
+            let time = (chunk * FRAME_SIZE + index) as f64 / SAMPLE_RATE as f64;
+            let tone = libm::sin(2.0 * std::f64::consts::PI * 1_950.0 * time);
+            let beat = libm::sin(2.0 * std::f64::consts::PI * 310.0 * time);
+            let gain = [0.2, 1.5, 1.5, 0.6, 1.5][chunk];
+            ((tone + beat * 0.2) * gain * i16::MAX as f64) as i16
+        })
+    });
+
+    let mut hashes = Vec::new();
+    for (vbr, vbr_residual_beam_width) in [(false, 0), (true, 0), (true, 1), (true, 2), (true, 6)] {
+        let mut effort_hash = FNV_OFFSET;
+        for (channels, scale_factor_frames, residual_bits) in [
+            (1_u8, 20_u8, 1.0),
+            (1, 20, 1.6),
+            (1, 20, 2.0),
+            (1, 20, 3.3),
+            (1, 20, 5.0),
+            (1, 20, 6.7),
+            (1, 20, 7.6),
+            (1, 20, 7.8),
+            (1, 20, 8.0),
+            (1, 10, 5.0),
+            (2, 20, 5.0),
+            (4, 10, 6.0),
+        ] {
+            let frames_per_chunk = (FRAME_SIZE / channels as usize) as u16;
+            let settings = EncoderSettings {
+                scale_factor_frames,
+                residual_bits,
+                frames_per_chunk,
+                vbr,
+                vbr_residual_beam_width,
+                ..EncoderSettings::default()
+            };
+            effort_hash = hash_in_step(effort_hash, channels, settings, &signal);
+        }
+        hashes.push((vbr, vbr_residual_beam_width, effort_hash));
+    }
+    assert_eq!(
+        hashes,
+        [
+            (false, 0, 0x81f0_7d37_4995_7d99),
+            (true, 0, 0x1c04_998f_6a0c_8164),
+            (true, 1, 0xdaed_5e51_9f0f_1318),
+            (true, 2, 0xe076_89ef_94b3_60cc),
+            (true, 6, 0xbbaf_2732_178d_4a03),
+        ]
+    );
+}
+
+#[test]
+fn a_decoder_refuses_a_header_with_one_invalid_field() {
+    let valid = header_from_encoder(1, FRAME_SIZE as u16, SAMPLE_RATE, 16);
+    let refused = |change: fn(&mut SeaFileHeader)| {
+        let mut header = valid.clone();
+        change(&mut header);
+        SeaDecoder::new(header).err()
+    };
+
+    assert_eq!(refused(|_| ()), None);
+    assert_eq!(
+        refused(|header| header.version = 2),
+        Some(SeaError::UnsupportedVersion)
+    );
+    for change in [
+        |header: &mut SeaFileHeader| header.chunk_size = 0,
+        |header: &mut SeaFileHeader| header.chunk_size = 15,
+        |header: &mut SeaFileHeader| header.sample_rate = 0,
+        |header: &mut SeaFileHeader| header.channels = 0,
+        |header: &mut SeaFileHeader| header.frames_per_chunk = 0,
+        |header: &mut SeaFileHeader| header.frames_per_chunk = 240,
+    ] {
+        assert_eq!(refused(change), Some(SeaError::InvalidFile));
+    }
+}
+
+/// Encodes the signal and checks that the decoder follows. Returns `hash` continued with
+/// the encoded chunks (FNV-1a).
+fn hash_in_step(
+    mut hash: u64,
+    channels: u8,
+    settings: EncoderSettings,
+    signal: &[[i16; FRAME_SIZE]],
+) -> u64 {
+    let frames_per_chunk = settings.frames_per_chunk;
+    let mut encoder = SeaEncoder::new(channels, SAMPLE_RATE, settings.clone()).unwrap();
+    let mut decoder = None;
+    let mut decoded = [0_i16; FRAME_SIZE];
+    let mut encoded = BytesMut::new();
+    for frame in signal {
+        encoder.encode_frame(*frame, &mut encoded).unwrap();
+        for &byte in &encoded {
+            hash = (hash ^ byte as u64).wrapping_mul(0x0100_0000_01b3);
+        }
+        let decoder = decoder.get_or_insert_with(|| {
+            SeaDecoder::new(header_from_encoder(
+                channels,
+                frames_per_chunk,
+                SAMPLE_RATE,
+                encoder.chunk_size(),
+            ))
+            .unwrap()
+        });
+        assert_eq!(
+            carried_history(&encoded, channels as usize),
+            decoded[FRAME_SIZE - 4 * channels as usize..],
+            "{channels} channels, {settings:?}"
+        );
+        decoder.decode_frame(&encoded, &mut decoded).unwrap();
+    }
+    hash
 }
 
 /// The last four samples of each channel that a chunk header carries, interleaved.
