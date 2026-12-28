@@ -178,10 +178,11 @@ void main() {
       return rig;
     }
 
-    Future<void> paste(WidgetTester tester) async {
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    Future<void> paste(WidgetTester tester,
+        [LogicalKeyboardKey modifier = LogicalKeyboardKey.controlLeft]) async {
+      await tester.sendKeyDownEvent(modifier);
       await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyUpEvent(modifier);
       await tester.pump();
     }
 
@@ -232,6 +233,30 @@ void main() {
       expect(reads, 0);
       expect(rig.chat.attachments, isEmpty);
     });
+
+    testWidgets('can be Cmd+V on Apple platforms', (WidgetTester tester) async {
+      final _ComposerState rig = await open(tester);
+      await tester.tap(find.byType(EditableText));
+      await tester.pump();
+
+      await paste(tester, LogicalKeyboardKey.metaLeft);
+      expect(reads, 1);
+      expect(rig.chat.attachments, hasLength(1));
+    },
+        variant: const TargetPlatformVariant(
+            <TargetPlatform>{TargetPlatform.macOS, TargetPlatform.iOS}));
+
+    testWidgets('is not the logo key with V elsewhere',
+        (WidgetTester tester) async {
+      await open(tester);
+      await tester.tap(find.byType(EditableText));
+      await tester.pump();
+
+      await paste(tester, LogicalKeyboardKey.metaLeft);
+      expect(reads, 0);
+    },
+        variant: const TargetPlatformVariant(
+            <TargetPlatform>{TargetPlatform.linux, TargetPlatform.windows}));
 
     testWidgets('attaches nothing where there is no clipboard',
         (WidgetTester tester) async {
