@@ -1180,6 +1180,8 @@ Found by a review on 2026-12-28, after `master` had been merged. The block list 
 
 **Fix.** Changes to whom the backend admits have a queue of their own. A profile switch takes a turn there too, because it replaces the backend's block list, so a block still belongs to the profile it was made in. The block list and the contacts are saved as single writes, the block list first.
 
+**Review.** GLM accepted the fix and made seven mutants of it. Two survived, an unblock that reaches the next profile and a block that is reported before the backend has ended the call. `c9014398` adds a test for each.
+
 ## Weak and missing tests
 
 | ID | Kind | What was open | Tests | Commit |
