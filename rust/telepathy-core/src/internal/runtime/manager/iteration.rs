@@ -379,3 +379,120 @@ async fn next_incoming(
         .expect("nothing closes the semaphore");
     (handshake, endpoint.accept().await)
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::internal::TelepathyHandle;
+    use crate::internal::runtime::manager::{ManagerHandle, START_QUEUE_CAPACITY};
+    use crate::overlay::Overlay;
+    use crate::types::{
+        CodecConfig, Contact, CoreEvent, NetworkConfig, ScreenshareConfig, SessionStatus,
+    };
+    use iroh::SecretKey;
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::pin::pin;
+    use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
+    use tokio::sync::{Notify, mpsc::unbounded_channel};
+    use tokio::time::timeout;
+
+    /// The dial has told the frontend that it failed, and its worker has not exited yet.
+    #[tokio::test]
+    async fn a_start_right_after_a_failed_dial_is_dialed_once_the_worker_exits() {
+        let (statuses, mut heard) = unbounded_channel();
+        let reported = Arc::new(Notify::new());
+        let handle = {
+            let reported = Arc::clone(&reported);
+            TelepathyHandle::new(
+                MockAudioHost::new(MockAudioInput::default(), 48_000, MockAudioOutput, 48_000),
+                &NetworkConfig::default(),
+                &ScreenshareConfig::default(),
+                &Overlay::default(),
+                &CodecConfig::default(),
+                Arc::new(move |event| {
+                    if let CoreEvent::Session { status, .. } = event {
+                        if matches!(status, SessionStatus::Inactive) {
+                            reported.notify_one();
+                        }
+                        statuses.send(format!("{status:?}")).unwrap();
+                    }
+                    Box::pin(async { Ok(()) })
+                }),
+            )
+        };
+        let runtime = &handle.runtime;
+        assert!(runtime.mark_manager_started());
+        let key = SecretKey::generate();
+        runtime.set_identity(key.clone(), vec![]).await;
+        let target = runtime.desired_runtime().unwrap();
+        // It finds no address for the contact, so each dial fails at once.
+        let endpoint = Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .secret_key(key)
+            .relay_mode(iroh::RelayMode::Disabled)
+            .clear_ip_transports()
+            .bind_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            .unwrap()
+            .bind()
+            .await
+            .unwrap();
+        let contact = SecretKey::generate().public();
+        let contact = Contact::new("Bob Okafor".into(), contact.to_string()).unwrap();
+        let peer = contact.get_peer_id();
+        runtime.update_contact(contact.clone());
+
+        let mut iteration = Iteration::new(
+            &handle.sessions,
+            &handle.directories,
+            endpoint.clone(),
+            target.cancellation.child_token(),
+        );
+        let attempt = iteration.directory.begin_direct_attempt(peer).await;
+        let running = RunningDial {
+            attempt,
+            redial: None,
+        };
+        iteration.direct_dials.insert(peer, running);
+        let exit = Arc::new(Notify::new());
+        iteration.workers.push(spawn_task({
+            let sessions = handle.sessions.clone();
+            let peer_scope = runtime.desired_peer_scope(peer).unwrap();
+            let (scope, directory) = (iteration.scope.clone(), iteration.directory.clone());
+            let exit = Arc::clone(&exit);
+            async move {
+                let mut dial = pin!(
+                    sessions.open_session(peer, attempt, endpoint, scope, peer_scope, directory)
+                );
+                select! {
+                    biased;
+                    () = reported.notified() => {}
+                    () = &mut dial => panic!("the worker exits before the test can hold it"),
+                }
+                exit.notified().await;
+                dial.await;
+                WorkerExit::Direct(peer)
+            }
+        }));
+
+        let events = handle.events.clone();
+        let (queue, mut starts) = channel(START_QUEUE_CAPACITY);
+        let user = async {
+            let mut hear = async || timeout(Duration::from_secs(5), heard.recv()).await;
+            assert_eq!(hear().await.unwrap().unwrap(), "Connecting");
+            assert_eq!(hear().await.unwrap().unwrap(), "Inactive");
+            let manager = ManagerHandle::default();
+            manager.start_session(runtime, &contact).await.unwrap();
+            for _ in 0..100 {
+                tokio::task::yield_now().await;
+            }
+            exit.notify_one();
+            assert_eq!(hear().await.expect("nothing dials").unwrap(), "Connecting");
+            assert_eq!(hear().await.unwrap().unwrap(), "Inactive");
+            let another = timeout(Duration::from_millis(200), heard.recv()).await;
+            assert!(another.is_err(), "the start is dialed twice");
+            runtime.stop_manager.cancel();
+        };
+        let (served, ()) =
+            tokio::join!(iteration.serve(queue, &mut starts, &target, &events), user);
+        served.unwrap();
+        iteration.drain(&events).await.unwrap();
+    }
+}

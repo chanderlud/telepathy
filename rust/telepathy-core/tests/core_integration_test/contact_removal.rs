@@ -351,28 +351,3 @@ async fn a_start_right_after_a_session_ended_dials_again() {
     alice.telepathy.shutdown().await;
     bob.telepathy.shutdown().await;
 }
-/// No address is published for the contact, so each dial fails at once.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_start_right_after_a_failed_dial_dials_again() {
-    init_test_tracing();
-    let (key, _) = identity("Alice Nakamura");
-    let (_, absent) = identity("Bob Okafor");
-    let alice = peer(key, &absent, States::default()).await;
-    let peer_id = absent.get_peer_id();
-    let statuses = &alice.session_status_probe;
-
-    for dials in 1..=30 {
-        alice.telepathy.try_start_session(&absent).await.unwrap();
-        timeout(BOUND, async {
-            while statuses.connecting_count(peer_id.as_bytes()) < dials {
-                sleep(Duration::from_millis(1)).await;
-            }
-            statuses
-                .wait_for(peer_id.as_bytes(), SessionStatus::Inactive)
-                .await;
-        })
-        .await
-        .unwrap_or_else(|_| panic!("start {dials} is not dialed"));
-    }
-    alice.telepathy.shutdown().await;
-}
