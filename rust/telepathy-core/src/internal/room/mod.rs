@@ -90,3 +90,41 @@ async fn join_room_task_bounded(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::internal::error::ErrorKind;
+    use crate::internal::runtime::spawn_task;
+
+    /// A failed connection is a member's own matter. A panic ends the room, and the first
+    /// one is reported.
+    #[tokio::test]
+    async fn only_a_task_that_panicked_ends_the_room() {
+        let ended = || spawn_task(async { Ok(()) });
+        let failed = || spawn_task(async { Err(ErrorKind::TransportRecv.into()) });
+        let panicked = |reason: &'static str| spawn_task(async move { panic!("{reason}") });
+
+        let harmless = join_room_io_tasks_bounded([ended(), failed()], "test", "teardown").await;
+        assert!(harmless.is_none());
+
+        let tasks = [ended(), panicked("first"), failed(), panicked("second")];
+        let error = join_room_io_tasks_bounded(tasks, "test", "teardown").await;
+        let error = error.unwrap().to_string();
+        assert!(error.contains("first"), "{error}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_task_that_does_not_stop_is_given_up_and_aborted() {
+        let (held, released) = tokio::sync::oneshot::channel::<()>();
+        let stuck = spawn_task(async move {
+            let _held = held;
+            std::future::pending().await
+        });
+
+        let outcome = join_room_io_tasks_bounded([stuck], "test", "teardown").await;
+
+        assert!(outcome.is_none());
+        assert!(released.await.is_err(), "the task is gone");
+    }
+}

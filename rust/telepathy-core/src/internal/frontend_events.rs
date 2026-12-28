@@ -677,62 +677,69 @@ pub(crate) mod tests {
         assert!(overflowed(&backlog));
     }
 
-    /// Video events go through the dispatcher, so they also keep order with the call
-    /// states of their call.
+    /// The forwarder of a video session or of a call's statistics holds one event at a time,
+    /// however long the frontend takes. The events keep their order with the call states.
     #[tokio::test]
-    async fn a_video_event_waits_for_the_frontend_to_answer_the_one_before() {
-        let states = Arc::new(Mutex::new(Vec::new()));
-        let recorded = Arc::clone(&states);
-        let events = FrontendEvents::new(Arc::new(move |event| {
-            if let CoreEvent::Call { state, .. } = event {
-                recorded.lock().unwrap().push(state);
-            }
-            Box::pin(async { Ok(()) }) as EventAnswer
-        }));
-        let heard = Arc::new(Mutex::new(Vec::new()));
-        let release = Arc::new(Semaphore::new(0));
-        // Recorded through the dispatcher before the video events, so order is
-        // checked across kinds.
-        events.call_state(CallId(7), CallState::Connected);
-        let video = {
-            let (events, heard, release) = (events.clone(), heard.clone(), release.clone());
-            tokio::spawn(async move {
-                for phase in [VideoPhase::Active, VideoPhase::Terminal] {
-                    events
-                        .video(VideoLifecycleEvent {
-                            identity: VideoSessionIdentity {
-                                peer_id: String::new(),
-                                session_id: VideoSessionId([0; 16]),
-                            },
-                            role: VideoRole::Sender,
-                            source: VideoSource::Display,
-                            phase,
-                            terminal_reason: None,
-                        })
-                        .await;
-                    heard.lock().unwrap().push(format!("{phase:?}"));
-                    let _ = release.acquire().await;
-                }
-            })
+    async fn a_forwarded_event_waits_for_the_frontend_to_answer_the_one_before() {
+        let (told, mut heard) = unbounded_channel();
+        let answers = Arc::new(Semaphore::new(0));
+        let events = {
+            let answers = Arc::clone(&answers);
+            FrontendEvents::new(Arc::new(move |event| {
+                let (name, waits) = match event {
+                    CoreEvent::Call { state, .. } => (format!("{state:?}"), false),
+                    CoreEvent::Video(event) => (format!("{:?}", event.phase), true),
+                    CoreEvent::Statistics(sample) => (format!("{} ms", sample.latency), true),
+                    _ => return Box::pin(async { Ok(()) }),
+                };
+                told.send(name).unwrap();
+                let answers = Arc::clone(&answers);
+                Box::pin(async move {
+                    if waits {
+                        answers.acquire().await?.forget();
+                    }
+                    Ok(())
+                })
+            }))
         };
-        events.flush_invocations().await;
-        timeout(Duration::from_secs(1), async {
-            while heard.lock().unwrap().is_empty() {
-                sleep(Duration::from_millis(10)).await;
+        events.call_state(CallId(7), CallState::Connected);
+        let forwarder = tokio::spawn({
+            let events = events.clone();
+            async move {
+                for phase in [VideoPhase::Active, VideoPhase::Terminal] {
+                    let event = VideoLifecycleEvent {
+                        identity: VideoSessionIdentity {
+                            peer_id: String::new(),
+                            session_id: VideoSessionId([0; 16]),
+                        },
+                        role: VideoRole::Sender,
+                        source: VideoSource::Display,
+                        phase,
+                        terminal_reason: None,
+                    };
+                    events.video(event).await;
+                }
+                for latency in [20, 30] {
+                    let sample = Statistics {
+                        latency,
+                        ..Statistics::default()
+                    };
+                    events.statistics(sample).await;
+                }
             }
-        })
-        .await
-        .expect("the first video event is delivered");
-        tokio::task::yield_now().await;
-        assert_eq!(
-            *heard.lock().unwrap(),
-            ["Active"],
-            "the second waits for the first's answer"
-        );
-        release.add_permits(2);
-        let _ = video.await;
-        assert_eq!(*heard.lock().unwrap(), ["Active", "Terminal"]);
-        assert_eq!(states.lock().unwrap().len(), 1);
+        });
+
+        assert_eq!(heard.recv().await.unwrap(), "Connected");
+        for expected in ["Active", "Terminal", "20 ms", "30 ms"] {
+            assert_eq!(heard.recv().await.unwrap(), expected);
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+            events.flush_invocations().await;
+            assert!(heard.try_recv().is_err(), "{expected} is not answered yet");
+            answers.add_permits(1);
+        }
+        forwarder.await.unwrap();
     }
 
     /// A contact sends a file and a message, then hangs up. Dart is still saving the

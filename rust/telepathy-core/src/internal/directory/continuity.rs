@@ -435,4 +435,20 @@ mod tests {
         assert!(landed.now_or_never().is_some());
         assert!(dials.wait_landed(other_peer).now_or_never().is_some());
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswered_prompt_pauses_the_peer_until_the_user_accepts_or_calls_it() {
+        let offers = IncomingOffers::default();
+        let peer = SecretKey::generate().public();
+        assert!(offers.may_prompt(peer));
+        offers.unanswered(peer);
+        assert!(!offers.may_prompt(peer));
+        offers.accepted(peer);
+        assert!(offers.may_prompt(peer));
+
+        let first = offers.receive(peer, OFFER);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        offers.clear_all();
+        assert_ne!(offers.receive(peer, OFFER), first);
+    }
 }
