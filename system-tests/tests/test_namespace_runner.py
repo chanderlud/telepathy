@@ -1294,6 +1294,7 @@ def test_privileged_launcher_gives_the_tests_their_settings_and_keeps_its_record
         ("slirp4netns fails", "no tap device"),
         ("slirp4netns never gets ready", "slirp4netns did not become ready"),
         ("the namespace ends", "namespace runner failed; artifacts:"),
+        ("the namespace never starts", "unshare child did not become ready"),
     ],
 )
 def test_namespace_launcher_whose_network_does_not_come_up_runs_no_tests(
@@ -1315,6 +1316,10 @@ def test_namespace_launcher_whose_network_does_not_come_up_runs_no_tests(
             commands / "unshare",
             'while [[ "$1" == --* ]]; do shift; done\n'
             'echo $$ > "$5"; echo "the namespace is gone" >&2; exit 1',
+        )
+    if fault == "the namespace never starts":
+        _write_fake_command(
+            commands / "unshare", f'echo $$ > "{tmp_path}/namespace-pid"; exec /bin/sleep 300'
         )
 
     result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=60)
