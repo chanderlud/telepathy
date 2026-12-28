@@ -15,6 +15,10 @@ on:
       browser_tests:
         type: boolean
         required: true
+      web_release:
+        description: Build web in release mode without a tag
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -28,7 +32,7 @@ env:
 jobs:
   build_flutter:
     runs-on: ${{ inputs.image }}
-    name: Build Flutter [${{ inputs.image }} ${{ inputs.target }} ${{ startsWith(github.ref, 'refs/tags/') && 'release' || 'debug' }}]
+    name: Build Flutter [${{ inputs.image }} ${{ inputs.target }} ${{ (inputs.web_release || startsWith(github.ref, 'refs/tags/')) && 'release' || 'debug' }}]
 
     steps:
       - uses: actions/checkout@v7
@@ -184,7 +188,7 @@ jobs:
 
       - name: Compile Flutter web
         if: inputs.target == 'web'
-        run: flutter build web ${{ startsWith(github.ref, 'refs/tags/') && '--release --base-href /' || '--debug' }} --no-web-resources-cdn
+        run: flutter build web ${{ (inputs.web_release || startsWith(github.ref, 'refs/tags/')) && '--release --base-href /' || '--debug' }} --no-web-resources-cdn
 
       - name: Launch web with Cloudflare Pages headers
         if: inputs.target == 'web'

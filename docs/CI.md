@@ -46,6 +46,21 @@ has merged. Removing any other label leaves the current run alone. Adding
 `skip ci` does not stop a run that has started. If the labels cannot be read,
 `Select Jobs` fails and nothing runs.
 
+## Web previews
+
+Add the `preview` label to a pull request to try its web app without building
+it. [web-preview.yml](../.github/workflows/web-preview.yml) makes a release
+build, deploys it to Cloudflare Pages and comments with the link. Each push
+updates the same address and comment until the label is removed.
+
+The `skip ci` label does not affect previews, so any pull request in a stack can
+have one. Pull requests from forks get none, because they cannot read the
+Cloudflare secrets.
+
+Previews are public and use the real relays. Each address has its own browser
+storage, so a preview starts without your profile. Cloudflare deletes old
+deployments under its [retention limits](https://developers.cloudflare.com/pages/platform/limits/#deployments).
+
 ## What a change runs
 
 `RULES` in `select_jobs.py` is the authority. This is an overview:
