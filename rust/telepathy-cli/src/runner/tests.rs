@@ -5,8 +5,9 @@ use crate::output::OutputLine;
 use serde_json::Value;
 use std::time::Duration;
 use telepathy_core::types::{
-    CallState, ChatFile, CoreEvent, ReceivedChat, Statistics, VideoLifecycleEvent, VideoPhase,
-    VideoRole, VideoSessionId, VideoSessionIdentity, VideoSource, VideoTerminalReason,
+    CallState, ChatFile, Contact, CoreEvent, IncomingCall, ReceivedChat, Statistics,
+    VideoLifecycleEvent, VideoPhase, VideoRole, VideoSessionId, VideoSessionIdentity, VideoSource,
+    VideoTerminalReason,
 };
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::time::timeout;
@@ -204,6 +205,53 @@ async fn stalled_output_holds_back_video_events() {
             (Some(1), Some("Active")),
             (Some(1), Some("Terminal")),
             (Some(2), Some("Active"))
+        ]
+    );
+}
+
+#[tokio::test]
+async fn accept_prompt_names_the_contact_of_the_calling_peer() {
+    // Real iroh peer ids captured from system-test transcripts.
+    const BOB_PEER: &str = "5a1f11ff1b2d254f0da4a8902b93356f5cea041fdd89c662adb9ccdb3e66e01b";
+    const CAROL_PEER: &str = "d51fd0c05f26fa8c107bd70ca8c530a20bf549350a4c214776e8cc941d194fba";
+    const STRANGER: &str = "00dc1af0458067c2620394851aaf0f196153809a1577ab45600b131254928943";
+    let (event_tx, mut events) = unbounded_channel();
+    let hub = Hub::new(event_tx);
+    for (id, peer) in [("carol", CAROL_PEER), ("bob", BOB_PEER)] {
+        let contact =
+            Contact::from_parts(id.to_string(), format!("{id} 🎧"), peer.to_string(), 0.0)
+                .expect("valid contact");
+        hub.contacts.write().await.insert(id.to_string(), contact);
+    }
+    let on_event = hub.event_handler();
+
+    for (prompt_id, peer, ringtone) in [(7, BOB_PEER, Some(vec![1, 2, 3])), (8, STRANGER, None)] {
+        on_event(CoreEvent::IncomingCall(IncomingCall {
+            prompt_id,
+            peer_id: peer.to_string(),
+            ringtone,
+        }))
+        .await
+        .unwrap();
+    }
+
+    let mut prompts = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        match event {
+            Event::AcceptCallPrompt {
+                request_id,
+                contact_id,
+                has_ringtone,
+            } => prompts.push((request_id, contact_id, has_ringtone)),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert_eq!(
+        prompts,
+        [
+            ("7".to_string(), "bob".to_string(), true),
+            // A caller that is no contact is named by its peer id.
+            ("8".to_string(), STRANGER.to_string(), false)
         ]
     );
 }

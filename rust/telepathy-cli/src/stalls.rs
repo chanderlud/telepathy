@@ -238,6 +238,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use super::*;
     use std::time::Duration;
+    use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
     use tokio::time::timeout;
 
@@ -333,6 +334,54 @@ mod tests {
         stalls.arm(StallKind::AudioInputOpen, None);
         parked.join().expect("thread released");
         assert!(stalls.release(StallKind::AudioInputOpen));
+    }
+
+    /// block_in_place panics on a runtime with one thread, so the wait must not use it there.
+    #[tokio::test]
+    async fn blocking_stall_parks_a_current_thread_runtime_until_released() {
+        let (stalls, mut events) = stalls();
+        stalls.arm(StallKind::AudioInputSampleRate, None);
+        let releaser = {
+            let stalls = stalls.clone();
+            std::thread::spawn(move || {
+                let event = events.blocking_recv().expect("announced");
+                assert!(stalls.release(StallKind::AudioInputSampleRate));
+                stalled(event)
+            })
+        };
+
+        stalls.hold_blocking(StallKind::AudioInputSampleRate);
+
+        assert_eq!(
+            releaser.join().expect("the releaser ran"),
+            (StallKind::AudioInputSampleRate, None)
+        );
+    }
+
+    #[test]
+    fn stalling_host_passes_on_what_the_host_it_wraps_reports() {
+        let (stalls, mut events) = stalls();
+        let host = StallingAudioHost::new(
+            MockAudioHost::new(
+                MockAudioInput::default(),
+                44_100,
+                MockAudioOutput::default(),
+                96_000,
+            ),
+            stalls,
+        );
+
+        assert_eq!(host.input_sample_rate(None).expect("a rate"), 44_100);
+        let (_, input_rate, ()) = host.open_input(None, None).expect("an input");
+        assert_eq!(input_rate, 44_100);
+        let (_, output_rate, ()) = host.open_output(None, None).expect("an output");
+        assert_eq!(output_rate, 96_000);
+        let devices = host.list_all_devices().expect("devices");
+        assert_eq!(
+            (devices.input_devices.len(), devices.output_devices.len()),
+            (1, 1)
+        );
+        assert!(events.try_recv().is_err(), "nothing parks without a stall");
     }
 
     #[test]

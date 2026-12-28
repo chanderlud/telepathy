@@ -102,6 +102,45 @@ pub(super) fn host() -> (TestAudioHost, FrameCapture) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
+    use telepathy_audio::devices::AudioHost;
+
+    #[test]
+    fn input_numbers_each_frame_and_takes_the_time_the_frame_lasts() {
+        let mut input = SequencedInput::new();
+        // 480 samples last 10 ms at 48 kHz.
+        let mut frame = [0.0_f32; 480];
+        let started = Instant::now();
+
+        for index in 1..=3_u16 {
+            assert_eq!(input.read_into(&mut frame).unwrap(), 480);
+            let expected = f32::from(index) / 4096.0;
+            assert!(
+                frame.iter().all(|sample| *sample == expected),
+                "frame {index} starts with {}",
+                frame[0]
+            );
+        }
+
+        assert!(started.elapsed() >= Duration::from_millis(30));
+    }
+
+    #[test]
+    fn frames_of_the_host_come_back_as_their_index() {
+        let (host, capture) = host();
+        let (mut input, input_rate, ()) = host.open_input(None, None).unwrap();
+        let (mut output, output_rate, ()) = host.open_output(None, None).unwrap();
+        assert_eq!((input_rate, output_rate), (48_000, 48_000));
+        assert!(!output.is_full());
+
+        let mut frame = [0.0_f32; 48];
+        for _ in 0..4 {
+            input.read_into(&mut frame).unwrap();
+            output.write_samples(&frame).unwrap();
+        }
+
+        assert_eq!(capture.drain(), vec![1, 2, 3, 4]);
+    }
 
     #[test]
     fn capture_decodes_samples_and_drains_atomically() {

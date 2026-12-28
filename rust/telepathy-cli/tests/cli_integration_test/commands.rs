@@ -269,3 +269,119 @@ fn a_line_over_the_length_limit_is_refused_without_being_kept() {
     );
     cli.shutdown();
 }
+
+#[test]
+fn frontend_fault_commands_check_their_contact_and_their_prompt() {
+    let mut cli = Cli::spawn();
+    cli.wait_for_ready();
+    cli.command_ok(json!({
+        "id": "add-bob",
+        "cmd": "add_contact",
+        "args": {
+            "id": "bob",
+            "nickname": "Bob 🎧",
+            "peer_id": "5a1f11ff1b2d254f0da4a8902b93356f5cea041fdd89c662adb9ccdb3e66e01b",
+        },
+    }));
+    let mut refused = |id: &str, cmd: &str, args: Value| {
+        cli.send(json!({"id": id, "cmd": cmd, "args": args}));
+        let ack = cli.wait_for_ack(id, REPLY_BOUND);
+        assert_eq!(ack["ok"], false, "{id} was accepted: {ack}");
+        ack["error"].as_str().expect("an error message").to_string()
+    };
+
+    assert_eq!(
+        refused(
+            "stall-statistics-for-bob",
+            "stall_callback",
+            json!({"kind": "statistics", "contact_id": "bob"}),
+        ),
+        "stall kind Statistics does not take a contact_id"
+    );
+    assert_eq!(
+        refused(
+            "stall-session-for-nobody",
+            "stall_callback",
+            json!({"kind": "session_connecting", "contact_id": "nobody"}),
+        ),
+        "unknown contact_id: nobody"
+    );
+    assert_eq!(
+        refused(
+            "release-nothing",
+            "release_callback",
+            json!({"kind": "session_connecting"}),
+        ),
+        "no stall armed for SessionConnecting"
+    );
+    assert_eq!(
+        refused(
+            "crash-for-nobody",
+            "crash_accept_prompt",
+            json!({"contact_id": "nobody"}),
+        ),
+        "unknown contact_id: nobody"
+    );
+    assert_eq!(
+        refused(
+            "accept-closed",
+            "accept_call",
+            json!({"request_id": "7", "accept": true}),
+        ),
+        "accept_call prompt already closed"
+    );
+    assert_eq!(
+        refused(
+            "accept-unknown",
+            "accept_call",
+            json!({"request_id": "seven", "accept": true}),
+        ),
+        "unknown accept_call request_id: seven"
+    );
+
+    cli.command_ok(json!({
+        "id": "stall-session-for-bob",
+        "cmd": "stall_callback",
+        "args": {"kind": "session_connecting", "contact_id": "bob"},
+    }));
+    cli.command_ok(json!({
+        "id": "release-session",
+        "cmd": "release_callback",
+        "args": {"kind": "session_connecting"},
+    }));
+    cli.command_ok(
+        json!({"id": "crash-for-bob", "cmd": "crash_accept_prompt", "args": {"contact_id": "bob"}}),
+    );
+    cli.command_ok(json!({"id": "crash-for-anyone", "cmd": "crash_accept_prompt", "args": {}}));
+    cli.shutdown();
+}
+
+#[test]
+#[cfg(unix)]
+fn stdin_read_error_is_reported_and_ends_the_input() {
+    // Reading a directory fails.
+    let directory = std::fs::File::open(".").expect("open the current directory");
+    let output = Cli::command()
+        .args(["--bind-address", "127.0.0.1", "--listen-port", "0"])
+        .stdin(directory)
+        .stderr(std::process::Stdio::null())
+        .output()
+        .expect("run telepathy-cli");
+
+    let lines: Vec<Value> = String::from_utf8(output.stdout)
+        .expect("UTF-8 output")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a JSON line"))
+        .collect();
+    assert!(output.status.success(), "exit: {}", output.status);
+    assert_eq!(lines.len(), 2, "unexpected output: {lines:?}");
+    assert_eq!(lines[0]["type"], "ready");
+    assert_eq!(lines[1]["type"], "error");
+    assert!(
+        lines[1]["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("stdin read error: ")),
+        "unexpected error: {}",
+        lines[1]
+    );
+}
