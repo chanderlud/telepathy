@@ -18,6 +18,7 @@ class SelectedAttachments extends StatefulWidget {
 
 class _SelectedAttachmentsState extends State<SelectedAttachments> {
   final Map<String, bool> _hovered = {};
+  final Map<String, bool> _focused = {};
 
   @override
   Widget build(BuildContext context) {
@@ -42,27 +43,41 @@ class _SelectedAttachmentsState extends State<SelectedAttachments> {
                 child: Text(name),
               ),
             ),
-            // Nothing hovers on a touch screen, so the button always shows there.
-            if (TpDensity.usesTouchTargets || (_hovered[name] ?? false))
-              Positioned(
-                right: 0,
-                child: TpPressable(
-                  semanticLabel: 'Remove attachment $name',
-                  borderRadius: BorderRadius.circular(context.tp.radii.lg),
-                  onPressed: () => widget.onRemove(name),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: context.tp.colors.bgRaised,
-                      borderRadius: BorderRadius.circular(10.0),
-                    ),
-                    child: TpIcon(
-                      TpIcons.trash,
-                      color: context.tp.colors.danger,
-                      size: 20,
+            Positioned(
+              right: 0,
+              child: Focus(
+                canRequestFocus: false,
+                skipTraversal: true,
+                onFocusChange: (focused) =>
+                    setState(() => _focused[name] = focused),
+                // Built even while it is hidden, so that the keyboard and a
+                // screen reader find it. Nothing hovers on a touch screen.
+                child: Opacity(
+                  opacity: TpDensity.usesTouchTargets ||
+                          (_hovered[name] ?? false) ||
+                          (_focused[name] ?? false)
+                      ? 1
+                      : 0,
+                  alwaysIncludeSemantics: true,
+                  child: TpPressable(
+                    semanticLabel: 'Remove attachment $name',
+                    borderRadius: BorderRadius.circular(context.tp.radii.lg),
+                    onPressed: () => widget.onRemove(name),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: context.tp.colors.bgRaised,
+                        borderRadius: BorderRadius.circular(10.0),
+                      ),
+                      child: TpIcon(
+                        TpIcons.trash,
+                        color: context.tp.colors.danger,
+                        size: 20,
+                      ),
                     ),
                   ),
                 ),
               ),
+            ),
           ],
         ),
       );

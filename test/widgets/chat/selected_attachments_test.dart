@@ -1,6 +1,6 @@
-import 'dart:typed_data';
 import 'dart:ui' show PointerDeviceKind;
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/controllers/chat_controller.dart';
@@ -38,9 +38,18 @@ void main() {
   Finder removeButton(String name) =>
       find.bySemanticsLabel('Remove attachment $name');
 
+  /// Whether the button to remove [name] can be seen.
+  bool buttonShows(WidgetTester tester, String name) =>
+      tester
+          .widget<Opacity>(find.ancestor(
+              of: removeButton(name), matching: find.byType(Opacity)))
+          .opacity ==
+      1;
+
   testWidgets('a file can be removed where there is no mouse',
       (WidgetTester tester) async {
     await show(tester);
+    expect(buttonShows(tester, _photo), isTrue);
 
     await tester.tap(removeButton(_photo));
 
@@ -53,14 +62,14 @@ void main() {
   testWidgets('the mouse brings up the button of the file under it',
       (WidgetTester tester) async {
     await show(tester);
-    expect(removeButton(_budget), findsNothing);
+    expect(buttonShows(tester, _budget), isFalse);
     final TestGesture mouse =
         await tester.createGesture(kind: PointerDeviceKind.mouse);
     await mouse.addPointer(location: tester.getCenter(find.text(_budget)));
     addTearDown(mouse.removePointer);
     await tester.pumpAndSettle();
-    expect(removeButton(_budget), findsOneWidget);
-    expect(removeButton(_photo), findsNothing);
+    expect(buttonShows(tester, _budget), isTrue);
+    expect(buttonShows(tester, _photo), isFalse);
 
     final Offset button = tester.getCenter(removeButton(_budget));
     await mouse.moveTo(button);
@@ -70,6 +79,20 @@ void main() {
 
     await mouse.moveTo(const Offset(5, 500));
     await tester.pumpAndSettle();
-    expect(removeButton(_budget), findsNothing);
+    expect(buttonShows(tester, _budget), isFalse);
+  }, variant: TargetPlatformVariant.desktop());
+
+  testWidgets('the keyboard reaches the button of each file, which then shows',
+      (WidgetTester tester) async {
+    await show(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
+    expect(buttonShows(tester, _budget), isFalse);
+    expect(buttonShows(tester, _photo), isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+
+    expect(removed, <String>[_photo]);
   }, variant: TargetPlatformVariant.desktop());
 }
