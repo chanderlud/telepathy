@@ -13,7 +13,9 @@ use crate::common::{
 };
 use crate::signals::Gate;
 
-use crate::scripted_peer::{ScriptedControl, bind_scripted_peer, open_scripted_session_with};
+use crate::scripted_peer::{
+    ScriptedControl, ScriptedFrame, ScriptedPeer, bind_scripted_peer, open_scripted_session_with,
+};
 use futures_util::{SinkExt, StreamExt};
 use iroh::{EndpointAddr, PublicKey, SecretKey};
 use speedy::{Readable, Writable};
@@ -4358,4 +4360,50 @@ async fn sess_09_a_withdrawn_offer_keeps_an_unsaved_members_session() {
         answer.starts_with("HelloAck"),
         "the member's session ended on a withdrawn offer: {answer:?}, connection open {open}"
     );
+}
+/// The member has a session but is not in the room yet. Only this client's offers bring it
+/// in if its own one gets lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_that_refuses_the_room_is_offered_it_again_with_a_growing_pause() {
+    init_test_tracing();
+    let mut keys = [SecretKey::generate(), SecretKey::generate()];
+    keys.sort_by_key(SecretKey::public);
+    let [user_key, member_key] = keys;
+    let (user, member) = (user_key.public(), member_key.public());
+    let contact = Contact::new("Amélie Dubois".to_string(), member.to_string()).unwrap();
+    let client = build_client(
+        shared_relay_map(),
+        user_key,
+        vec![contact.clone()],
+        &CodecConfig::new(true, true, 5.0),
+        MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        ),
+        Arc::new(Mutex::new(Vec::new())),
+    )
+    .await;
+    let mut peer = ScriptedPeer::dial(shared_relay_map(), member_key, user).await;
+    client
+        .telepathy
+        .join_room(vec![user.to_string(), member.to_string()])
+        .await
+        .unwrap();
+
+    let mut offers = 0;
+    let refuse_all = async {
+        loop {
+            if peer.next_frame().await == ScriptedFrame::Hello {
+                offers += 1;
+                peer.refuse_offer_as_busy().await;
+            }
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(4), refuse_all).await;
+
+    // The reconcile tick runs every second, and the pauses double from 100 ms.
+    assert!((3..=9).contains(&offers), "{offers} offers in 4 seconds");
+    client.telepathy.shutdown().await;
 }
