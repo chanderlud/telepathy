@@ -31,8 +31,8 @@ use other_windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, MoveWindow, SW_HIDE, SW_SHOW, SendMessageA, ShowWindow,
     TranslateMessage, WM_CLOSE,
 };
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize};
+use std::sync::{Arc, Mutex, PoisonError};
 #[cfg(windows)]
 use tokio::select;
 use tokio::sync::Notify;
@@ -58,6 +58,10 @@ pub struct Overlay {
     _window: Arc<AtomicUsize>,
 
     enabled: Arc<AtomicBool>,
+
+    /// Held by `disable`, and by `enable` once its window has opened, so that each sees what
+    /// the other did to both `enabled` and the window.
+    switching: Arc<Mutex<()>>,
 
     visible: Arc<AtomicBool>,
 
@@ -106,6 +110,7 @@ impl Overlay {
         let this = Self {
             _window: Arc::new(AtomicUsize::new(tx.recv().await.unwrap_or(0))),
             enabled: Arc::new(AtomicBool::new(enabled)),
+            switching: Default::default(),
             visible: Default::default(),
             x: Arc::new(AtomicI32::new(x)),
             y: Arc::new(AtomicI32::new(y)),
@@ -138,6 +143,7 @@ impl Overlay {
     ) -> Overlay {
         Self {
             enabled: Arc::new(Default::default()),
+            switching: Default::default(),
             visible: Arc::new(Default::default()),
             x: Arc::new(Default::default()),
             y: Arc::new(Default::default()),
@@ -337,13 +343,28 @@ impl Overlay {
             self.y.load(Relaxed),
         );
 
-        self._window.store(tx.recv().await.unwrap_or(0), Relaxed);
+        let window = tx.recv().await.unwrap_or(0);
+        let _switching = self
+            .switching
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // While it opened, `disable` had no window to close, and another `enable` can have
+        // opened one since.
+        if self.enabled.load(Relaxed) && self._window.load(Relaxed) == 0 {
+            self._window.store(window, Relaxed);
+        } else {
+            Self::close(window);
+        }
     }
 
     #[cfg(not(windows))]
     async fn _enable(&self) {}
 
     pub fn disable(&self) {
+        let _switching = self
+            .switching
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let disabled = self.enabled.swap(false, Relaxed);
 
         if !disabled {
@@ -356,10 +377,13 @@ impl Overlay {
 
     #[cfg(windows)]
     fn _disable(&self) {
-        let hwnd = HWND(self._window.swap(0, Relaxed) as *mut _);
+        Self::close(self._window.swap(0, Relaxed));
+    }
 
+    #[cfg(windows)]
+    fn close(window: usize) {
         unsafe {
-            SendMessageA(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+            SendMessageA(HWND(window as *mut _), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
     }
 
@@ -528,6 +552,52 @@ mod tests {
         overlay.hide();
         assert!(!is_visible());
         overlay.disable();
+    }
+
+    /// The windows this process has open for overlays.
+    #[cfg(windows)]
+    fn open_windows() -> Vec<usize> {
+        use other_windows::Win32::UI::WindowsAndMessaging::{
+            FindWindowExW, GetWindowThreadProcessId,
+        };
+        use other_windows::core::w;
+        let mut windows = Vec::new();
+        let mut last = None;
+        while let Ok(window) = unsafe { FindWindowExW(None, last, w!("telepathy_overlay"), None) } {
+            let mut process = 0;
+            unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+            if process == std::process::id() {
+                windows.push(window.0 as usize);
+            }
+            last = Some(window);
+        }
+        windows
+    }
+
+    /// Opening a window takes a while, and `disable` has nothing to close until it is open.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn switching_the_overlay_while_its_window_opens_leaves_no_second_window() {
+        let overlay = Overlay::new(false, 10, 10, 600, 38, 36, 0x8000_0000, 0xFFFF_FFFF).await;
+        for round in 0..10 {
+            let mut opening = std::pin::pin!(overlay.enable());
+            assert!(futures_util::poll!(&mut opening).is_pending());
+            overlay.disable();
+            opening.await;
+            assert_eq!(open_windows(), [0; 0], "disabled in round {round}");
+
+            let mut opening = std::pin::pin!(overlay.enable());
+            assert!(futures_util::poll!(&mut opening).is_pending());
+            overlay.disable();
+            tokio::join!(opening, overlay.enable());
+            assert_eq!(
+                open_windows(),
+                [overlay._window.load(Relaxed)],
+                "enabled again in round {round}"
+            );
+            overlay.disable();
+            assert_eq!(open_windows(), [0; 0], "closed in round {round}");
+        }
     }
 
     /// The latency and the loss change without anything asking for a redraw.
