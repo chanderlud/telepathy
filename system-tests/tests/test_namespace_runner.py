@@ -1177,6 +1177,17 @@ def test_launcher_without_what_it_needs_says_so_and_touches_nothing(
     assert not (tmp_path / ".cache").exists(), "the lock was taken"
 
 
+def test_browser_launcher_without_a_command_shows_its_usage(tmp_path: Path) -> None:
+    command, environment, log = _launcher_that_logs(tmp_path, "browser/run.sh")
+
+    result = subprocess.run(command[:1], env=environment, capture_output=True, text=True, timeout=60)
+
+    assert result.returncode == 2
+    assert "usage:" in result.stderr
+    assert not log.exists(), "the launcher started something"
+    assert not (tmp_path / ".cache").exists(), "the lock was taken"
+
+
 @pytest.mark.parametrize("launcher", ALL_LAUNCHERS)
 def test_cleanup_goes_on_after_a_step_that_fails(tmp_path: Path, launcher: str) -> None:
     _skip_if_launcher_refuses_root(launcher)

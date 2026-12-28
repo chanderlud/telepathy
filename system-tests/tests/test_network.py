@@ -78,6 +78,9 @@ async def main():
     first, second, third = topology.client_namespaces
     addresses = [TopologyManager._client_addresses(7, 3, index) for index in range(3)]
     found["created"] = state()
+    found["clean qdisc"] = sh(
+        "tc", "qdisc", "show", "dev", topology._client_ifaces[first], namespace=first
+    ).stdout
     found["relay alias"] = sh("ip", "-o", "addr", "show", "dev", "lo").stdout.count(" 100.64.0.1/32 ")
     found["reaches"] = {
         "peer": pings(first, addresses[2][1]),
@@ -218,7 +221,9 @@ def test_setup_replaces_what_a_killed_run_left_and_teardown_removes_all(network:
 
 def test_profile_reaches_the_interface_of_the_client(network: dict) -> None:
     shaped = network["shaped"]
-    assert shaped["loss only"]["qdisc"].startswith("loss 100%"), shaped
+    assert "netem" not in network["clean qdisc"]
+    # Without the correlation that belongs to a profile with bursts.
+    assert shaped["loss only"]["qdisc"] == "loss 100%", shaped
     assert " 0 received" in shaped["loss only"]["ping"]
     assert shaped["delay only"]["qdisc"].startswith("delay 40ms"), shaped
     assert "loss" not in shaped["delay only"]["qdisc"]
