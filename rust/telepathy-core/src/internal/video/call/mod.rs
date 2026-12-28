@@ -334,11 +334,13 @@ impl<'a> CallVideo<'a> {
                 // Only this session is affected; the call and other sessions carry on.
                 let session_id = unreadable.session_id();
                 self.offers.take_if(|offer| offer.session_id == session_id);
-                if self
-                    .sessions
-                    .begin_stop(session_id, VideoTerminalReason::Failed)
-                    .await
-                    .is_some_and(|stopping| stopping.is_first())
+                let preparing = self.abandon_admission(session_id);
+                if preparing
+                    || self
+                        .sessions
+                        .begin_stop(session_id, VideoTerminalReason::Failed)
+                        .await
+                        .is_some_and(|stopping| stopping.is_first())
                 {
                     return Some(VideoControl::stop(session_id, VideoTerminalReason::Failed));
                 }
@@ -374,18 +376,19 @@ impl<'a> CallVideo<'a> {
                 None
             }
             VideoMessage::Stop(reason) => {
-                if self
-                    .admission
-                    .as_ref()
-                    .is_some_and(|admission| admission.session_id == session_id)
-                {
-                    self.admission = None;
-                }
+                self.abandon_admission(session_id);
                 self.offers.take_if(|offer| offer.session_id == session_id);
                 self.sessions.begin_stop(session_id, reason).await;
                 None
             }
         }
+    }
+
+    /// Drops the preparation of a remote offer. Returns false if it is for another session.
+    fn abandon_admission(&mut self, session_id: VideoSessionId) -> bool {
+        self.admission
+            .take_if(|admission| admission.session_id == session_id)
+            .is_some()
     }
 
     async fn receive_offer(

@@ -490,6 +490,38 @@ async fn unreadable_controls_only_affect_their_own_session() {
     call.close().await;
 }
 
+/// The peer offered a share this side can read, then sent something about it that it cannot.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_control_ends_a_share_that_is_still_being_prepared() {
+    let call = Coordinator::connect().await;
+    let mut video = CallVideo::new(&call.state.video, &call.config, &call.local, idle_port());
+    for unreadable in [
+        VideoControl::ready as fn(VideoSessionId) -> VideoControl,
+        |session_id| VideoControl::offer(session_id, display(1280, 720)),
+    ] {
+        let preparing = VideoSessionId::new();
+        let offer = VideoEnvelope::seal(VideoControl::offer(preparing, display(1280, 720)));
+        assert_eq!(video.receive(&offer).await, None);
+        let other = newer_envelope(VideoControl::ready(VideoSessionId::new()));
+        assert_eq!(video.receive(&other).await, None);
+        assert!(
+            video.admission.is_some(),
+            "another session's control leaves the preparation alone"
+        );
+
+        assert_eq!(
+            video.receive(&newer_envelope(unreadable(preparing))).await,
+            Some(VideoControl::stop(preparing, VideoTerminalReason::Failed))
+        );
+        assert!(
+            video.admission.is_none(),
+            "no player starts for a share that has ended"
+        );
+    }
+    drop(video);
+    call.close().await;
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn routed_stream_without_media_obeys_the_session_deadline_or_a_remote_stop() {
