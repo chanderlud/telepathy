@@ -1075,7 +1075,7 @@ fn validate_sea_frame_count(frame_count: usize) -> Result<(), Error> {
 mod tests {
     use super::*;
     #[cfg(not(target_family = "wasm"))]
-    use crate::devices::scripted_device::ScriptedDevice;
+    use crate::devices::scripted_device::{Failure, ScriptedDevice};
     use crate::internal::utils::db_to_multiplier;
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
@@ -1178,6 +1178,58 @@ mod tests {
                 ),
             }
         }
+    }
+
+    /// The sound is longer than the ring, so a reader that nobody stops waits for room and
+    /// keeps the volume.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn a_device_that_refuses_a_sound_tells_the_caller_and_keeps_nothing() {
+        let device = ScriptedDevice::new(2, 48_000, SampleFormat::F32);
+        let player = scripted_player(&device);
+        let sound = make_i16_wav(1, 48_000, &[16_000; 96_000]);
+        for refused in [
+            Failure::ReadConfig,
+            Failure::Build,
+            Failure::Start,
+            Failure::Crash,
+        ] {
+            device.set_failure(Some(refused));
+            let error = player.play(sound.clone()).await.err().unwrap();
+            let named = match &error {
+                Error::Device(DeviceError::DefaultConfig {
+                    direction: DeviceDirection::Output,
+                    ..
+                }) => Failure::ReadConfig,
+                Error::Stream(StreamError::BuildOutputStream {
+                    config: Some(config),
+                    ..
+                }) if config.sample_rate() == 48_000 => Failure::Build,
+                Error::Stream(StreamError::Play {
+                    direction: StreamDirection::Output,
+                    ..
+                }) => Failure::Start,
+                Error::Task(TaskError::PlaybackInitChannelClosed) => Failure::Crash,
+                other => panic!("{refused:?}: {other:?}"),
+            };
+            assert_eq!(named, refused);
+            assert_eq!(
+                error.to_string().ends_with("used by another app"),
+                refused != Failure::Crash,
+                "{error}"
+            );
+            assert!(!device.is_open(), "{refused:?}");
+            assert!(
+                wait_until(|| Arc::strong_count(&player.output_volume) == 1).await,
+                "the sound is still being read after {refused:?}"
+            );
+        }
+
+        device.set_failure(None);
+        let handle = player.play(sound).await.unwrap();
+        assert!(wait_until(|| device.play::<f32>(480)[959] > 0.4).await);
+        handle.cancel();
+        device.report(cpal::ErrorKind::DeviceNotAvailable);
     }
 
     /// A device that is gone never runs the callback again, so nothing else can end
