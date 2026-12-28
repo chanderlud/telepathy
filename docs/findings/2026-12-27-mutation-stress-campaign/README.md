@@ -4,13 +4,13 @@ The campaign tested the code at `a485f97b` by changing it in small ways and chec
 
 ## Result
 
-It found 141 bugs, of which 140 are fixed. [MS-AUDIO-14](audio.md) waits for a release of `cpal`. The numbers include unbounded growth that a peer can cause, two findings marked as security, and bugs in the test harness and scripts. One bug has an ID in two areas, MS-AUDIO-16 and MS-TOOLING-29.
+It found 145 bugs, of which 144 are fixed. [MS-AUDIO-14](audio.md) waits for a release of `cpal`. The numbers include unbounded growth that a peer can cause, two findings marked as security, and bugs in the test harness and scripts. One bug has an ID in two areas, MS-AUDIO-16 and MS-TOOLING-29.
 
 | Area | Components | High | Medium | Low | Missing or weak tests | Record |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
-| calls | `telepathy-core`: `call/`, `session/`, `messages.rs`, `error.rs` | 0 | 4 | 4 | 12 | [calls.md](calls.md) |
-| rooms | `telepathy-core`: `room/`, `directory/`, `runtime/`, `internal.rs`, `frontend_events.rs`, `callbacks.rs` | 2 | 6 | 8 | 3 | [rooms.md](rooms.md) |
-| audio | `telepathy-audio`, and `media/` in `telepathy-core` | 2 | 5 | 9 | 1 | [audio.md](audio.md) |
+| calls | `telepathy-core`: `call/`, `session/`, `messages.rs`, `error.rs` | 0 | 4 | 4 | 13 | [calls.md](calls.md) |
+| rooms | `telepathy-core`: `room/`, `directory/`, `runtime/`, `internal.rs`, `frontend_events.rs`, `callbacks.rs` | 2 | 8 | 8 | 3 | [rooms.md](rooms.md) |
+| audio | `telepathy-audio`, and `media/` in `telepathy-core` | 2 | 5 | 11 | 1 | [audio.md](audio.md) |
 | video | `telepathy-core`: `video/`, `overlay`, `flutter`, `types.rs`, `lib.rs` | 1 | 3 | 7 | 2 | [video.md](video.md) |
 | flutter | `lib/` and `test/` | 0 | 21 | 34 | 18 | [flutter.md](flutter.md) |
 | tooling | `telepathy-cli`, `system-tests/`, `.github/scripts/`, `scripts/`, `web/`, `rust_builder/` and the platform runners | 1 | 11 | 23 | 19 | [tooling.md](tooling.md) |
@@ -42,23 +42,26 @@ What a peer could do to an app that does not answer events, for example a phone 
 | tooling, the CLI | 196 | 139 | 54 | 3 |
 | tooling, Python files | 3,239 | 2,657 | | 582 |
 
-The runs were made at the commit each record names. Later fixes were checked with mutants built by hand. Most of what is left in the Rust code is equivalent or belongs to another platform. In `lib/ui/` and the Python harness more is left that a test could catch, and the records list it.
+The runs were made at the commit each record names. Later fixes were checked with mutants built by hand. cargo-mutants cannot change code inside `select!` and other macros, so a last round went through the lines that no test ran and made mutants there by hand. It found four more bugs. Most of what is left in the Rust code is equivalent or belongs to another platform. In `lib/ui/` and the Python harness more is left that a test could catch, and the records list it.
 
 ## Tests
 
-Run on Linux with retries and reruns turned off. The last column is the merged code at `21fb5870`, and only documents changed after it.
+Run on Linux with retries and reruns turned off. The last column is the merged code at `a2bf2e91`. After it only documents and one comment in a generated file changed.
 
 | Suite | At `a485f97b` | At the end |
 | --- | --- | --- |
-| Rust main suite | 474 passed, 2 skipped | 685 passed, 2 skipped |
-| Core integration suite | 345 passed | 405 passed, in each of 10 rounds |
+| Rust main suite | 474 passed, 2 skipped | 744 passed, 2 skipped |
+| Core integration suite | 345 passed | 418 passed, in each of 10 rounds |
 | Flutter tests | 611 passed, 2 skipped | 1,130 passed |
 | Line coverage of `lib/` | 90.0% | 96.5% |
-| System tests | 124 passed, 3 skipped | 304 passed, 46 skipped |
+| Line coverage of the Rust production code | not measured | 96.9% |
+| System tests | 124 passed, 3 skipped | 306 passed, 46 skipped |
 | Browser tests | 24 passed | 64 passed |
 | Script tests | 19 passed | 43 passed |
 
 The baselines of the system and browser tests were taken after the first fixes of the CLI, before the harness changed. `cargo fmt`, Clippy for the three packages with all targets and features, `dart format` and `flutter analyze` are clean, apart from seven older Clippy warnings in the tests and an example of `telepathy-audio`. The generated bindings match the code.
+
+The Rust coverage counts the main and the core integration suite and leaves out the test modules. Most of the 502 lines that are left cannot run on Linux, only print, or belong to the CLI, which the system tests run in a process of its own. The records give the reasons.
 
 ## How it was done
 
