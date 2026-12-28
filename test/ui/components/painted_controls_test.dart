@@ -127,15 +127,15 @@ void main() {
       (WidgetTester tester) async {
     Pixels pixels = await show(
       tester,
-      SizedBox(
+      const SizedBox(
         width: 400,
         height: 200,
         child: TpTabs(
-          tabs: const <TpTab>[
+          tabs: <TpTab>[
             TpTab(icon: TpIcons.copy, label: 'Contacts'),
             TpTab(icon: TpIcons.trash, label: 'Chat'),
           ],
-          children: const <Widget>[SizedBox(), SizedBox()],
+          children: <Widget>[SizedBox(), SizedBox()],
         ),
       ),
     );
