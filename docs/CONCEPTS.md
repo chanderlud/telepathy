@@ -84,7 +84,7 @@ The time during which a contact's direct offers are declined without a prompt. I
 A per-client counter incremented on each room join; orders local room replacements. Not comparable across clients and not part of the room hash (the hash covers members only).
 
 ### Goodbye Grace
-An outgoing room negotiation that receives a goodbye mid-negotiation waits briefly (500ms) for an affirmative response before ending, because a teardown goodbye from the previous room generation can cross with a fresh join. An outgoing direct offer waits the same time after a goodbye with a reason that the peer may have written for the call both sides just ended. An answer to the offer in that time is handled as usual, and without one the goodbye ends the call with its reason.
+An outgoing room negotiation that receives a goodbye mid-negotiation waits briefly (500ms) for an affirmative response before ending, because a teardown goodbye from the previous room generation can cross with a fresh join. An outgoing direct offer waits the same time after a goodbye with a reason that the peer may have written for the call both sides just ended. An answer to the offer in that time is handled as usual. Without one the goodbye ends the call with its reason, and the caller withdraws the offer, because the callee may still ring for it. Another goodbye during the wait replaces the held one and keeps its deadline.
 
 ## Flutter UI
 
