@@ -18,10 +18,11 @@ was only read. Since the restart of 2026-12-28 its users can make namespaces. Th
 pass ran that launcher, its tests and the mutants of the harness as the normal user.
 Nothing for Android, iOS, macOS or Windows was built or run.
 
-The record has three parts. The sections up to [Second pass](#second-pass) describe the
+The record has four parts. The sections up to [Second pass](#second-pass) describe the
 first pass at `f5002e63`. They are kept as written, apart from the status of a finding
 that a later part closed. [After the merge](#after-the-merge) answers two reviews of the
-merged campaign code. The table of findings covers all three.
+merged campaign code, and [After the coverage run](#after-the-coverage-run) tests the
+commands of the CLI that no test sent. The table of findings covers all four.
 
 ## Findings
 
@@ -80,6 +81,7 @@ merged campaign code. The table of findings covers all three.
 | MS-TOOLING-51 | Bug | Medium | `telepathy-cli` `callbacks.rs` | Session statuses, call states and accept prompts queue without a bound behind a stalled stdout | Fixed |
 | MS-TOOLING-52 | Bug | Low | `stop-command.sh` | A process that the tests of an interrupted launcher leave running outlives it | Fixed |
 | MS-TOOLING-53 | Bug | Low | `run-in-user-namespace.sh` | A `slirp4netns` that ignores SIGTERM holds the launcher for good | Fixed |
+| MS-TOOLING-54 | Missing test | - | `telepathy-cli` `runner.rs` | Nine audio commands are sent by no test, and `set_muted` and `stop_session` by none that checks what they do | Added |
 
 Solution notes:
 [command lines](../../solutions/runtime-errors/cli-command-lines-read-the-wrong-way-2026-12-27.md) (01, 02, 03, 05, 21, 32),
@@ -1544,3 +1546,102 @@ The 46 skips of the privileged suite are 45 cases that start a launcher which re
 root, and the test of the privileged wrapper that must start as a user. The ten of the
 harness tests are the ones that need root. The commit after `1204fc9c` changes only the
 records.
+
+## After the coverage run
+
+A line coverage run on the merged code (`75c4b004`) showed handlers in
+`telepathy-cli/src/runner.rs` that no Rust test ran. The system tests drive the CLI in a
+process of its own, so the lead compared the lines with what the scenarios send.
+
+### MS-TOOLING-54: commands of the CLI that no test sent
+
+**What was missing.** Checked against the scenarios, the system tests, the browser tests
+and the CLI's own tests:
+
+| Command | Sent before by |
+|---|---|
+| `set_deafened`, `set_input_volume_db`, `set_output_volume_db`, `set_rms_threshold_db`, `set_denoise`, `set_efficiency_mode`, `set_play_custom_ringtones`, `set_input_device`, `set_output_device` | Nothing |
+| `set_muted` | One room test, which mutes before the room and checks only that the unmute is heard, and two tests of a refused value |
+| `stop_session` | One browser test, as a way to make a caller disappear |
+| `start_session`, `stop_session` and `start_call` for a contact the CLI does not know | Nothing. `send_chat` and the two stall commands had such a test |
+
+The lead's note also names the reset of all sessions. `restart_manager` is sent by three
+system tests, so this takes `stop_session` for the session command that was missing.
+
+**How an effect shows in one process.** With `--capture-audio-frame-indices` the
+microphone gives frame n the constant level n / 4096, and the speaker records the number
+of each frame it plays. An `audio_test` runs the whole input and output path of a call
+between them and reports statistics. A gain of 6.0206 dB plays frame n as 2n. A threshold
+of 58 dB lies between the levels of frames 99 and 100. The first forty quiet frames pass,
+because the input cuts only a silence longer than that, so frames 41 to 99 are missing.
+
+| Command | Seen | Test in `audio_controls.rs` |
+|---|---|---|
+| `set_muted` | No frame is played and both levels stay 0, until the unmute | `a_muted_microphone_sends_no_frame_until_it_is_unmuted` |
+| `set_deafened` | No frame is played, the input level rises and the output level stays 0, until the undeafen | `a_deafened_speaker_plays_no_frame_while_the_microphone_is_still_heard` |
+| `set_rms_threshold_db` | Frames 45 to 90 are missing | `the_threshold_drops_the_frames_below_it` |
+| `set_input_volume_db` | With the threshold, only 84 to 92 are missing: the gain doubles the level before the threshold sees it | `the_input_volume_is_applied_before_the_threshold` |
+| `set_output_volume_db` | With the threshold, 84 to 180 are missing: the same frames are dropped and the rest play at twice their number | `the_output_volume_is_applied_after_the_threshold` |
+| `set_denoise` | No frame number above 20 in a hundred frames: the suppression removes a constant level | `noise_suppression_takes_the_constant_level_out_of_the_frames` |
+| `set_efficiency_mode` | A third or less of the statistics lines for 200 played frames | `efficiency_mode_reports_statistics_less_often` |
+| `set_input_device`, `set_output_device` | The audio test fails with "input device not found" or "output device not found" and the name, runs again after `null`, and runs with the listed device | `an_audio_test_opens_the_devices_that_were_chosen` |
+| All ten | A value of the wrong kind, or beyond a 32-bit float, is refused with the command's id | `audio_settings_refuse_a_value_of_the_wrong_kind` |
+| `start_session`, `stop_session`, `start_call` | "unknown contact_id" for a contact the CLI does not know | `session_and_call_commands_refuse_a_contact_they_do_not_know` |
+
+**What two CLIs show** (`test_scenarios.py`):
+
+| Command | Seen | Test |
+|---|---|---|
+| `set_play_custom_ringtones`, `set_custom_ringtone` | `has_ringtone` in the prompt of the callee is true only while the caller sends a ringtone and the callee plays custom ones | `test_call_prompt_has_the_ringtone_only_for_a_callee_that_plays_custom_ones` |
+| `stop_session` | The peer hears `Inactive`, a call is refused with "No session found for contact", and after `start_session` both are connected and a call rings again | `test_session_stopped_by_one_side_takes_no_call_until_it_is_started_again` |
+
+**Changed to make an effect visible.**
+
+- The host of `--capture-audio-frame-indices` opened any device, as the basic mock does,
+  so no test could tell which device a command had chosen. It now opens the one device it
+  lists and refuses another with the error of a real host. The device test timed out on
+  the old host.
+- No CLI could send a ringtone, so `has_ringtone` was false in every system test and the
+  switch of the callee had nothing to show. `set_custom_ringtone` is new: the base64 of a
+  SEA file, or `null`. `a_ringtone_is_the_base64_of_a_sound_the_app_can_play` checks what
+  it refuses. The tests use `assets/sounds/mute.sea` of the app.
+
+**No bug found.** Each handler calls what its name says.
+
+**Mutants.** 23 changes to the handlers, each applied by hand (`mut_cmds.py`): a call
+removed, or swapped for its neighbour, such as deafened for muted, the output for the
+input volume and the output for the input device. All 23 fail a test. The 19 that one
+CLI can show fail the test named for the command above. The four for the ringtone
+commands and `stop_session` fail their scenario.
+
+**Learned on the way, and written into `docs/CLI.md`.**
+
+- The threshold of `set_rms_threshold_db` counts from one step of a 16-bit sample, so full
+  scale is about 90 dB. The app's lowest setting of -16 dB cuts nothing.
+- `set_denoise` applies from the next call or audio test.
+- A callee shows no fourth prompt of a caller that gave up three times in a row, so the
+  ringtone test makes three calls.
+- The first frame after a gap can play a few numbers off, because the codec is lossy. The
+  tests compare ranges of frame numbers.
+
+**Not covered.**
+
+- The audio settings in a call between two CLIs. A call and an audio test start the same
+  input and output path.
+- Real devices. The device test runs on the capture host.
+- The error reply of `set_output_volume_db`, which needs a poisoned lock.
+- The browser tests, which did not run.
+
+### Checks after the coverage run
+
+nextest ran with `--retries 0` and pytest with `-p no:rerunfailures`. The launcher was
+started as the normal user in the foreground. Every run used the tree of `d110f1ef`.
+
+| Check | Command | Result |
+|---|---|---|
+| CLI tests, ten times | `cargo nextest run -p telepathy-cli -j 6 --retries 0 --stress-count 10` | 10 of 10 iterations, 70 tests each, 148 s |
+| The new CLI tests under load | the same with `-j 16` and `audio_controls` | 10 of 10 iterations, 12 tests each |
+| Format | `cargo fmt --manifest-path rust/Cargo.toml --all --check` | exit 0 |
+| Clippy | `cargo clippy --manifest-path rust/Cargo.toml -p telepathy-cli --all-targets --all-features` | exit 0, no warning |
+| The two new scenarios | `system-tests/run-privileged.sh … pytest system-tests/tests/test_scenarios.py -k …`, five iterations, eight workers | 10 passed, exit 0 |
+| All scenarios | the same without `-k`, one iteration | 78 passed in 90 s, exit 0 |
