@@ -17,7 +17,7 @@ case "$*" in
     *"-framerate 7 "*) exit 1;;
     *"-frames:v 1 "*) exit;;
 esac
-echo $$ > "$(dirname "$0")/capture.$$"
+: > "$(dirname "$0")/capture.$$"
 while echo "$*"; do sleep 0.01; done
 "#;
 
@@ -25,7 +25,7 @@ while echo "$*"; do sleep 0.01; done
 const FFPLAY: &str = r#"#!/bin/sh
 case "$*" in *-decoders*) echo ' V....D h264 H.264'; exit;; esac
 directory=$(dirname "$0")
-echo $$ > "$directory/player.$$"
+: > "$directory/player.$$"
 while read -r line; do
     [ -e "$directory/close" ] && exit
     echo "$line" >> "$directory/played.$$"
@@ -47,10 +47,12 @@ impl Programs {
             .collect()
     }
 
+    /// The process IDs of the scripts that ran. They are in the names of the files, because a
+    /// script can be killed before it has written anything.
     fn started(&self, prefix: &str) -> Vec<String> {
         self.files(prefix)
             .iter()
-            .map(|path| std::fs::read_to_string(path).unwrap().trim().to_string())
+            .map(|path| path.extension().unwrap().to_str().unwrap().to_string())
             .collect()
     }
 
@@ -328,8 +330,8 @@ fn both_peers_share_at_once_and_one_share_outlives_the_other() {
                     .collect();
                 assert_eq!(ended, [(from_bob, role, VideoPhase::Terminal)]);
             }
-            assert!(programs.running("capture.").is_empty());
-            assert!(programs.running("player.").is_empty());
+            assert_eq!(programs.running("capture."), [""; 0]);
+            assert_eq!(programs.running("player."), [""; 0]);
         },
     );
 }
@@ -356,12 +358,12 @@ fn a_share_that_starts_again_and_again_leaves_no_process() {
                     call.alice.ends(session_id).await,
                     Some(VideoTerminalReason::Stopped)
                 );
-                assert!(programs.running("capture.").is_empty());
+                assert_eq!(programs.running("capture."), [""; 0]);
             }
             assert!(programs.started("capture.").len() >= 6);
             let [alice, _] = call.end().await;
             assert!(alice.is_empty(), "{alice:?}");
-            assert!(programs.running("player.").is_empty());
+            assert_eq!(programs.running("player."), [""; 0]);
         },
     );
 }
@@ -390,7 +392,7 @@ fn a_capture_that_is_killed_fails_the_share_for_both_peers() {
                 panic!("only the sharing user's FFmpeg failed: {records:?}");
             };
             assert!(record.contains("signal: 9"), "{record}");
-            assert!(programs.running("player.").is_empty());
+            assert_eq!(programs.running("player."), [""; 0]);
             let next = call.bob.share(3_500_000).await;
             call.alice.reaches(next, VideoPhase::Active).await;
             call.end().await;
@@ -412,7 +414,7 @@ fn closing_the_player_window_stops_the_share_for_both_peers() {
             let stopped = Some(VideoTerminalReason::Stopped);
             assert_eq!(call.bob.ends(session_id).await, stopped);
             assert_eq!(call.alice.ends(session_id).await, stopped);
-            assert!(programs.running("capture.").is_empty());
+            assert_eq!(programs.running("capture."), [""; 0]);
             call.end().await;
         },
     );
@@ -480,8 +482,8 @@ fn a_session_replaced_during_a_share_ends_it_and_the_next_one_can_share() {
             assert_eq!(programs.running("player.").len(), 1);
             old.end().await;
             new.end().await;
-            assert!(programs.running("capture.").is_empty());
-            assert!(programs.running("player.").is_empty());
+            assert_eq!(programs.running("capture."), [""; 0]);
+            assert_eq!(programs.running("player."), [""; 0]);
         },
     );
 }
