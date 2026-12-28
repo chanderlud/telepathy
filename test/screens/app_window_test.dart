@@ -347,6 +347,32 @@ void main() {
       }, variant: phones);
     }
 
+    testWidgets('keep the newest one when an early write ends last',
+        (WidgetTester tester) async {
+      await start(tester);
+      addTearDown(() => tester.binding
+          .handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+      unawaited(audio.updateOutputVolume(3));
+      unawaited(audio.updateOutputVolume(9));
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      unawaited(audio.updateOutputVolume(5));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await tester.pump();
+      expect(store.waiting, hasLength(3));
+
+      store.finish('outputVolume');
+      await tester.pump();
+      while (store.waiting.isNotEmpty) {
+        store.finishNewest();
+        await tester.pump();
+      }
+
+      await audio.settled();
+      store.parking = false;
+      expect(await SharedPreferencesAsync().getDouble('outputVolume'), 5);
+    }, variant: phones);
+
     testWidgets('go out for a new room when a phone app is left',
         (WidgetTester tester) async {
       final _SlowKeychain keychain = _SlowKeychain();

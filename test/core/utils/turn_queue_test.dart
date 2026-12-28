@@ -119,11 +119,89 @@ void main() {
       await turns.settled;
     });
 
+    test('leave the newest value, in whatever order the writes end', () async {
+      /// Writes 3, 9 and 5, starts early after 9 and after 5, and ends the
+      /// writes in the [order] given as places in the list of open ones.
+      /// Returns how many are open then.
+      Future<int> run(List<int> order) async {
+        final TurnQueue turns = TurnQueue();
+        final List<(int, Completer<void>)> open = <(int, Completer<void>)>[];
+        int? stored;
+        Future<void> store(int value) async {
+          final Completer<void> disk = Completer<void>();
+          open.add((value, disk));
+          await disk.future;
+          stored = value;
+        }
+
+        bool settled = false;
+        unawaited(turns.add(() => store(3), repeatable: true));
+        unawaited(turns.add(() => store(9), repeatable: true));
+        await pumpEventQueue(times: 5);
+        turns.startWaiting();
+        unawaited(turns.add(() => store(5), repeatable: true));
+        turns.startWaiting();
+        unawaited(turns.settled.then((_) => settled = true));
+        for (final int place in order) {
+          open.removeAt(place).$2.complete();
+          await pumpEventQueue(times: 5);
+        }
+        expect(settled, open.isEmpty, reason: 'after $order');
+        if (open.isEmpty) expect(stored, 5, reason: 'after $order');
+        return open.length;
+      }
+
+      int orders = 0;
+      Future<void> tryAll(List<int> order) async {
+        final int open = await run(order);
+        if (open == 0) orders++;
+        for (int place = 0; place < open; place++) {
+          await tryAll(<int>[...order, place]);
+        }
+      }
+
+      await tryAll(<int>[]);
+      expect(orders, greaterThan(5));
+    });
+
+    testWidgets('do not hold up the rest when one never ends',
+        (WidgetTester tester) async {
+      // Made here, so that its timers follow the clock of the test.
+      final TurnQueue turns = TurnQueue();
+      final Completer<void> slow = Completer<void>();
+      final Completer<void> hanging = Completer<void>();
+      final List<Completer<void>> firstRuns = <Completer<void>>[slow, hanging];
+      final List<String> stored = <String>[];
+      Future<void> store(String value) async {
+        if (firstRuns.isNotEmpty) await firstRuns.removeAt(0).future;
+        stored.add(value);
+      }
+
+      unawaited(turns.add(() => store('a'), repeatable: true));
+      unawaited(turns.add(() => store('b'), repeatable: true));
+      await tester.pump();
+      turns.startWaiting();
+      bool created = false;
+      unawaited(turns.add(() async => created = true));
+      unawaited(turns.add(() => store('c'), repeatable: true));
+      slow.complete();
+      await tester.pump();
+      expect(stored, <String>['a']);
+
+      await tester.pump(TurnQueue.maxEarlyWait);
+      expect(stored, <String>['a', 'b', 'c']);
+      expect(created, isTrue);
+
+      // It ends after all, and what was stored since then is stored again.
+      hanging.complete();
+      await tester.pump();
+      expect(stored, <String>['a', 'b', 'c', 'b', 'b', 'c']);
+    });
+
     test('report a failure only in their turn', () async {
       unawaited(turns.add(() => write('a'), repeatable: true));
-      final Future<void> failing = turns.add<void>(
-          () async => throw StateError('disk full'),
-          repeatable: true);
+      final Future<void> failing = turns
+          .add<void>(() => throw StateError('disk full'), repeatable: true);
       await pumpEventQueue();
 
       turns.startWaiting();
