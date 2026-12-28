@@ -578,8 +578,10 @@ mod tests {
 
     /// The app shows these messages, so each names what failed, and the reason is
     /// reachable through `source`.
-    #[test]
-    fn errors_say_what_failed_and_keep_the_reason() {
+    #[tokio::test]
+    async fn errors_say_what_failed_and_keep_the_reason() {
+        let canceled_task = tokio::spawn(std::future::pending::<()>());
+        canceled_task.abort();
         let cases: Vec<(Error, &str, Option<&str>)> = vec![
             (
                 DeviceError::DefaultConfig {
@@ -659,6 +661,11 @@ mod tests {
                 Error::Task(TaskError::PlaybackInitChannelClosed),
                 "before initialization",
                 None,
+            ),
+            (
+                canceled_task.await.unwrap_err().into(),
+                "cancelled",
+                Some("was cancelled"),
             ),
             (
                 Error::AudioFile(AudioFileError::UnsupportedFormat {
