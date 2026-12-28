@@ -1,5 +1,6 @@
 use std::mem;
 use std::ptr::null_mut;
+use std::sync::LazyLock;
 use std::sync::atomic::Ordering::Relaxed;
 
 use crate::overlay::color::{BAD_COLOR, percent_to_color};
@@ -16,12 +17,12 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Graphics::GdiPlus::{
     GdipCreateBitmapFromScan0, GdipCreateFont, GdipCreateHBITMAPFromBitmap, GdipCreateSolidFill,
-    GdipDeleteBrush, GdipDeleteFont, GdipDeleteFontFamily, GdipDeleteGraphics,
-    GdipDeleteStringFormat, GdipDisposeImage, GdipDrawString, GdipFillRectangle,
-    GdipGetFontCollectionFamilyList, GdipGetImageGraphicsContext, GdipMeasureString,
-    GdipNewPrivateFontCollection, GdipPrivateAddMemoryFont, GdipSetTextRenderingHint,
-    GdipStringFormatGetGenericDefault, GdiplusStartup, GdiplusStartupInput, GpFont,
-    GpFontCollection, GpFontFamily, GpGraphics, GpStringFormat, RectF, TextRenderingHint, Unit,
+    GdipDeleteBrush, GdipDeleteFont, GdipDeleteGraphics, GdipDeleteStringFormat, GdipDisposeImage,
+    GdipDrawString, GdipFillRectangle, GdipGetFontCollectionFamilyList,
+    GdipGetImageGraphicsContext, GdipMeasureString, GdipNewPrivateFontCollection,
+    GdipPrivateAddMemoryFont, GdipSetTextRenderingHint, GdipStringFormatGetGenericDefault,
+    GdiplusStartup, GdiplusStartupInput, GpFont, GpFontCollection, GpFontFamily, GpGraphics,
+    GpStringFormat, RectF, TextRenderingHint, Unit,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleA;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -34,6 +35,18 @@ use windows::core::{BOOL, PCWSTR};
 
 pub(crate) const CLASS_NAME: &str = "telepathy_overlay";
 const FONT_BYTES: &[u8] = include_bytes!("../../../../assets/Inconsolata.ttf");
+
+/// GDI+ keeps a copy of every font it is given, so the font is loaded once and not for each
+/// frame. None if it cannot be loaded.
+static FONT_FAMILY: LazyLock<Option<FontFamily>> = LazyLock::new(|| unsafe { load_font() });
+
+#[derive(Clone, Copy)]
+struct FontFamily(*mut GpFontFamily);
+
+// SAFETY: GDI+ objects belong to the process. Only the thread of the current overlay window
+// draws with this one.
+unsafe impl Send for FontFamily {}
+unsafe impl Sync for FontFamily {}
 
 pub(crate) unsafe fn build_window(width: i32, height: i32, x: i32, y: i32) -> Result<HWND> {
     unsafe {
@@ -133,6 +146,9 @@ unsafe extern "system" fn window_proc(
 }
 
 unsafe fn draw_overlay(hwnd: HWND) {
+    let Some(FontFamily(font_family)) = *FONT_FAMILY else {
+        return;
+    };
     unsafe {
         let hdc_screen = GetDC(None);
         let hdc_mem = CreateCompatibleDC(Some(hdc_screen));
@@ -160,34 +176,6 @@ unsafe fn draw_overlay(hwnd: HWND) {
             width as f32,
             height as f32,
         );
-
-        let mut font_collection: *mut GpFontCollection = null_mut();
-        let status = GdipNewPrivateFontCollection(&mut font_collection);
-
-        if status.0 != 0 {
-            error!("failed to create private font collection: {}", status.0);
-            return;
-        }
-
-        let font_size = FONT_BYTES.len() as i32;
-        let font_ptr = FONT_BYTES.as_ptr() as *const std::ffi::c_void;
-
-        let status = GdipPrivateAddMemoryFont(font_collection, font_ptr, font_size);
-        if status.0 != 0 {
-            error!("failed to add memory font: {}", status.0);
-            return;
-        }
-
-        let mut font_families: [*mut GpFontFamily; 1] = [null_mut()];
-        let mut found: i32 = 0;
-        let status =
-            GdipGetFontCollectionFamilyList(font_collection, &mut font_families, &mut found);
-        if status.0 != 0 || found == 0 {
-            error!("failed to retrieve font family {}", status.0);
-            return;
-        }
-
-        let font_family = font_families[0];
 
         let mut font = null_mut();
         GdipCreateFont(
@@ -284,13 +272,40 @@ unsafe fn draw_overlay(hwnd: HWND) {
         SelectObject(hdc_mem, old_bitmap);
         _ = DeleteObject(h_bitmap.into());
         _ = DeleteDC(hdc_mem);
-        GdipDeleteFontFamily(font_family);
         GdipDeleteFont(font);
         GdipDeleteStringFormat(string_format);
         GdipDeleteGraphics(graphics);
         GdipDisposeImage(bitmap.cast());
         GdipDeleteBrush(background_brush.cast());
         ReleaseDC(None, hdc_screen);
+    }
+}
+
+/// Needs a running GDI+.
+unsafe fn load_font() -> Option<FontFamily> {
+    unsafe {
+        let mut collection: *mut GpFontCollection = null_mut();
+        let status = GdipNewPrivateFontCollection(&mut collection);
+        if status.0 != 0 {
+            error!("failed to create private font collection: {}", status.0);
+            return None;
+        }
+
+        let bytes = FONT_BYTES.as_ptr() as *const std::ffi::c_void;
+        let status = GdipPrivateAddMemoryFont(collection, bytes, FONT_BYTES.len() as i32);
+        if status.0 != 0 {
+            error!("failed to add memory font: {}", status.0);
+            return None;
+        }
+
+        let mut families: [*mut GpFontFamily; 1] = [null_mut()];
+        let mut found: i32 = 0;
+        let status = GdipGetFontCollectionFamilyList(collection, &mut families, &mut found);
+        if status.0 != 0 || found == 0 {
+            error!("failed to retrieve font family {}", status.0);
+            return None;
+        }
+        Some(FontFamily(families[0]))
     }
 }
 
