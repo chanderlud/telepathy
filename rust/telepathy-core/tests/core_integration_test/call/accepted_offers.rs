@@ -1162,6 +1162,27 @@ async fn ms_calls_14_a_prompt_that_closes_on_an_unreadable_message_answers_its_o
     call.shut_down().await;
 }
 
+/// A caller that says goodbye while its offer rings waits for no answer. After a plain
+/// goodbye the prompt closes, and after a replaced session it waits for the offer to come
+/// again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_goodbye_during_the_prompt_gets_no_answer() {
+    for (reason, left) in [
+        (HUNG_UP, CallSlotState::Idle),
+        (SESSION_REPLACED, CallSlotState::PendingIncoming),
+    ] {
+        let mut call = ScriptedCall::connected().await;
+        call.send(ScriptedControl::hello(OFFER)).await;
+        call.prompts.wait_opened().await;
+
+        call.send(ScriptedControl::Goodbye { reason }).await;
+
+        call.assert_silent().await;
+        assert_eq!(call.slot(), left, "after a goodbye with reason {reason}");
+        call.shut_down().await;
+    }
+}
+
 /// The caller writes withdrawals of other offers without a pause, so the callee nearly
 /// always has one to read while its user answers.
 #[tokio::test(flavor = "multi_thread")]
@@ -2317,6 +2338,21 @@ async fn a_call_the_replacement_cannot_place_again_is_withdrawn() {
         read_scripted_control(&mut call.recv).await,
         ScriptedControl::Withdraw { offer_id }
     );
+    call.shut_down().await;
+}
+
+/// The microphone is gone before any session sends the offer. The peer never heard of the
+/// call, so it hears nothing of its end either.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_that_no_session_offered_is_not_withdrawn() {
+    let mut call = ScriptedCall::connected().await;
+    call.use_input_device(STALE_INPUT_DEVICE_ID).await;
+
+    let caller = &call.callee.telepathy;
+    caller.start_call(&call.caller).await.unwrap();
+
+    call.hears_one_end().await;
+    call.assert_silent().await;
     call.shut_down().await;
 }
 
