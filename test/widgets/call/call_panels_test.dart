@@ -1,4 +1,5 @@
 import 'package:flutter/widgets.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
@@ -17,6 +18,7 @@ import 'package:telepathy/widgets/common/gradient_chart.dart';
 
 import '../../support/control_finders.dart';
 import '../../support/fake_contact.dart';
+import '../../support/mock_app.dart' show svgAsset;
 import '../../support/scripted_backend.dart' hide SvgAwareAssetBundle;
 import '../../support/test_page.dart';
 import '../home/support/layout_harness.dart';
@@ -181,6 +183,30 @@ void main() {
       await tester.pump();
       expect(find.text('Room waiting for peers'), findsOneWidget);
       await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('color the latency from good to bad',
+        (WidgetTester tester) async {
+      await open(tester, 260);
+      final TpColors colors = TpThemeData.dark().colors;
+      for (final (int latency, Color color) in <(int, Color)>[
+        (0, colors.meterLow),
+        (100, colors.meterMid),
+        (200, colors.meterHigh),
+      ]) {
+        statistics.setStatistics(Statistics(
+          inputLevel: 0,
+          outputLevel: 0,
+          latency: BigInt.from(latency),
+          uploadBandwidth: BigInt.zero,
+          downloadBandwidth: BigInt.zero,
+          loss: BigInt.zero,
+        ));
+        await tester.pump();
+        expect(tester.widget<SvgPicture>(svgAsset('Latency.svg')).colorFilter,
+            ColorFilter.mode(color, BlendMode.srcIn),
+            reason: '$latency ms');
+      }
     });
 
     testWidgets('show the latest latency and bandwidth',

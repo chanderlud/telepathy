@@ -260,6 +260,36 @@ void main() {
     expect(handles(), isFalse, reason: 'there is nothing to select');
   }, variant: _android);
 
+  testWidgets('touch handles hang below the text and the menu stands above',
+      (WidgetTester tester) async {
+    final TextEditingController controller = TextEditingController(text: 'Zoë');
+    addTearDown(controller.dispose);
+    await show(tester, TpTextField(label: 'Name', controller: controller));
+    final Rect text = tester.getRect(find.byType(EditableText));
+    await tester.longPressAt(text.centerLeft + const Offset(8, 0));
+    await tester.pumpAndSettle();
+    expect(controller.selection,
+        const TextSelection(baseOffset: 0, extentOffset: 3));
+
+    final RenderEditable render = editable(tester).renderEditable;
+    final List<Offset> ends = <Offset>[
+      for (final TextSelectionPoint end
+          in render.getEndpointsForSelection(controller.selection))
+        render.localToGlobal(end.point),
+    ];
+    final Pixels pixels = await Pixels.of(tester);
+    final Color accent = TpThemeData.dark().colors.accent;
+    // Each handle is 22 px wide, outside the selection, with its point on it.
+    expect(pixels.at(ends.first + const Offset(-11, 11)), looksLike(accent));
+    expect(pixels.at(ends.first + const Offset(-2, 2)), looksLike(accent));
+    expect(pixels.at(ends.last + const Offset(11, 11)), looksLike(accent));
+    expect(pixels.at(ends.last + const Offset(2, 2)), looksLike(accent));
+
+    final Rect menu = tester.getRect(find.byType(TpMenuPanel));
+    expect(menu.bottom,
+        closeTo(ends.first.dy - render.preferredLineHeight - 8, 2));
+  }, variant: _android);
+
   testWidgets('a tap on the cursor handle opens and closes the edit menu',
       (WidgetTester tester) async {
     final TextEditingController controller =

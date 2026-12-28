@@ -104,6 +104,21 @@ void main() {
     expect(route.navigator!.userGestureInProgress, isFalse);
   }, variant: _ios);
 
+  testWidgets('a short edge drag that is let go in motion snaps back too',
+      (tester) async {
+    final TpPageRoute<void> route = await _openSettings(tester);
+    final TestGesture drag = await tester.startGesture(const Offset(8, 200));
+    // Half the width of the page per second, which is no fling.
+    for (int step = 1; step <= 24; step++) {
+      await drag.moveBy(const Offset(4, 0),
+          timeStamp: Duration(milliseconds: step * 20));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    await drag.up(timeStamp: const Duration(milliseconds: 481));
+    await tester.pumpAndSettle();
+    expect(route.isCurrent, isTrue);
+  }, variant: _ios);
+
   testWidgets('a short back fling from the RTL edge pops Settings',
       (tester) async {
     final TpPageRoute<void> route =

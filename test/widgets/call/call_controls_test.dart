@@ -437,6 +437,12 @@ void main() {
           },
         ));
 
+    String shareIcon() => tester
+        .widget<TpIcon>(
+            find.descendant(of: _shareButton, matching: find.byType(TpIcon)))
+        .asset;
+    final String startIcon = shareIcon();
+
     await tester.tap(_shareButton);
     await tester.pump();
     expect(requestCalls, 1);
@@ -444,6 +450,7 @@ void main() {
     await tester.pump();
     expect(state.isSendingScreenshare, isTrue,
         reason: 'a pending offer can already be cancelled');
+    expect(shareIcon(), isNot(startIcon));
 
     await tester.tap(_shareButton);
     await tester.pump();
