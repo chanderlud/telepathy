@@ -1,0 +1,67 @@
+name: Web Preview
+
+# Deploys pull requests labelled "preview" to their own Cloudflare Pages address.
+# docs/CI.md explains how to use it.
+on:
+  pull_request:
+    types: [ opened, synchronize, reopened, labeled ]
+
+concurrency:
+  # Adding an unrelated label must not cancel the preview being built.
+  group: ${{ github.workflow }}-${{ github.event.action == 'labeled' && github.event.label.name != 'preview' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Pull requests from forks cannot read the Cloudflare secrets.
+    if: >-
+      ${{ contains(github.event.pull_request.labels.*.name, 'preview') &&
+          (github.event.action != 'labeled' || github.event.label.name == 'preview') &&
+          github.event.pull_request.head.repo.full_name == github.repository }}
+    uses: ./.github/workflows/build-flutter.yml
+    with:
+      image: ubuntu-24.04
+      target: web
+      web_release: true
+      smoke: false
+      browser_tests: false
+
+  deploy:
+    name: Deploy preview to Cloudflare Pages
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      # Post the link on the pull request.
+      pull-requests: write
+
+    steps:
+      - name: Download web build
+        uses: actions/download-artifact@v8
+        with:
+          name: telepathy_ubuntu-24.04_web
+          path: web-artifact
+
+      # The production branch is "main". Any other branch name is a preview.
+      - name: Deploy to Cloudflare Pages
+        id: deploy
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy web-artifact/telepathy --project-name=telepathy --branch=pr-${{ github.event.pull_request.number }}
+
+      - name: Link the preview on the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
+          PREVIEW_URL: ${{ steps.deploy.outputs.pages-deployment-alias-url }}
+          COMMIT: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test -n "$PREVIEW_URL"
+          gh pr comment "$PULL_REQUEST" --edit-last --create-if-none \
+            --body "Web preview of $COMMIT: $PREVIEW_URL"

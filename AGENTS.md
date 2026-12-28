@@ -33,10 +33,11 @@ Skills are in `.agents/skills/<name>/SKILL.md`:
 ## Conventions
 
 - Build Flutter UI from `package:flutter/widgets.dart` and `package:telepathy/ui/ui.dart`, never Material or Cupertino, and read design values from `context.tp`.
+- When a change alters what the app shows, put screenshots of the affected screens in the pull request description. Reference the local files in the body, as in `![Alt text](/tmp/shot.png)`, and pass each one to `gh pr create` or `gh pr edit` with `--attach`, which uploads it and rewrites the link. This needs `gh` 2.99 or later. Don't commit the screenshots to any branch.
 - Tests run code. They never assert on the text of docs, source, scripts, workflows or config.
 - Comment only what a competent reader would get wrong from the code, usually in one or two lines. Leave out narration of the code, bug history and how other modules work.
 - Order the items of a Rust file, and of each inline module, as `mod`, `use` (including `pub use`), `const` and `static`, `type`, then `struct`, `enum` and `trait`, each directly followed by its `impl` blocks, then free functions, then one test module. Tests, benches and examples follow it too. Add a new item to its group, not next to the code that uses it.
-- The system tests clean up after themselves. Run them, including the privileged runner, without asking.
+- The system tests clean up after themselves. Run them without asking, as your normal user. `run-privileged.sh` is only for CI.
 
 ## Checks
 

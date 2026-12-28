@@ -1,29 +1,40 @@
 # Host setup
 
-Both runners need Docker with Compose v2, Python 3.12, a Rust toolchain, `iproute2`, `iptables`, `iputils-ping`, `util-linux` and `tc`. The local runner also needs `slirp4netns` and unprivileged user namespaces, on Linux or WSL. The privileged runner needs non-interactive `sudo`.
+The runner needs Linux or WSL with Docker and Compose v2, Python 3.12, a Rust toolchain, `iproute2`, `iptables`, `iputils-ping`, `util-linux`, `tc`, `slirp4netns` and unprivileged user namespaces.
 
-Docker socket access is equivalent to root on the host, whichever runner you use. Neither runner is a sandbox for untrusted code.
+Docker socket access is equivalent to root on the host. The runner is not a sandbox for untrusted code.
 
 ## Enable unprivileged user namespaces
 
-These settings weaken host policy, so change them only when the user asks for environment setup. Otherwise use the privileged runner.
-
-On Ubuntu or WSL:
+This command succeeds when they work:
 
 ```sh
-sudo apt-get update && sudo apt-get install slirp4netns
+unshare --user --map-root-user --net --mount true
+```
+
+If it fails on a Coder workspace, the workspace predates the image that allows it. Install the missing parts there without asking:
+
+```sh
+sudo apt-get update && sudo apt-get install -y slirp4netns
+sudo tee /etc/apparmor.d/unshare >/dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile unshare /usr/bin/unshare flags=(unconfined) {
+  userns,
+
+  include if exists <local/unshare>
+}
+EOF
+sudo apparmor_parser --replace /etc/apparmor.d/unshare
+```
+
+On any other machine these settings weaken host policy, so change them only when the user asks for environment setup. The same AppArmor profile works on Ubuntu 24.04. The kernel may also need these settings:
+
+```sh
 sudo tee /etc/sysctl.d/99-telepathy-userns.conf >/dev/null <<'EOF'
 kernel.unprivileged_userns_clone=1
 user.max_user_namespaces=15000
-EOF
-sudo sysctl --system
-```
-
-Ubuntu may also restrict user namespaces through AppArmor. Prefer an AppArmor allowlist for this runner. If the user accepts a host-wide setting instead:
-
-```sh
-sudo tee /etc/sysctl.d/99-telepathy-userns-apparmor.conf >/dev/null <<'EOF'
-kernel.apparmor_restrict_unprivileged_userns=0
 EOF
 sudo sysctl --system
 ```

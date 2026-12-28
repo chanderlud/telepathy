@@ -184,8 +184,8 @@ A targeted `cargo test` command is acceptable during development, but the releva
 ### System tests
 
 System tests require Python 3.12, Docker Compose, Linux networking tools (`ip`,
-`iptables`, `ping`, and `tc`), and either unprivileged user namespaces plus
-`slirp4netns` or non-interactive `sudo`. Local development uses the non-privileged entrypoint:
+`iptables`, `ping`, and `tc`), unprivileged user namespaces and `slirp4netns`. Run them
+as your normal user:
 
 ```sh
 python -m pip install -r system-tests/requirements.txt
@@ -199,11 +199,7 @@ SYSTEM_TEST_ARTIFACTS_DIR=system-tests/artifacts \
 The local runner starts the Compose-pinned Iroh relay and DNS containers, connects the
 unprivileged namespace to host services through `slirp4netns`, and always captures
 logs and tears Compose down. Docker socket access is still required and is
-host-root-equivalent; `sudo` is not. CI instead runs the privileged entrypoint:
-
-```sh
-system-tests/run-privileged.sh python -m pytest system-tests/tests
-```
+host-root-equivalent; `sudo` is not. `system-tests/run-privileged.sh` is only for CI.
 
 Both paths preserve nested client namespaces and per-run artifacts. See
 `docs/SYSTEM-TESTS.md` for support and artifact details.
