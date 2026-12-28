@@ -24,10 +24,14 @@ class ChatWidgetState extends State<ChatWidget> {
   /// Between the content and the edge of the panel, where the scrollbar is.
   static const double _inset = 10;
 
+  /// How far beyond the visible part messages are laid out. Their heights differ a
+  /// lot, and the scrollbar jumps while the list has to guess them.
+  static const double _laidOutAhead = 2000;
+
   final FocusNode _focusNode = FocusNode();
   final ScrollController _scroll = ScrollController();
 
-  /// Whether the newest message is in view, and so has to stay there.
+  /// Whether the user left the chat at its newest message, which then stays in view.
   bool _atNewest = true;
   late final ChatInputController _chatInputController;
   late final StateController _stateController;
@@ -54,7 +58,12 @@ class ChatWidgetState extends State<ChatWidget> {
   }
 
   bool _trackScroll(ScrollUpdateNotification notification) {
-    _atNewest = notification.metrics.extentAfter < 40;
+    // Any move up counts, because a trackpad scrolls by a few pixels at a time.
+    if ((notification.scrollDelta ?? 0) < 0) {
+      _atNewest = false;
+    } else if (notification.metrics.extentAfter < 40) {
+      _atNewest = true;
+    }
     return false;
   }
 
@@ -143,6 +152,8 @@ class ChatWidgetState extends State<ChatWidget> {
                 onNotification: _followNewest,
                 child: ListView.builder(
                     controller: _scroll,
+                    scrollCacheExtent:
+                        const ScrollCacheExtent.pixels(_laidOutAhead),
                     padding: const EdgeInsets.fromLTRB(_inset, 8, _inset, 0),
                     itemCount: chatStateController.messages.length,
                     itemBuilder: (BuildContext context, int index) {

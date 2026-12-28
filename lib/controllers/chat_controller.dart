@@ -13,6 +13,9 @@ import 'package:telepathy/models/index.dart';
 /// from when it came from disk.
 typedef DraftAttachment = (String, Uint8List, {File? file});
 
+/// A received file that the browser took. It can no longer be opened from here.
+typedef DownloadedFile = ({String name, int size, String senderId});
+
 /// Held by the send in flight. Only the send that took it can end it with
 /// [ChatStateController.endSend].
 final class SendClaim {
@@ -40,6 +43,12 @@ class ChatStateController extends ChangeNotifier {
   /// They outlast their call, because the other side can end it at any time.
   List<ChatAttachment> get waitingFiles => List.unmodifiable(_waitingFiles);
   final List<ChatAttachment> _waitingFiles = [];
+
+  /// What the user saved on the web since the app was opened, newest first. It is
+  /// not stored, because the names tell who sent what.
+  List<DownloadedFile> get downloadedFiles =>
+      List.unmodifiable(_downloadedFiles.reversed);
+  final List<DownloadedFile> _downloadedFiles = [];
 
   bool _disposed = false;
 
@@ -176,6 +185,13 @@ class ChatStateController extends ChangeNotifier {
         ..name = p.basename(file.path)
         ..data = null;
       _waitingFiles.remove(attachment);
+      if (kIsWeb) {
+        _downloadedFiles.add((
+          name: attachment.name,
+          size: attachment.size!,
+          senderId: attachment.senderId!,
+        ));
+      }
     }
     if (!_disposed) notifyListeners();
     return file != null;
@@ -286,6 +302,10 @@ class ChatStateController extends ChangeNotifier {
       ),
       fit: BoxFit.contain,
       filterQuality: FilterQuality.medium,
+      // Close to the final height, so that the chat hardly moves once the image
+      // is decoded.
+      frameBuilder: (_, Widget child, int? frame, bool loaded) =>
+          loaded || frame != null ? child : const SizedBox(height: 200),
       errorBuilder: (_, __, ___) {
         // A peer can call anything an image. The name alone is shown then.
         WidgetsBinding.instance.addPostFrameCallback((_) {

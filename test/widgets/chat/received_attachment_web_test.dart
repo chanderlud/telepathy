@@ -62,6 +62,8 @@ void main() {
     final ChatAttachment attachment = await receive(tester, 'notes.txt');
 
     expect(attachment.state, AttachmentState.ready);
+    expect(chat.downloadedFiles,
+        [(name: 'notes.txt', size: 3, senderId: 'peer-ada')]);
     await pumpPageInShell(
       tester,
       MessageItem(
@@ -88,6 +90,7 @@ void main() {
     final ChatAttachment attachment = await receive(tester, 'notes.txt');
 
     expect(attachment.state, AttachmentState.waiting);
+    expect(chat.downloadedFiles, isEmpty);
     expect(attachment.file, isNull);
   });
 }

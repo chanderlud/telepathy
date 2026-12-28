@@ -97,6 +97,7 @@ class _ReceivedFilesSettingsState extends State<ReceivedFilesSettings> {
     final ChatStateController chat = context.watch<ChatStateController>();
     final ProfilesController profiles = context.watch<ProfilesController>();
     final List<ChatAttachment> waiting = chat.waitingFiles;
+    final List<DownloadedFile> downloaded = chat.downloadedFiles;
     final List<SavedFile>? saved = _saved;
     final TpSpacing space = context.tp.space;
 
@@ -116,9 +117,22 @@ class _ReceivedFilesSettingsState extends State<ReceivedFilesSettings> {
           SizedBox(height: space.xxl),
         ],
         if (kIsWeb) ...[
-          _buildHeader(context, 'Saved files'),
-          _buildEmpty(context, "In your browser's Downloads folder",
-              'Your browser keeps the files you save.'),
+          _buildHeader(
+            context,
+            'Saved files',
+            note: downloaded.isEmpty
+                ? null
+                : "In your browser's downloads. This list clears when you "
+                    'close or reload Telepathy.',
+          ),
+          if (downloaded.isEmpty)
+            _buildEmpty(context, 'No files saved since you opened Telepathy',
+                "Files you save from a chat go to your browser's downloads.")
+          else
+            _buildCard(context, [
+              for (final DownloadedFile file in downloaded)
+                _buildDownloaded(context, profiles, file),
+            ]),
         ] else if (saved != null) ...[
           _buildHeader(
             context,
@@ -235,8 +249,7 @@ class _ReceivedFilesSettingsState extends State<ReceivedFilesSettings> {
     );
     FileRow row({Widget? trailing}) => FileRow(
           name: file.name,
-          detail: 'From ${peerLabel(profiles, file.senderId!)}'
-              ' · ${formatFileSize(file.size!)}',
+          detail: _origin(profiles, file.senderId!, file.size!),
           trailing: trailing,
         );
 
@@ -257,6 +270,26 @@ class _ReceivedFilesSettingsState extends State<ReceivedFilesSettings> {
                         actions,
                       ],
                     ),
+        ),
+      ),
+    );
+  }
+
+  String _origin(ProfilesController profiles, String senderId, int size) =>
+      'From ${peerLabel(profiles, senderId)} · ${formatFileSize(size)}';
+
+  Widget _buildDownloaded(
+      BuildContext context, ProfilesController profiles, DownloadedFile file) {
+    final TpThemeData theme = context.tp;
+    return Semantics(
+      container: true,
+      child: Padding(
+        padding: EdgeInsets.all(theme.space.lg),
+        child: FileRow(
+          name: file.name,
+          detail: _origin(profiles, file.senderId, file.size),
+          trailing: TpIcon(TpIcons.checkCircle,
+              size: 18, color: theme.colors.success, semanticLabel: 'Saved'),
         ),
       ),
     );

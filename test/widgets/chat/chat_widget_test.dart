@@ -229,13 +229,35 @@ void main() {
     }
     expect(find.text('message 29'), findsOneWidget);
 
+    // A trackpad scrolls by a few pixels at a time.
+    final ScrollPosition position = tester
+        .state<ScrollableState>(find
+            .descendant(
+                of: find.byType(ListView).last,
+                matching: find.byType(Scrollable))
+            .first)
+        .position;
+    final double newest = position.pixels;
+    expect(newest, position.maxScrollExtent);
+    final TestPointer trackpad = TestPointer(1, PointerDeviceKind.mouse)
+      ..hover(tester.getCenter(find.byType(ListView).last));
+    for (int i = 0; i < 10; i++) {
+      await tester.sendEventToBinding(trackpad.scroll(const Offset(0, -3)));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(position.pixels, newest - 30);
+
     await tester.drag(find.byType(ListView).last, const Offset(0, 600));
     await tester.pumpAndSettle();
-    final ScrollPosition position =
-        tester.state<ScrollableState>(find.byType(Scrollable).last).position;
     final double reading = position.pixels;
     await receive('message 30');
     expect(position.pixels, reading);
-    expect(find.text('message 30'), findsNothing);
+    expect(position.extentAfter, greaterThan(500));
+
+    // Back at the newest message, the chat follows again.
+    position.jumpTo(position.maxScrollExtent);
+    await receive('message 31');
+    expect(position.extentAfter, 0);
   });
 }
