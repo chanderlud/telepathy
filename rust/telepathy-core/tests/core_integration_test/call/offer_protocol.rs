@@ -11,7 +11,7 @@ use crate::scripted_peer::{
     ScriptedControl, ScriptedRecv, ScriptedRejectReason, ScriptedSend, accept_scripted_stream,
     bind_scripted_peer, bind_scripted_peer_with_alpn, open_scripted_session,
     open_scripted_session_with, read_scripted_control, read_scripted_control_within,
-    send_scripted_control,
+    send_scripted_control, write_without_pause,
 };
 use futures_util::{SinkExt, StreamExt};
 use iroh::endpoint::Connection;
@@ -1853,18 +1853,15 @@ async fn ms_calls_02_an_offer_expires_while_the_callee_keeps_writing() {
     next_offer(&mut fixture.recv).await;
     let offered = Instant::now();
     let caller_window = HELLO_TIMEOUT + CALLER_OFFER_MARGIN;
-    let writes_on = async {
-        loop {
-            send_scripted_control(&mut fixture.send, ScriptedControl::KeepAlive).await;
-        }
-    };
     let ends = holds_within(
         || call_ended(&fixture.caller_states).is_some(),
         caller_window + DEADLINE_SLACK,
     );
     let expired = tokio::select! {
         expired = ends => expired,
-        () = writes_on => unreachable!("the callee never stops writing"),
+        () = write_without_pause(&mut fixture.send, ScriptedControl::KeepAlive) => {
+            panic!("the caller closed the session")
+        }
     };
     let waited = offered.elapsed();
     let end = call_ended(&fixture.caller_states);
