@@ -164,6 +164,113 @@ class ReportFlakesTest(unittest.TestCase):
         self.assertIn(f"No test report found at `{missing}`.", self.summary_rows())
         self.assertIn("1 tests, 0 flaky (passed on retry), 0 failed every retry.", self.summary_rows())
 
+    def test_missing_reports_are_all_named_and_the_others_still_count(self) -> None:
+        first = self.directory / "1" / "ci.xml"
+        report = self.write("2/ci.xml", junit(testcase("room::joins")))
+        last = self.directory / "3" / "ci-stress.xml"
+
+        result = self.report("nextest", first, report, last)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.summary_rows()[1:],
+            [
+                f"No test report found at `{first}`, `{last}`.",
+                "1 tests, 0 flaky (passed on retry), 0 failed every retry.",
+            ],
+        )
+
+    def test_errors_and_failed_reruns_count_as_failures_with_their_messages(self) -> None:
+        report = self.write(
+            "ci.xml",
+            junit(
+                '<testcase name="binds" classname="net"><error message="address in use"/>'
+                '<rerunError message="still in use"/><rerunFailure message="timed out"/></testcase>'
+            ),
+        )
+
+        self.report("nextest", report)
+
+        self.assertEqual(
+            self.summary_rows()[1:],
+            [
+                "1 tests, 0 flaky (passed on retry), 1 failed every retry.",
+                "| Failed test | Runs failed | Failure messages |",
+                "|---|---|---|",
+                "| `net binds` | 1 of 1 | address in use; still in use; timed out |",
+            ],
+        )
+
+    def test_panic_message_is_the_line_after_the_panic_when_there_is_one(self) -> None:
+        report = self.write(
+            "ci.xml",
+            junit(
+                '<testcase name="cut_off" classname="core"><flakyFailure message="exit code 101">'
+                "thread 'a' panicked at src/a.rs:1:1:</flakyFailure></testcase>",
+                '<testcase name="last_line" classname="core"><flakyFailure message="exit code 101">'
+                "thread 'b' panicked at src/b.rs:2:2:\nthe relay never answered</flakyFailure></testcase>",
+            ),
+        )
+
+        result = self.report("nextest", report)
+
+        rows = "\n".join(self.summary_rows())
+        self.assertIn("| `core cut_off` | 1 of 1 | 1 | exit code 101 |", rows, result.stdout)
+        self.assertIn("| `core last_line` | 1 of 1 | 1 | the relay never answered |", rows)
+
+    def test_names_and_messages_stay_inside_their_cell_and_their_table(self) -> None:
+        self.write(
+            "run/test-outcomes.json",
+            json.dumps(
+                {
+                    "tests": [
+                        outcome(
+                            "tests/a.py::test_`quoted`[iter-0]",
+                            "flaky",
+                            "no Connected\nin 20s",
+                            "second | reason",
+                        ),
+                        outcome("tests/b.py::test_fails[iter-0]", "failed", "boom"),
+                    ]
+                }
+            ),
+        )
+
+        result = self.report("system-tests", self.directory)
+
+        summary = self.summary.read_text(encoding="utf-8")
+        self.assertIn(
+            "| `tests/a.py::test_'quoted'` | 1 of 1 | 2 | no Connected in 20s; second \\| reason |\n"
+            # Without the empty line the next table would be rows of this one.
+            "\n| Failed test | Runs failed | Failure messages |\n",
+            summary,
+        )
+        self.assertEqual(
+            result.stdout.splitlines(),
+            [
+                "::warning title=Flaky test::tests/a.py::test_`quoted` needed a retry in 1 of 1 "
+                "runs: no Connected%0Ain 20s; second | reason"
+            ],
+        )
+
+    def test_report_without_flaky_tests_has_no_table_for_them(self) -> None:
+        self.write(
+            "run/test-outcomes.json",
+            json.dumps({"tests": [outcome("tests/b.py::test_fails[iter-0]", "failed", "boom")]}),
+        )
+
+        self.report("system-tests", self.directory)
+
+        self.assertEqual(
+            self.summary_rows()[1:],
+            [
+                "1 tests, 0 flaky (passed on retry), 1 failed every retry.",
+                "| Failed test | Runs failed | Failure messages |",
+                "|---|---|---|",
+                "| `tests/b.py::test_fails` | 1 of 1 | boom |",
+            ],
+        )
+
     def test_system_test_iterations_count_as_runs_of_one_test(self) -> None:
         scenario = "tests/test_scenarios.py::test_call_simultaneous_dial"
         self.write(
@@ -219,7 +326,13 @@ class ReportFlakesTest(unittest.TestCase):
                 result = self.report("system-tests", directory)
 
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("No test report found at", "\n".join(self.summary_rows()))
+                self.assertEqual(
+                    self.summary_rows()[1:],
+                    [
+                        f"No test report found at `{directory}/**/test-outcomes.json`.",
+                        "0 tests, 0 flaky (passed on retry), 0 failed every retry.",
+                    ],
+                )
                 self.assertEqual(result.stdout, "")
 
     def test_annotation_keeps_a_message_on_one_line_and_names_at_most_twenty_tests(self) -> None:
