@@ -35,7 +35,7 @@ tags: [flutter, boundary, sorting, layout-overflow, validation, stored-data, mut
 
 # Flutter boundaries, orderings and long names that no test reached
 
-Findings MS-FLUTTER-01 to 05, 10, 12 to 14, 22, 35, 41 to 46, 48, 52 to 54, 56, 60 to 62, 65, 66 and 68 of the
+Findings MS-FLUTTER-01 to 05, 10, 12 to 14, 22, 35, 41 to 46, 48, 52 to 54, 56, 60 to 62, 65, 66, 68 and 71 of the
 [mutation and stress campaign](../../findings/2026-12-27-mutation-stress-campaign/flutter.md).
 
 ## Problem
@@ -72,6 +72,7 @@ These defects sat at a boundary value, in an ordering, or behind an input that t
 | MS-FLUTTER-65 | Every error while reading the overlay meant the default one, which the next save stored | Only a value of the wrong type does |
 | MS-FLUTTER-66 | Every error while restoring the ringtone deleted it | Only a ringtone the backend refuses is deleted |
 | MS-FLUTTER-68 | A button that is hidden but still built took clicks | A cover takes the first tap and shows the button |
+| MS-FLUTTER-71 | A ringtone that is never readable was only logged | The start says that the default one is in use |
 
 ## Prevention
 

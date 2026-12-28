@@ -1170,6 +1170,57 @@ Options 2 and 4 together would tell the user and keep the data, with the least c
 
 **Fix.** The end of a drag stores the overlay.
 
+### MS-FLUTTER-70. A phone loses settings that wait for the disk
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | medium |
+| Location | `lib/app.dart` and `lib/core/utils/turn_queue.dart` |
+| Status | Fixed in `be83a563` |
+
+**Mechanism.** Since MS-FLUTTER-30 a setting is written only after the write before it. MS-FLUTTER-64 waits for the queue when a window closes. A phone ends the app without asking, so a change behind a slow write was never handed over. Before the campaign every write reached the store at once.
+
+**Trigger.** Changing a setting twice on Android or iOS while a write is slow, and leaving the app.
+
+**Reproduction.** `go out when a phone app becomes …` in `app_window_test.dart`, for inactive, hidden, paused and detached, and `go out for a new room when a phone app is left` (GLM-FLUTTER-13). No device was used.
+
+**Fix.** When the app leaves the front, every waiting write goes to the store at once. Each is written again in its turn if the app lives on, so an older write that ends late does not win. Contacts and rooms are included, unless a change to the profiles is under way. The desktop is left out, because its stores write one shared file, and two writes at once can damage it.
+
+### MS-FLUTTER-71. A ringtone that can never be read is not reported
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/controllers/preferences_controller.dart` and `lib/app.dart` |
+| Status | Fixed in `71f56f93` |
+
+**Mechanism.** MS-FLUTTER-66 keeps a ringtone that storage does not hand over. If that never changes, for example because of the permissions of the file, only the log said so.
+
+**Trigger.** A stored ringtone the app is not allowed to read.
+
+**Reproduction.** `a stored ringtone that cannot be read right now is kept` in `preferences_controller_test.dart` and `a ringtone that could not be read is reported as kept` in `app_window_test.dart` (GLM-FLUTTER-11).
+
+**Fix.** The start shows a dialog that says the default ringtone is in use, and that the next start tries again.
+
+### MS-FLUTTER-72. A noise suppression model that fails stays selected
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/controllers/audio_settings_controller.dart` and `lib/screens/settings/sections/audio_settings.dart` |
+| Status | Fixed in `ebb25e91` |
+
+**Mechanism.** The model was stored and shown before it was loaded, and nothing waited for the result. When it could not be loaded or the backend refused it, the page named a model that was not in use.
+
+**Trigger.** A damaged model file.
+
+**Reproduction.** The group `a noise suppression model that cannot be used` in `audio_settings_test.dart`, `denoise_model_test.dart`, and `a start with a model the backend refuses shows the built-in one` in `main_test.dart` (GLM-FLUTTER-12).
+
+**Fix.** The page goes back to the model in use, or to Off, and shows the error. At startup the stored choice is kept for the next start, the page names the built-in model, and a dialog says so.
+
 ## What was not covered
 
 - **Web-only code.** `lib/core/utils/file_utils_web.dart`, `io_shim_stub.dart`, `shell_runner_web.dart` and `lib/core/rust_init_web.dart` compile only for the web. The three `*_web_test.dart` files find no tests on the Dart VM, so nothing here ran them. Every branch behind `kIsWeb` is in the same position, and so is every branch behind `Platform.isWindows`, `isMacOS`, `isAndroid` or `isIOS`. Their mutants are listed as unreachable on this platform.

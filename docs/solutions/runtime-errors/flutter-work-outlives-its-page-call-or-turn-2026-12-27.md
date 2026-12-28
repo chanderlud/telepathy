@@ -32,7 +32,7 @@ tags: [flutter, async-race, dispose, mounted, preferences, ringtone, call-lifecy
 
 # Flutter work that finishes after its page, its call or its turn
 
-Findings MS-FLUTTER-06 to 09, 11, 18 to 21, 30, 40, 47, 49 to 51, 55, 57 to 59, 63, 64, 67 and 69 of the
+Findings MS-FLUTTER-06 to 09, 11, 18 to 21, 30, 40, 47, 49 to 51, 55, 57 to 59, 63, 64, 67, 69, 70 and 72 of the
 [mutation and stress campaign](../../findings/2026-12-27-mutation-stress-campaign/flutter.md).
 
 ## Problem
@@ -64,6 +64,8 @@ Each of these waited on something outside the widget tree and then acted as if n
 | MS-FLUTTER-64 | The turn of a setting to be written | The window closed, and the process ended with the write |
 | MS-FLUTTER-67 | The backend parsing a noise suppression model | Another model was chosen and taken over first |
 | MS-FLUTTER-69 | Nothing, because the place of the overlay was written when its section closed | The app was closed with the section open |
+| MS-FLUTTER-70 | The turn of a setting to be written, on a phone | The system ended the app, which gives no notice there |
+| MS-FLUTTER-72 | A noise suppression model being loaded | Nothing waited for it, so a failure left the page with a model that was not in use |
 
 ## Solution
 
@@ -74,7 +76,8 @@ Each of these waited on something outside the widget tree and then acted as if n
 - **Let one place report the end of an operation.** A sound test reports its own end. End Test only asks the backend to stop it.
 - **Fix the race in every copy.** The three hang-up buttons each repeated the code of the call-ended sound. They now share `endCallOnScreen`.
 - **Drain the queues before the process ends.** Each settings controller has a `settled` that completes once its changes are written. The first close of the window waits for them, with a limit.
-- **Number the choices when only the last one counts.** `updateDenoiseModel` drops a file that has loaded after a newer choice.
+- **On a phone, hand the queue over when the app leaves the front.** `TurnQueue.startWaiting` starts the waiting writes at once and runs each again in its turn. Only an operation that writes a whole value can be marked `repeatable`.
+- **Number the choices when only the last one counts.** `AudioSettingsController` drops a noise suppression model that has loaded after a newer choice.
 
 ## Tests
 
