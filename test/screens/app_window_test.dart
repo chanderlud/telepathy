@@ -138,6 +138,15 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('a start with nothing to report opens no dialog',
+      (WidgetTester tester) async {
+    await startApp(tester);
+
+    expect(find.text('Custom Ringtone Removed'), findsNothing);
+    expect(find.text("Profiles Won't Be Saved"), findsNothing);
+    expect(find.text('Update Available'), findsNothing);
+  });
+
   group('at startup', () {
     /// Answers the release lookup with [tag] as the latest version.
     Future<void> startWithLatestRelease(WidgetTester tester, String tag,
