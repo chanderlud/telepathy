@@ -147,6 +147,55 @@ void main() {
     expect(settings.denoiseModel, 'Hogwash');
   });
 
+  test('a failed choice makes room for a change that was still under way',
+      () async {
+    final _ModelTelepathy telepathy = _ModelTelepathy();
+    await settings.selectDenoiseModel('Hogwash', telepathy);
+    final Completer<void> parsing = telepathy.held = Completer<void>();
+    final Future<void> earlier =
+        settings.selectDenoiseModel('Vanilla', telepathy);
+    await pumpEventQueue();
+    stubRootBundle((String key) async => null);
+
+    final Future<void> failing = expectLater(
+        settings.selectDenoiseModel('Hogwash', telepathy),
+        throwsA(isA<FlutterError>()));
+    await pumpEventQueue();
+    parsing.complete();
+    await Future.wait(<Future<void>>[earlier, failing]);
+    await settings.settled();
+
+    expect(telepathy.models.last, isNull);
+    expect(settings.denoiseModel, 'Vanilla');
+    expect(await SharedPreferencesAsync().getString('denoiseModel'), 'Vanilla');
+  });
+
+  test('a failed choice leaves one alone that was made after it', () async {
+    final _ModelTelepathy telepathy = _ModelTelepathy();
+    final Completer<void> parsing = telepathy.held = Completer<void>();
+    final Future<void> earlier =
+        settings.selectDenoiseModel('Vanilla', telepathy);
+    await pumpEventQueue();
+    stubRootBundle((String key) async => key.contains('Hogwash')
+        ? null
+        : ByteData.sublistView(Uint8List.fromList(<int>[4, 2])));
+
+    final Future<void> failing =
+        settings.selectDenoiseModel('Hogwash', telepathy);
+    await pumpEventQueue();
+    final Future<void> later =
+        settings.selectDenoiseModel('Somnolent', telepathy);
+    await pumpEventQueue();
+    parsing.complete();
+    await Future.wait(<Future<void>>[earlier, failing, later]);
+    await settings.settled();
+
+    expect(telepathy.models.last, <int>[4, 2]);
+    expect(settings.denoiseModel, 'Somnolent');
+    expect(
+        await SharedPreferencesAsync().getString('denoiseModel'), 'Somnolent');
+  });
+
   test('a model that waits for its turn is dropped for a later choice',
       () async {
     final _ModelTelepathy telepathy = _ModelTelepathy();

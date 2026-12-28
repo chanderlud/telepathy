@@ -138,12 +138,17 @@ class AudioSettingsController with ChangeNotifier {
   }
 
   /// Selects [model] and hands it to [telepathy]. On an error the model in use
-  /// is selected again.
+  /// is selected again, unless another one was chosen meanwhile.
   Future<void> selectDenoiseModel(String model, Telepathy telepathy) async {
     unawaited(setDenoiseModel(model));
+    final Future<void> applied = _applyDenoiseModel(model, telepathy);
+    final int choice = _modelChoices;
     try {
-      await _applyDenoiseModel(model, telepathy);
+      await applied;
     } catch (_) {
+      // An earlier model can still be on its way to the backend.
+      await _modelChanges.settled;
+      if (choice != _modelChoices) return;
       unawaited(setDenoiseModel(_denoiseModelInUse));
       rethrow;
     }
