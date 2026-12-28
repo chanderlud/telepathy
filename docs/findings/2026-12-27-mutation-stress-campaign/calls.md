@@ -13,7 +13,7 @@ Base `a485f97b`, branch `codex/msc-calls`. Scope: every file in
 `internal/error.rs`, with their unit tests and the `call/`, `session/`, `chat.rs`,
 `contact_removal.rs` and `scripted_peer.rs` parts of `tests/core_integration_test/`.
 
-Seven production bugs were reproduced and fixed. Each has a test that failed on the code it was
+Eight production bugs were reproduced and fixed. Each has a test that failed on the code it was
 written against. The other commits add tests for behavior that no test failed on. Three flaky
 tests are explained: the rooms area fixed one on its branch, and the other two are fixed here.
 
@@ -40,14 +40,17 @@ tests are explained: the rooms area fixed one on its branch, and the other two a
 | [MS-CALLS-19](#ms-calls-19) | flaky test | low | `the_later_leg_of_a_rejoined_member_is_retired_when_its_output_ends` depends on which of two cleanups the room controller runs first | fixed on `codex/msc-rooms`, `124aa422` (MS-ROOMS-12). This branch has the old test |
 | [MS-CALLS-20](#ms-calls-20) | missing test | low | Nothing read that a removed contact's session ends without a status | fixed, `bc4b006b` |
 | [MS-CALLS-21](#ms-calls-21) | flaky test | low | `race_call_negotiation_crashed_accept_prompt_leaks_pending_incoming_slot` counted the call's end as older than the call | fixed, `59e9e5c9` |
+| [MS-CALLS-22](#ms-calls-22) | bug | low | A goodbye with a reason for the previous call ends the user's next call | fixed, `9cf5578d`, `511481a3`, `06e1fe0d` |
 | [MS-ROOMS-19](#ms-rooms-19) | flaky test | low | `a_start_is_refused_while_the_contacts_only_session_finishes` took a log line for the end of a session | fixed, `d1e17dbd` |
 
 Solutions: [waiting offer](../../solutions/runtime-errors/waiting-offer-misreads-what-the-callee-writes-2026-12-27.md)
 for MS-CALLS-01, 02 and 04,
 [open prompt](../../solutions/runtime-errors/open-prompt-drops-an-offer-and-misses-the-answer-2026-12-27.md)
-for MS-CALLS-03 and 05, and
+for MS-CALLS-03 and 05,
 [unexpected message](../../solutions/runtime-errors/unexpected-message-ends-a-call-or-prompt-and-tells-nobody-2026-12-28.md)
-for MS-CALLS-13 and 14.
+for MS-CALLS-13 and 14, and
+[goodbye with a reason](../../solutions/runtime-errors/goodbye-with-a-reason-for-the-previous-call-ends-the-next-one-2026-12-28.md)
+for MS-CALLS-22.
 
 ## Baseline
 
@@ -613,6 +616,86 @@ as older than the call.** Flaky test, low. Fixed in `59e9e5c9`.
   with the same message.
 - **Fix.** The count is taken before `start_call`. With the same pause the test passes.
 
+### MS-CALLS-22
+
+**A goodbye with a reason for the previous call ends the user's next call.** Bug, low. Fixed in
+`9cf5578d`, `511481a3` and `06e1fe0d`. Found by the review of the merged campaign code, where it
+is R4.
+
+- **Where.** `session/negotiation/outgoing.rs`, `offer_call`, the check for a crossing goodbye.
+- **Mechanism.** A side that ends a call with a goodbye expects the peer's goodbye for the same
+  call to cross it, and the wait for the next offer's answer drops that goodbye. It did so only
+  for a goodbye without a reason. One with a reason was read as the answer to the new offer and
+  ended the call. The `HelloAck` that followed was logged as `stale_offer_answer_ignored`.
+- **Trigger.** Both sides end a call in the same moment, and the peer gives a reason: a message
+  neither side can read (since MS-CALLS-13), a device failure, or a frontend that stopped
+  answering. The user calls again before the peer's goodbye has arrived.
+- **Reproduction.** `ms_calls_22_an_error_goodbye_that_crosses_ours_leaves_the_next_call_ringing`
+  and `ms_calls_22_a_device_goodbye_that_crosses_ours_leaves_the_next_call_ringing` in
+  `call/offer_protocol.rs`. Before the fix both failed with "the next call must start when the
+  peer answers it, and its slot is Idle".
+- **Why the goodbye cannot be dropped.** `Goodbye` names no call, and released clients read it as
+  it is. A callee whose setup fails after its user accepted answers the offer with
+  `Goodbye(AudioDeviceError)` and nothing else, in this code and in v2.11.0. On the wire that
+  answer and a goodbye for the previous call are the same message.
+- **Fix.** The offer wait holds a crossing goodbye with a reason for half a second, the
+  [Goodbye Grace](../../CONCEPTS.md#goodbye-grace) that a room offer already has. An answer to
+  the offer in that time is handled as always and the goodbye is forgotten. Without one the call
+  ends with the goodbye's reason. A goodbye for a stopped or replaced session keeps the wait it
+  had. `ms_calls_22_an_error_goodbye_that_answers_the_next_call_ends_it_with_its_reason` and
+  `ms_calls_22_a_device_goodbye_that_answers_the_next_call_ends_it_with_its_reason` check the
+  end and its text for a peer that answers as a released callee does.
+- **The caller gives the offer up by itself (`511481a3`).** The goodbye can still be the old one
+  when the wait ends, with the callee's user about to answer. So the caller follows the rule of
+  MS-CALLS-04: it sends `Withdraw` for the offer and marks the offer void.
+  `ms_calls_22_a_caller_that_gives_up_after_a_held_goodbye_tells_the_callee` reads the
+  `Withdraw`, answers late with `HelloAck` and reads the goodbye that ends the callee's call.
+  In `call/accepted_offers.rs`,
+  `ms_calls_22_a_prompt_closes_when_the_caller_gives_up_after_the_apps_goodbye` plays that caller
+  to the app, whose prompt closes without a word and without a second `CallEnded`.
+- **What a released callee does with that `Withdraw`.** v2.11.0 has the core of `a485f97b`
+  unchanged. v2.9.1 and v2.10.0 speak `telepathy/session/2`, which this code refuses in both
+  directions, so they never read one. At `a485f97b`:
+
+  | The callee is | What the `Withdraw` does | Checked by |
+  |---|---|---|
+  | idle after its own goodbye for the offer | `CallSlot::withdraw` marks the offer withdrawn in the record of the peer's offers and finds no call and no prompt to end | `ms_calls_22_a_withdrawal_after_the_callees_goodbye_changes_nothing`, run on a copy of `a485f97b` and here |
+  | ringing for the offer | closes the prompt | `call_01_control_an_offer_withdrawn_on_its_own_session_frees_the_slot` |
+  | in the call it answered the offer with | ends that call as a hang-up of the caller | `a_withdrawal_of_another_offer_leaves_a_running_call_alone`, its last step |
+  | in a call for another offer, placed or answered | nothing, the controller logs `call_controller_unexpected_message` | the same test |
+  | ringing for another offer | nothing, `stale_offer_withdrawal_ignored` | `offer_protocol_withdraw_closes_only_the_prompt_for_its_offer` |
+  | waiting for the answer to an offer of its own | records the withdrawal and waits on | `sess_03_a_withdrawal_of_an_unknown_offer_leaves_the_users_own_call_ringing` |
+  | in a room leg with the caller | nothing, read as an unexpected message (by reading `room_handshake.rs`) | not run |
+
+  The five tests named for `a485f97b` passed on a copy of that commit.
+- **A second goodbye (`06e1fe0d`).** The review of `511481a3` sent two goodbyes ahead of the
+  answer (its F2). The first one was held. The second was read as the answer at once, so the
+  call ended without the `Withdraw` and the void mark, and the answer that followed was dropped.
+  A goodbye that arrives during the wait now replaces the held one and keeps the first deadline,
+  so the wait always ends the same way. `ms_calls_22_two_goodbyes_ahead_of_the_answer_leave_the_next_call_ringing`
+  failed at `511481a3` with the slot at `Idle`, and
+  `ms_calls_22_two_goodbyes_and_no_answer_end_the_next_call_with_the_later_reason` read no
+  `Withdraw`. `ms_calls_22_more_goodbyes_do_not_extend_the_wait_of_the_first` sends a goodbye
+  every 200 ms and reads the `Withdraw` while they still come.
+- **An answer in the instant the wait ends.** `offer_call` takes the end of the wait and the
+  peer's next message from one `select!` without an order. When both are ready the end of the
+  wait can win, and the answer is then a late one: the caller has withdrawn the offer and ends
+  the callee's call with a goodbye. The review saw this with an answer 499 ms after the goodbye
+  (its F3). Every deadline has this edge, and since `511481a3` both sides end cleanly there, so
+  the code stays as it is.
+- **Mutants.** Eight by hand in the new code, all caught. With the held goodbye dropped, the
+  two tests for a goodbye that answers fail, because the call ends only at the offer's deadline.
+  With the reason lost at the end of the wait they fail on the text. Without the hold the two
+  tests for a crossing goodbye fail as before the fix. Without the `Withdraw`, and without the
+  void mark, the test of a caller that gives up fails at the message it waits for. With a second
+  goodbye not held, both tests with two goodbyes fail. With the first reason kept, the one
+  without an answer fails on the text. With a wait that every goodbye restarts, the test with
+  goodbyes every 200 ms reads no `Withdraw`.
+- **What stays.** Only an answer within the half second keeps the call. When the callee's user
+  takes longer after a stale goodbye, the caller gives the call up with the old reason. The
+  callee's prompt closes then, or its call ends, so nobody is left alone in a call. Keeping the
+  call needs a goodbye that names its call, which changes the wire format.
+
 ### MS-ROOMS-19
 
 **`a_start_is_refused_while_the_contacts_only_session_finishes` took a log line for the end of a
@@ -668,6 +751,9 @@ All with `--retries 0`, on a machine that five other agents loaded at the same t
 | Main suite at `59e9e5c9` | 507 run, 507 passed, 2 skipped |
 | Core integration suite at `59e9e5c9` | 376 run, 376 passed (1 slow), 180 s |
 | `cargo fmt --check` and Clippy for `telepathy_core` with `--all-targets --all-features` at `59e9e5c9` | clean |
+| The same checks on the merged campaign code after MS-CALLS-22, at `06e1fe0d` | fmt and Clippy clean. Main suite 682 run, 682 passed, 2 skipped. Core integration suite 405 run, 405 passed (2 slow), 188 s |
+| `--stress-count 10` for `call::` and `session::` | 10 of 10 iterations at `9cf5578d` (225 tests each) and at `06e1fe0d` (231) |
+| The ten `ms_calls_22` tests, `--stress-count 20` at `06e1fe0d` | 20 of 20 iterations |
 
 ## Handed over
 

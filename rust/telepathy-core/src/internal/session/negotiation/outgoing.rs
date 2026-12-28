@@ -36,9 +36,10 @@ use wasmtimer::tokio::sleep_until;
 /// can receive the larger `Hello` before its own window starts.
 const RINGTONE_TRANSFER_EXTENSION: Duration = Duration::from_secs(10);
 
-/// How long an outgoing room negotiation waits for an answer after a goodbye, which can
-/// come from the previous room generation and cross with an immediate rejoin.
-const ROOM_GOODBYE_NEGOTIATION_GRACE: Duration = Duration::from_millis(500);
+/// How long an outgoing negotiation waits for an answer after a goodbye that can be older
+/// than its offer: one of the previous room generation that crosses an immediate rejoin, or
+/// one with a reason for the direct call that both sides just ended.
+const GOODBYE_GRACE: Duration = Duration::from_millis(500);
 
 impl<H> Sessions<H>
 where
@@ -429,6 +430,9 @@ where
         // Set by the first goodbye in a room negotiation, which can come from the
         // previous room generation. The peer's answer has until this deadline to arrive.
         let mut room_goodbye_grace_deadline: Option<Instant> = None;
+        // The last goodbye since one with a reason that the peer may have written for the
+        // previous call. Without an answer to this offer by the deadline, it was the answer.
+        let mut held_goodbye: Option<(GoodbyeReason, Instant)> = None;
 
         loop {
             select! {
@@ -445,6 +449,17 @@ where
                     // No answer followed the goodbye, so the peer is not in this room.
                     info!(event = "room_goodbye_grace_elapsed", peer.id = %peer);
                     return Ok(HelloResponse::EndedSilently);
+                }
+                reason = expired(held_goodbye) => {
+                    info!(event = "held_goodbye_unanswered", peer.id = %peer, %reason);
+                    // The goodbye can still be the one for the previous call, with the
+                    // peer ringing for this offer or about to accept it.
+                    _ = io.send.enqueue(&ProtocolMessage::Withdraw { offer_id });
+                    io.void_offers.mark(offer_id);
+                    return Ok(HelloResponse::EndedWith(peer_goodbye_reason_message(
+                        &args.contact.nickname,
+                        reason,
+                    )));
                 }
                 _ = self.call_over(call) => {
                     info!(event = "end_call_notified_waiting_hello_ack");
@@ -493,23 +508,33 @@ where
                             return Err(error);
                         }
                         Ok(message) => {
-                            // After a double hang-up the peer's goodbye for the previous
-                            // call can arrive here. A callee never answers a direct Hello
-                            // with a plain goodbye, and a dialing peer withdraws its
-                            // offer only after its Hello, so one that comes first is
-                            // stale.
+                            // After both sides ended a call at once, the peer's goodbye
+                            // for it can arrive here.
                             let crossing_goodbye = io.state.observe_peer_message(&message);
-                            if crossing_goodbye
-                                && !is_in_room
-                                && matches!(
-                                    message,
-                                    ProtocolMessage::Goodbye {
-                                        reason: GoodbyeReason::None
-                                    }
-                                )
+                            if !is_in_room
+                                && let ProtocolMessage::Goodbye { reason } = message
                             {
-                                info!(event = "stale_call_goodbye_ignored", peer.id = %peer);
-                                continue;
+                                // A callee never answers a direct Hello with a plain
+                                // goodbye, and a dialing peer withdraws its offer only
+                                // after its Hello, so this one is stale.
+                                if crossing_goodbye && reason == GoodbyeReason::None {
+                                    info!(event = "stale_call_goodbye_ignored", peer.id = %peer);
+                                    continue;
+                                }
+                                // A callee whose setup fails answers with a reason, so
+                                // only an answer that follows shows that such a goodbye
+                                // is stale. Another goodbye is no answer and waits too.
+                                if !reason.is_session_loss()
+                                    && (crossing_goodbye || held_goodbye.is_some())
+                                {
+                                    info!(event = "call_goodbye_held_for_answer", peer.id = %peer, %reason);
+                                    let deadline = held_goodbye.map_or_else(
+                                        || Instant::now() + GOODBYE_GRACE,
+                                        |(_, first_deadline)| first_deadline,
+                                    );
+                                    held_goodbye = Some((reason, deadline));
+                                    continue;
+                                }
                             }
                             // A goodbye may come from the previous room generation, so
                             // wait for an answer until the grace deadline.
@@ -519,7 +544,7 @@ where
                                 if room_goodbye_grace_deadline.is_none() {
                                     info!(event = "room_goodbye_during_negotiation_grace", peer.id = %peer);
                                     room_goodbye_grace_deadline = Some(
-                                        Instant::now() + ROOM_GOODBYE_NEGOTIATION_GRACE,
+                                        Instant::now() + GOODBYE_GRACE,
                                     );
                                 } else {
                                     info!(event = "room_goodbye_during_grace_window", peer.id = %peer);
@@ -693,6 +718,17 @@ impl OutgoingNegotiationOutcome {
 async fn reached(deadline: Option<Instant>) {
     match deadline {
         Some(deadline) => sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Resolves with the reason of a held goodbye at its deadline, and never without one.
+async fn expired(held_goodbye: Option<(GoodbyeReason, Instant)>) -> GoodbyeReason {
+    match held_goodbye {
+        Some((reason, deadline)) => {
+            sleep_until(deadline).await;
+            reason
+        }
         None => std::future::pending().await,
     }
 }

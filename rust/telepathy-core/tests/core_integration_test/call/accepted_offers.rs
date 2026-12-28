@@ -2409,10 +2409,9 @@ async fn a_call_the_replacement_cannot_place_again_is_withdrawn() {
     call.shut_down().await;
 }
 
-/// The microphone fails during a call, so the app ends the call with a goodbye. The peer
-/// hung up at the same moment, and its goodbye arrives during the user's next call.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_goodbye_that_crosses_a_device_failure_leaves_the_next_call_ringing() {
+/// The microphone fails during a call, so the app ends the call with a goodbye that says
+/// so, which the peer has read.
+async fn call_ended_by_a_failed_microphone() -> ScriptedCall {
     /// `GoodbyeReason::AudioDeviceError`.
     const DEVICE_FAILED: u32 = 1;
     let microphone = StreamErrorProbe::new();
@@ -2430,7 +2429,14 @@ async fn a_goodbye_that_crosses_a_device_failure_leaves_the_next_call_ringing() 
     };
     assert_eq!(read_scripted_control(&mut call.recv).await, device_failed);
     call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
+    call
+}
 
+/// The peer hung up in the moment the app ended the call over its microphone, and the
+/// peer's goodbye arrives during the user's next call.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_goodbye_that_crosses_a_device_failure_leaves_the_next_call_ringing() {
+    let mut call = call_ended_by_a_failed_microphone().await;
     let next_offer = call.place_call().await;
     call.send(ScriptedControl::Goodbye { reason: HUNG_UP })
         .await;
@@ -2440,6 +2446,56 @@ async fn a_goodbye_that_crosses_a_device_failure_leaves_the_next_call_ringing() 
     call.shut_down().await;
 }
 
+/// The peer called again at once and took the app's goodbye for the answer to its new
+/// offer. It gives that offer up with a withdrawal, while the app still asks the user.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_22_a_prompt_closes_when_the_caller_gives_up_after_the_apps_goodbye() {
+    const NEXT_OFFER: u64 = OFFER + 1;
+    let mut call = call_ended_by_a_failed_microphone().await;
+    call.send(ScriptedControl::hello(NEXT_OFFER)).await;
+    call.prompts.wait_opened_count(2).await;
+
+    call.send(ScriptedControl::Withdraw {
+        offer_id: NEXT_OFFER,
+    })
+    .await;
+
+    call.prompts.wait_cancelled().await;
+    call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
+    call.assert_silent().await;
+    assert_eq!(call.ends_heard(), 1, "only the first call ended");
+    call.shut_down().await;
+}
+
+/// The callee answered the offer with a goodbye, because its microphone was gone. A
+/// withdrawal of that offer, which a caller sends when it gives the offer up, finds
+/// nothing to end and leaves the session as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_22_a_withdrawal_after_the_callees_goodbye_changes_nothing() {
+    /// `GoodbyeReason::AudioDeviceError`.
+    const DEVICE_FAILED: u32 = 1;
+    let mut call = ScriptedCall::connected().await;
+    call.use_input_device(STALE_INPUT_DEVICE_ID).await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+    call.prompts.accept();
+    let device_failed = ScriptedControl::Goodbye {
+        reason: DEVICE_FAILED,
+    };
+    assert_eq!(read_scripted_control(&mut call.recv).await, device_failed);
+    call.hears_one_end().await;
+
+    call.send(ScriptedControl::Withdraw { offer_id: OFFER })
+        .await;
+
+    call.assert_silent().await;
+    assert_eq!(call.ends_heard(), 1);
+    assert_eq!(call.slot(), CallSlotState::Idle);
+    call.use_input_device(MOCK_DEVICE_ID).await;
+    call.send(ScriptedControl::hello(OFFER + 1)).await;
+    call.prompts.wait_opened_count(2).await;
+    call.shut_down().await;
+}
 /// The microphone is gone before any session sends the offer. The peer never heard of the
 /// call, so it hears nothing of its end either.
 #[tokio::test(flavor = "multi_thread")]
