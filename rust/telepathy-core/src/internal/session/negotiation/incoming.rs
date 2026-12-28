@@ -194,6 +194,14 @@ where
                         Err(error) => error.is_session_critical(),
                     };
                     outcome.leave(session_lost);
+                    // The caller still waits for its answer, unless it left or moved on.
+                    let caller_moved_on = matches!(
+                        &message,
+                        Ok(ProtocolMessage::Withdraw { .. } | ProtocolMessage::Hello { .. })
+                    );
+                    if !session_lost && !caller_moved_on {
+                        _ = io.send.enqueue(&reject(RejectReason::Declined));
+                    }
                     let message = message?;
                     // The caller moved on to another offer without withdrawing this one. The
                     // session negotiates that offer next.

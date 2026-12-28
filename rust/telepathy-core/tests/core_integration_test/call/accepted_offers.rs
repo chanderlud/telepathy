@@ -1138,6 +1138,30 @@ async fn late_answers_to_the_users_own_offer_leave_the_callers_prompt_open() {
     call.shut_down().await;
 }
 
+/// The callee reads something it cannot decode while the caller's offer rings, and stops
+/// ringing. The caller still waits for its answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_14_a_prompt_that_closes_on_an_unreadable_message_answers_its_offer() {
+    let mut call = ScriptedCall::connected().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+
+    let no_message_has_this_tag = tokio_util::bytes::Bytes::from_static(&[0xff; 4]);
+    futures_util::SinkExt::send(&mut call.send, no_message_has_this_tag)
+        .await
+        .unwrap();
+    call.prompts.wait_cancelled().await;
+
+    let answer = read_scripted_control_within(&mut call.recv, Duration::from_secs(2)).await;
+    let declined = ScriptedControl::Reject {
+        offer_id: OFFER,
+        reason: ScriptedRejectReason::Declined,
+    };
+    assert_eq!(answer, Some(declined));
+    assert_eq!(call.slot(), CallSlotState::Idle);
+    call.shut_down().await;
+}
+
 /// The caller writes withdrawals of other offers without a pause, so the callee nearly
 /// always has one to read while its user answers.
 #[tokio::test(flavor = "multi_thread")]
