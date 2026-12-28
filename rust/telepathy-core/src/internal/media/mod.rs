@@ -120,3 +120,43 @@ impl EarlyCallState {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iroh::SecretKey;
+
+    fn header((codec_enabled, vbr, residual_bits): CodecOptions) -> AudioHeader {
+        AudioHeader {
+            sample_rate: 48_000,
+            codec_enabled,
+            vbr,
+            residual_bits: residual_bits.into(),
+        }
+    }
+
+    /// What a side that asked for `local` uses with a peer that asked for `remote`.
+    fn agreed(local: CodecOptions, remote: CodecOptions) -> CodecOptions {
+        let capture = Arc::new(CapturePlan::new(None, None, 0, header(local)));
+        let mut state = EarlyCallState::new(SecretKey::generate().public(), capture);
+        state.remote_configuration = header(remote);
+        state.codec_config()
+    }
+
+    #[test]
+    fn both_sides_agree_on_what_either_asked_for_at_the_lower_bits() {
+        for (one, other, expected) in [
+            (
+                (false, false, 5.0),
+                (false, false, 5.0),
+                (false, false, 5.0),
+            ),
+            ((true, false, 6.5), (false, false, 3.0), (true, false, 3.0)),
+            ((false, true, 2.0), (true, false, 8.0), (true, true, 2.0)),
+            ((true, true, 8.0), (true, true, 8.0), (true, true, 8.0)),
+        ] {
+            assert_eq!(agreed(one, other), expected, "{one:?} and {other:?}");
+            assert_eq!(agreed(other, one), expected, "{other:?} and {one:?}");
+        }
+    }
+}
