@@ -451,11 +451,56 @@ void main() {
     expect(pixels.at(box.centerLeft + const Offset(10.5, 0)),
         looksLike(_colors.bgApp),
         reason: 'the bars stand apart');
+    expect(pixels.at(box.centerLeft + const Offset(11 * 13 + 4, 0)),
+        looksLike(_colors.bgApp),
+        reason: 'there are no more bars than asked for');
+    expect(box.width, 11 * 13);
 
     pixels = await show(tester, const AudioLevel(level: 1, numRectangles: 11));
     expect(bar(10), looksLike(_colors.meterHigh));
     pixels = await show(tester, const AudioLevel(level: 0, numRectangles: 11));
     expect(bar(0), looksLike(_colors.track));
+  });
+
+  testWidgets('the level meter moves without anything else on the page',
+      (WidgetTester tester) async {
+    final ValueNotifier<double> level = ValueNotifier<double>(0);
+    addTearDown(level.dispose);
+    Pixels pixels = await show(
+        tester,
+        ValueListenableBuilder<double>(
+          valueListenable: level,
+          builder: (_, double level, __) =>
+              AudioLevel(level: level, numRectangles: 11),
+        ));
+    final Offset first =
+        tester.getRect(find.byType(AudioLevel)).centerLeft + const Offset(4, 0);
+    expect(pixels.at(first), looksLike(_colors.track));
+
+    level.value = 1;
+    await tester.pump();
+    pixels = await Pixels.of(tester);
+
+    expect(pixels.at(first), looksLike(_colors.meterLow));
+  });
+
+  testWidgets('the loss chart is empty without samples and flat without loss',
+      (WidgetTester tester) async {
+    Pixels pixels = await show(
+        tester,
+        const GradientMiniLineChart(
+            values: <int>[], version: 0, maxValue: 0, strokeWidth: 4));
+    final Rect box = tester.getRect(find.byType(GradientMiniLineChart));
+    expect(tester.takeException(), isNull);
+    expect(pixels.at(box.bottomCenter - const Offset(0, 1.5)),
+        looksLike(_colors.bgApp));
+
+    pixels = await show(
+        tester,
+        const GradientMiniLineChart(
+            values: <int>[0, 0, 0], version: 1, maxValue: 0, strokeWidth: 4));
+    expect(pixels.at(box.bottomCenter - const Offset(0, 1.5)),
+        looksLike(_colors.meterLow, tolerance: 14));
   });
 
   testWidgets('the loss chart draws each value at its height and color',
@@ -475,5 +520,7 @@ void main() {
     pixels = await show(tester, chart(<int>[0, 0, 5, 10, 10], 2));
     expect(at(30, 1.5), looksLike(_colors.bgApp));
     expect(at(220, 1.5), looksLike(_colors.meterHigh, tolerance: 14));
+    expect(at(6, 5), looksLike(_colors.bgApp),
+        reason: 'the line starts at the first value');
   });
 }

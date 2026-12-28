@@ -72,6 +72,46 @@ void main() {
     expect(find.text('Room'), findsOneWidget);
     expect(find.text('Call one person directly'), findsOneWidget);
     expect(find.text('Group call with several peers'), findsOneWidget);
+    expect(svgIcon('Back'), findsNothing);
+
+    await tester.tap(find.text('Room'));
+    await tester.pumpAndSettle();
+    await tester.tap(svgIcon('Back'));
+    await tester.pumpAndSettle();
+    expect(find.text('Add New'), findsOneWidget);
+  });
+
+  for (final (String card, String field) in <(String, String)>[
+    ('Contact', 'Nickname'),
+    ('Room', 'Room name'),
+  ]) {
+    testWidgets('a name can be typed as soon as $card is chosen',
+        (tester) async {
+      final harness = await Harness.create();
+      await tester.pumpWidget(buildDialogApp(harness));
+      await tester.tap(find.text(card));
+      await tester.pumpAndSettle();
+
+      tester.testTextInput.enterText('Zoë Müller');
+      await tester.pump();
+
+      expect(
+          tester.widget<EditableText>(textFieldLabelled(field)).controller.text,
+          'Zoë Müller');
+    });
+  }
+
+  testWidgets('Enter on an empty member field says nothing', (tester) async {
+    final harness = await Harness.create();
+    await tester.pumpWidget(buildDialogApp(harness));
+    await tester.tap(find.text('Room'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(textFieldLabelled('Peer ID'), '  ');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+
+    expect(find.text('The provided peer ID is invalid'), findsNothing);
   });
 
   testWidgets('add contact validates duplicates inline and adds the contact',
