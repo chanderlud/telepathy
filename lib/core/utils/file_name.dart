@@ -51,8 +51,8 @@ const Set<String> _runnableExtensions = <String>{
   // Anywhere
   'htm', 'html', 'iso', 'jar', 'jnlp', 'mht', 'mhtml', 'php', 'pl', 'py',
   'pyw', 'rb', 'svg', 'xht', 'xhtml',
-  'docm', 'dotm', 'potm', 'ppam', 'ppsm', 'pptm', 'xlam', 'xlsb', 'xlsm',
-  'xltm',
+  'docm', 'dotm', 'potm', 'ppa', 'ppam', 'ppsm', 'pptm', 'pwz', 'wiz', 'wll',
+  'xla', 'xlam', 'xll', 'xlsb', 'xlsm', 'xltm',
 };
 
 /// Whether [fileName] is one of the image types the chat can preview.

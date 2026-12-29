@@ -143,6 +143,8 @@ void main() {
       'login.html',
       'budget.xlsm',
       'budget.xlsb',
+      'prices.XLL',
+      'letters.wll',
       // Files of macOS that open what they point to, which can be a program.
       'photos.fileloc',
       'photos.inetloc',
