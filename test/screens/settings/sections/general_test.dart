@@ -1,6 +1,7 @@
-import 'dart:ui' show Tristate;
+import 'dart:ui' show PointerDeviceKind, Tristate;
 
 import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -14,8 +15,11 @@ import 'package:telepathy/ui/ui.dart';
 
 import '../../../support/control_finders.dart';
 import '../../../support/test_page.dart';
+import '../../../ui/support.dart';
 
 void main() {
+  setUpAll(loadNunito);
+
   setUp(() {
     SharedPreferencesAsyncPlatform.instance =
         InMemorySharedPreferencesAsync.empty();
@@ -30,6 +34,89 @@ void main() {
 
   tearDown(() {
     SharedPreferencesAsyncPlatform.instance = null;
+  });
+
+  for (final width in [350.0, 650.0]) {
+    testWidgets('legal links have equal tap heights at width $width',
+        (tester) async {
+      await _pumpGeneralSettings(tester, width: width);
+      await tester.pumpAndSettle();
+      double height(String label) =>
+          tester.getSemantics(find.text(label)).rect.height;
+      final rowHeight = height('Terms of Service');
+      expect(rowHeight, greaterThanOrEqualTo(TpDensity.minTouchTarget));
+      expect(height('Privacy Policy'), rowHeight);
+      expect(height('Contact us'), rowHeight);
+      expect(
+          find.text('chander@telepathy.nexus').hitTestable(), findsOneWidget);
+    });
+  }
+
+  final copy = findSemanticsOwner((data) =>
+      data.flagsCollection.isButton && data.tooltip == 'Copy email address');
+
+  testWidgets('the copy icon and email link highlight independently',
+      (tester) async {
+    await _pumpGeneralSettings(tester);
+    await tester.pumpAndSettle();
+    final email = find.text('chander@telepathy.nexus');
+    Color? emailColor() => tester.widget<Text>(email).style?.color;
+    Color? copyColor() => tester
+        .widget<TpIcon>(
+            find.descendant(of: copy, matching: find.byType(TpIcon)))
+        .color;
+    final idleEmail = emailColor();
+    final idleCopy = copyColor();
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    addTearDown(mouse.removePointer);
+
+    await mouse.moveTo(tester.getCenter(email));
+    await tester.pumpAndSettle();
+    final highlight = emailColor();
+    expect(highlight, isNot(idleEmail));
+    expect(copyColor(), idleCopy);
+
+    await mouse.moveTo(tester.getCenter(copy));
+    await tester.pumpAndSettle();
+    expect(emailColor(), idleEmail);
+    expect(copyColor(), highlight);
+  });
+
+  testWidgets('copy email uses the plain address and reports clipboard errors',
+      (tester) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final writes = <Object?>[];
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        if (writes.isNotEmpty) throw PlatformException(code: 'denied');
+        writes.add(call.arguments['text']);
+      }
+      return null;
+    });
+    addTearDown(() =>
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+
+    await _pumpGeneralSettings(tester);
+    await tester.ensureVisible(find.text('Contact us'));
+    await tester.pumpAndSettle();
+    expect(tester.getSemantics(find.text('Contact us')),
+        isSemantics(isLink: true, hasTapAction: true));
+    await tester.tap(copy);
+    await tester.pumpAndSettle();
+    expect(writes, ['chander@telepathy.nexus']);
+    expect(find.text('Email address copied'), findsOneWidget);
+
+    await tester.pump(TpToast.defaultDuration);
+    await tester.pumpAndSettle();
+    await tester.tap(copy);
+    await tester.pumpAndSettle();
+    expect(find.text('Could not copy email address'), findsOneWidget);
+    expect(find.text('Email address copied'), findsNothing);
+    await tester.pump(TpToast.defaultDuration);
+    await tester.pumpAndSettle();
   });
 
   testWidgets('a failed update check shows a 4 s toast and re-enables checks',
@@ -125,7 +212,8 @@ void main() {
   });
 }
 
-Future<InterfaceController> _pumpGeneralSettings(WidgetTester tester) async {
+Future<InterfaceController> _pumpGeneralSettings(WidgetTester tester,
+    {double width = 650}) async {
   final options = SharedPreferencesAsync();
   final interfaceController = InterfaceController(options: options);
   await interfaceController.init();
@@ -134,8 +222,8 @@ Future<InterfaceController> _pumpGeneralSettings(WidgetTester tester) async {
 
   await pumpPageInShell(
     tester,
-    const SingleChildScrollView(
-      child: GeneralSettings(constraints: BoxConstraints(maxWidth: 650)),
+    SingleChildScrollView(
+      child: GeneralSettings(constraints: BoxConstraints(maxWidth: width)),
     ),
     size: const Size(900, 700),
     providers: [

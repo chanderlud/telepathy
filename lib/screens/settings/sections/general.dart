@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:core';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/utils/index.dart';
+import 'package:telepathy/screens/terms/legal_link.dart';
 import 'package:telepathy/ui/ui.dart';
 
 class GeneralSettings extends StatefulWidget {
@@ -67,14 +69,15 @@ class GeneralSettingsState extends State<GeneralSettings> {
   @override
   Widget build(BuildContext context) {
     final preferencesController = context.watch<PreferencesController>();
-    double width = widget.constraints.maxWidth < 650
+    final space = context.tp.space;
+    final width = widget.constraints.maxWidth < 650
         ? widget.constraints.maxWidth
-        : (widget.constraints.maxWidth - 20) / 2;
+        : (widget.constraints.maxWidth - space.gutter) / 2;
 
     return Center(
       child: Wrap(
-        spacing: 20,
-        runSpacing: 20,
+        spacing: space.gutter,
+        runSpacing: space.gutter,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           SizedBox(
@@ -96,20 +99,22 @@ class GeneralSettingsState extends State<GeneralSettings> {
                 },
                 errorText: _primaryColorError,
               )),
-          TpButton(
-            label: 'Revert primary color to default',
-            onPressed: () {
-              unawaited(_controller
-                  .setPrimaryColor(TpColors.defaultAccent.toARGB32()));
-              setState(() {
-                // Setting the text does not call onChanged, which owns the
-                // error, so the error of an invalid entry is cleared here.
-                _primaryColorError = null;
-                _primaryColorInput.text = '#ff5538e5';
-              });
-            },
-            width: 200,
-            height: 25,
+          SizedBox(
+            width: width,
+            child: TpButton(
+              expand: true,
+              label: 'Revert primary color to default',
+              onPressed: () {
+                unawaited(_controller
+                    .setPrimaryColor(TpColors.defaultAccent.toARGB32()));
+                setState(() {
+                  // Setting the text does not call onChanged, which owns the
+                  // error, so the error of an invalid entry is cleared here.
+                  _primaryColorError = null;
+                  _primaryColorInput.text = '#ff5538e5';
+                });
+              },
+            ),
           ),
           if (UpdateChecker.supported) ...[
             SizedBox(
@@ -132,17 +137,135 @@ class GeneralSettingsState extends State<GeneralSettings> {
                 ],
               ),
             ),
-            TpButton(
-              label: _checkingForUpdates
-                  ? 'Checking for updates...'
-                  : 'Check for updates',
-              onPressed: _checkingForUpdates ? null : _checkForUpdates,
-              width: 200,
-              height: 25,
+            SizedBox(
+              width: width,
+              child: TpButton(
+                expand: true,
+                label: _checkingForUpdates
+                    ? 'Checking for updates...'
+                    : 'Check for updates',
+                onPressed: _checkingForUpdates ? null : _checkForUpdates,
+              ),
             ),
           ],
+          SizedBox(
+            width: widget.constraints.maxWidth,
+            child: const _LegalAndContact(),
+          ),
         ],
       ),
+    );
+  }
+}
+
+class _LegalAndContact extends StatelessWidget {
+  const _LegalAndContact();
+
+  Future<void> _copyEmail(BuildContext context) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: LegalLink.contact.label));
+    } catch (_) {
+      if (context.mounted) {
+        TpToast.show(context, 'Could not copy email address',
+            tone: TpToastTone.danger);
+      }
+      return;
+    }
+    if (context.mounted) TpToast.show(context, 'Email address copied');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = context.tp;
+    final space = theme.space;
+    const iconSize = 22.0;
+    final showIcons = MediaQuery.textScalerOf(context).scale(1) <= 1.3;
+    final divider = TpDivider(
+      height: 1,
+      indent: space.xl + (showIcons ? iconSize + space.lg : 0),
+      endIndent: space.xl,
+    );
+
+    const copyLabel = 'Copy email address';
+
+    Widget trailingIcon(String asset, Color? highlight) => SizedBox.square(
+          dimension: TpDensity.minTouchTarget,
+          child: Center(
+            child: TpIcon(asset,
+                size: 18, color: highlight ?? theme.colors.textHint),
+          ),
+        );
+
+    Widget linkRow(LegalLink link, String icon, {bool contact = false}) {
+      return link.withBuilder((highlight) => ConstrainedBox(
+          constraints:
+              BoxConstraints(minHeight: TpDensity.minTouchTarget + space.md),
+          child: Padding(
+            padding: EdgeInsetsDirectional.fromSTEB(
+                space.xl, space.xs, contact ? space.md : space.xxs, space.xs),
+            child: Row(children: [
+              if (showIcons) ...[
+                TpIcon(icon, size: iconSize, color: theme.colors.accentText),
+                SizedBox(width: space.lg),
+              ],
+              Expanded(
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: space.lg,
+                  children: [
+                    Text(contact ? 'Contact us' : link.label,
+                        style: theme.type.subheading.copyWith(
+                            color: highlight ?? theme.colors.textPrimary)),
+                    if (contact)
+                      Text(
+                          showIcons
+                              ? link.label
+                              : link.label.replaceFirst('@', '@\u200b'),
+                          semanticsLabel: link.label,
+                          style: theme.type.body.copyWith(
+                              color: highlight ?? theme.colors.textMuted)),
+                  ],
+                ),
+              ),
+              if (!contact) trailingIcon(TpIcons.externalLink, highlight),
+            ]),
+          )));
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Semantics(
+            header: true,
+            child: Text('Legal & contact', style: theme.type.heading)),
+        SizedBox(height: space.lg),
+        TpSurface(
+          child: Column(children: [
+            linkRow(LegalLink.terms, TpIcons.file),
+            divider,
+            linkRow(LegalLink.privacy, TpIcons.shieldYes),
+            divider,
+            Row(children: [
+              Expanded(
+                  child:
+                      linkRow(LegalLink.contact, TpIcons.mail, contact: true)),
+              TpTooltip(
+                message: copyLabel,
+                excludeFromSemantics: true,
+                child: TpPressable.builder(
+                  tooltip: copyLabel,
+                  showStateOverlay: false,
+                  onPressed: () => _copyEmail(context),
+                  builder: (context, states, _) => trailingIcon(TpIcons.copy,
+                      LegalLink.highlightColor(theme.colors, states)),
+                ),
+              ),
+              SizedBox(width: space.xxs),
+            ]),
+          ]),
+        ),
+      ],
     );
   }
 }

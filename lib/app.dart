@@ -2,18 +2,21 @@ import 'dart:async';
 
 import 'package:flutter/widgets.dart' hide Overlay;
 import 'package:provider/provider.dart';
-import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/controllers/index.dart';
-import 'package:telepathy/screens/home/home_page.dart';
-
 import 'package:telepathy/core/rust/flutter.dart';
+import 'package:telepathy/core/terms.dart';
+import 'package:telepathy/core/utils/index.dart';
+import 'package:telepathy/screens/home/home_page.dart';
+import 'package:telepathy/screens/terms/privacy_notice.dart';
 import 'package:telepathy/ui/ui.dart';
 import 'package:window_manager/window_manager.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
 class TelepathyApp extends StatefulWidget {
-  const TelepathyApp({super.key});
+  const TelepathyApp({super.key, this.privacyChanged = false});
+
+  final bool privacyChanged;
 
   @override
   State<StatefulWidget> createState() => _TelepathyAppState();
@@ -36,9 +39,25 @@ class _TelepathyAppState extends State<TelepathyApp> with WindowListener {
     }
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _warnIfProfilesAreSessionOnly();
+      if (mounted && widget.privacyChanged) await _showPrivacyNotice();
       _warnIfCustomRingtoneWasLost();
       await _checkForUpdates();
     });
+  }
+
+  Future<void> _showPrivacyNotice() async {
+    final navigator = navigatorKey.currentState;
+    if (navigator == null) return;
+    final terms = Terms(context.read<PreferencesController>().options);
+    await showTpDialog<void>(
+      context: navigator.context,
+      builder: (context) => const PrivacyNotice(),
+    );
+    try {
+      await terms.markPrivacySeen();
+    } catch (error) {
+      DebugConsole.warn('Could not save privacy notice status: $error');
+    }
   }
 
   Future<void> _warnIfProfilesAreSessionOnly() async {

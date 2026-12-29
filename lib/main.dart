@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' hide Overlay;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -16,6 +17,7 @@ import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/core/rust_init.dart'
     if (dart.library.js_interop) 'package:telepathy/core/rust_init_web.dart';
+import 'package:telepathy/screens/terms/terms_gate.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:telepathy/core/rust/flutter/logging.dart';
 
@@ -41,8 +43,6 @@ Future<void> main(List<String> args) async {
   reportFrontendErrorsTo(
       (level, message) => logFrontend(level: level, message: message));
 
-  const storage = FlutterSecureStorage();
-
   final legacy = await SharedPreferences.getInstance();
 
   await migrateLegacySharedPreferencesToSharedPreferencesAsyncIfNecessary(
@@ -52,6 +52,18 @@ Future<void> main(List<String> args) async {
   );
   final SharedPreferencesAsync options = SharedPreferencesAsync();
 
+  runApp(TermsGate(
+    startOffline: !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.macOS &&
+        const bool.fromEnvironment('MAC_APP_STORE'),
+    options: options,
+    start: (privacyChanged) => _start(args, options, privacyChanged),
+  ));
+}
+
+Future<Widget> _start(List<String> args, SharedPreferencesAsync options,
+    bool privacyChanged) async {
+  const storage = FlutterSecureStorage();
   final ProfilesController profilesController =
       ProfilesController(storage: storage, options: options);
   await profilesController.init(args);
@@ -151,23 +163,21 @@ Future<void> main(List<String> args) async {
       InterfaceController(options: options);
   await interfaceController.init();
 
-  runApp(
-    MultiProvider(
-      providers: appProviders(
-        profilesController: profilesController,
-        audioSettingsController: audioSettingsController,
-        networkSettingsController: networkSettingsController,
-        preferencesController: preferencesController,
-        interfaceController: interfaceController,
-        stateController: stateController,
-        statisticsController: statisticsController,
-        chatStateController: chatStateController,
-        audioDevices: audioDevices,
-        telepathy: telepathy,
-        soundPlayer: soundPlayer,
-        overlay: overlay,
-      ),
-      child: const TelepathyApp(),
+  return MultiProvider(
+    providers: appProviders(
+      profilesController: profilesController,
+      audioSettingsController: audioSettingsController,
+      networkSettingsController: networkSettingsController,
+      preferencesController: preferencesController,
+      interfaceController: interfaceController,
+      stateController: stateController,
+      statisticsController: statisticsController,
+      chatStateController: chatStateController,
+      audioDevices: audioDevices,
+      telepathy: telepathy,
+      soundPlayer: soundPlayer,
+      overlay: overlay,
     ),
+    child: TelepathyApp(privacyChanged: privacyChanged),
   );
 }
