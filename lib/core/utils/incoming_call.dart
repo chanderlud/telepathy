@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/core/utils/dialog_utils.dart';
 import 'package:telepathy/core/utils/microphone_permission.dart';
+import 'package:telepathy/core/utils/mobile_call.dart';
 
 /// Asks the user to accept [contact]'s call, then for the microphone if needed.
 /// [cancellation] completes when the offer ends, which can happen while the
@@ -25,6 +26,8 @@ Future<bool> confirmIncomingCall(
     // The next call cannot ring until this one has its answer, so a system
     // dialog left open must not hold it past the end of the offer.
     await Future.any([requireMicrophonePermission(), offerEnd]);
+    if (offerEnded) return false;
+    await Future.any([requestCallNotifications(), offerEnd]);
   } on DartError catch (error) {
     if (context.mounted) {
       showErrorDialog(context, 'Call failed', error.message);

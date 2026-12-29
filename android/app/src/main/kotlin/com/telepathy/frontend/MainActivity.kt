@@ -14,6 +14,8 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
 class MainActivity: FlutterActivity() {
+    private lateinit var calls: MethodChannel
+
     private external fun initializeAndroidContext(context: Context)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -24,6 +26,18 @@ class MainActivity: FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        calls = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "telepathy/call")
+        calls.setMethodCallHandler { call, result ->
+            val generation = (call.arguments as Number).toLong()
+            when (call.method) {
+                "start" -> CallService.start(this, calls, generation, result)
+                "stop" -> {
+                    CallService.stop(this, calls, generation)
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "telepathy/files")
             .setMethodCallHandler { call, result ->
                 val file = File(call.argument<String>("path")!!)
@@ -44,6 +58,12 @@ class MainActivity: FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        calls.setMethodCallHandler(null)
+        CallService.stop(this, calls)
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     private fun open(uri: Uri, type: String): Boolean {

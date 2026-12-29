@@ -74,6 +74,7 @@ void main() {
     start = runOutgoingCallStartLifecycle(
       context: tester.element(find.text('Telepathy home')),
       stateController: state,
+      telepathy: ScriptedTelepathy(),
       player: player,
       startRequest: startRequest,
       onStartAccepted: () => accepted++,

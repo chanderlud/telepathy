@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/player.dart';
+import 'package:telepathy/core/utils/mobile_call.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/core/utils/index.dart';
 
@@ -10,6 +11,7 @@ import 'package:telepathy/core/utils/index.dart';
 Future<void> runOutgoingCallStartLifecycle({
   required BuildContext context,
   required StateController stateController,
+  required Telepathy telepathy,
   required SoundPlayer player,
   required Future<int?> Function() startRequest,
   VoidCallback? onStartAccepted,
@@ -18,6 +20,12 @@ Future<void> runOutgoingCallStartLifecycle({
   DartError? failure;
   try {
     await requireMicrophonePermission();
+    if (stateController.callLifecycle != CallLifecycle.connecting) return;
+    await requestCallNotifications();
+    if (stateController.callLifecycle != CallLifecycle.connecting) return;
+    await stateController.mobileCall
+        .start(() => stateController.hangUp(telepathy));
+    if (stateController.callLifecycle != CallLifecycle.connecting) return;
     callId = await startRequest();
   } on DartError catch (error) {
     // The user has already seen a call that ended meanwhile end.
@@ -64,11 +72,7 @@ Future<void> endCallOnScreen({
   required Telepathy telepathy,
   required SoundPlayer player,
 }) async {
-  outgoingSoundHandle?.cancel();
-  stateController.cancelCurrentStartOperation();
-  if (!stateController.beginCallEnding()) return;
-  await telepathy.endCall(callId: stateController.callId);
-  stateController.endOfCall();
+  if (!await stateController.hangUp(telepathy)) return;
 
   final List<int> bytes = await readSeaBytes('call_ended');
   if (stateController.hasLiveCall) return;

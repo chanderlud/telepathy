@@ -35,7 +35,7 @@ class CoreEventHandler {
   Future<void> _incomingCall(IncomingCall call) async {
     final Completer<void> closed =
         _promptClosed[call.promptId] = Completer<void>();
-    bool accept = false;
+    bool prepared = false;
     Contact? contact;
     try {
       contact = profilesController.contactWithPeerId(call.peerId);
@@ -58,25 +58,41 @@ class CoreEventHandler {
           return;
         }
 
-        accept = await confirmIncomingCall(
+        final accepted = await confirmIncomingCall(
           navigatorKey.currentState!.context,
           contact,
           closed.future,
           stopRinging: () => handle?.cancel(),
         );
+        if (!accepted || closed.isCompleted || stateController.hasLiveCall) {
+          return;
+        }
+        try {
+          await stateController.mobileCall
+              .start(() => stateController.hangUp(telepathy));
+          prepared = true;
+        } on DartError catch (error) {
+          final context = navigatorKey.currentContext;
+          if (!closed.isCompleted && context != null && context.mounted) {
+            showErrorDialog(context, 'Call failed', error.message);
+          }
+        }
       } finally {
         handle?.cancel();
       }
     } finally {
       _promptClosed.remove(call.promptId);
-      // A prompt that failed to open is declined. The answer and the state
-      // change share one turn of the event loop, so no event of the call can
-      // arrive between them. The backend refuses the answer once the offer
-      // ended.
-      final bool open =
-          telepathy.answerCall(promptId: call.promptId, accept: accept);
-      if (accept && open && contact != null) {
-        stateController.setAcceptedCall(contact, call.promptId);
+      // Answer and publish the call in one turn, before its first event.
+      final accept =
+          prepared && !closed.isCompleted && !stateController.hasLiveCall;
+      bool open = false;
+      try {
+        open = telepathy.answerCall(promptId: call.promptId, accept: accept);
+        if (accept && open && contact != null) {
+          stateController.setAcceptedCall(contact, call.promptId);
+        }
+      } finally {
+        if (prepared && !(accept && open)) stateController.mobileCall.stop();
       }
     }
   }

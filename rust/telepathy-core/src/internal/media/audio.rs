@@ -613,6 +613,9 @@ fn configure_audio_session() {
     use objc2::{class, msg_send};
     use objc2_foundation::ns_string;
 
+    /// `AVAudioSessionCategoryOptionAllowBluetoothHFP`, without which a Bluetooth
+    /// headset cannot carry the call.
+    const ALLOW_BLUETOOTH_HFP: u64 = 0x4;
     /// `AVAudioSessionCategoryOptionDefaultToSpeaker`, which plays through the speaker
     /// where iOS would use the earpiece.
     const DEFAULT_TO_SPEAKER: u64 = 0x8;
@@ -627,7 +630,7 @@ fn configure_audio_session() {
 
         let success: Bool = msg_send![av_audio_session, setCategory: category,
             mode: mode,
-            options: DEFAULT_TO_SPEAKER,
+            options: ALLOW_BLUETOOTH_HFP | DEFAULT_TO_SPEAKER,
             error: &mut error];
 
         if success == Bool::NO {

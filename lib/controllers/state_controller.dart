@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:telepathy/core/utils/index.dart';
+import 'package:telepathy/core/utils/mobile_call.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/models/index.dart';
@@ -12,6 +13,7 @@ String _videoKey(VideoSessionIdentity identity) =>
     '${identity.peerId}/${identity.sessionId.field0.join(',')}';
 
 class StateController extends ChangeNotifier {
+  final MobileCall mobileCall = MobileCall();
   Contact? _activeContact;
   Room? _activeRoom;
   Contact? _pendingContact;
@@ -23,6 +25,7 @@ class StateController extends ChangeNotifier {
   int _lastCallId = 0;
   StartOperation? _startOperation;
   bool _startRequestPending = false;
+  bool _hangUpPending = false;
 
   String status = 'Inactive';
   bool _deafened = false;
@@ -221,6 +224,9 @@ class StateController extends ChangeNotifier {
     _startOperation = null;
     _startRequestPending = false;
     _callId ??= callId;
+    // A cancelled start may settle before endCall returns. Its late teardown
+    // must never stop the next call's microphone service.
+    if (_hangUpPending) return;
     if (callId == null || _callLifecycle == CallLifecycle.ending) {
       endOfCall();
     }
@@ -232,6 +238,22 @@ class StateController extends ChangeNotifier {
       _pendingRoom = null;
       notifyListeners();
     }
+  }
+
+  /// Hangs up the call or room on screen. Returns false when none is live or
+  /// it is ending already.
+  Future<bool> hangUp(Telepathy telepathy) async {
+    outgoingSoundHandle?.cancel();
+    cancelCurrentStartOperation();
+    if (!beginCallEnding()) return false;
+    _hangUpPending = true;
+    try {
+      await telepathy.endCall(callId: callId);
+    } finally {
+      _hangUpPending = false;
+      endOfCall();
+    }
+    return true;
   }
 
   /// Starts local teardown without reopening backend-mutating controls.
@@ -382,11 +404,13 @@ class StateController extends ChangeNotifier {
 
   @override
   void dispose() {
+    mobileCall.stop();
     unawaited(_videoFailures.close());
     super.dispose();
   }
 
   void endOfCall() {
+    mobileCall.stop();
     _activeRoom?.online.clear();
     _activeContact = null;
     _activeRoom = null;

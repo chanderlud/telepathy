@@ -343,6 +343,7 @@ class ContactWidgetState extends State<ContactWidget> {
                     await runOutgoingCallStartLifecycle(
                       context: context,
                       stateController: stateController,
+                      telepathy: telepathy,
                       player: player,
                       startRequest: () => telepathy.startCall(
                         contact: target,

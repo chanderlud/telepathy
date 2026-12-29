@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -764,6 +765,8 @@ void main() {
       expect(stateController.callLifecycle, CallLifecycle.idle);
       expect(find.text('Call failed'), findsOneWidget);
       expect(find.textContaining('needs the microphone'), findsOneWidget);
+      expect(microphone.calls, isEmpty);
+      expect(microphone.notificationRequests, 0);
       await tester.pump(const Duration(seconds: 1));
     }, variant: askingPlatforms);
 
@@ -792,6 +795,84 @@ void main() {
       expect(find.text('Could not ask for the microphone.'), findsOneWidget);
       await tester.pump(const Duration(seconds: 1));
     }, variant: askingPlatforms);
+
+    testWidgets(
+        'the backend waits for foreground audio and cleans up a failed call',
+        (tester) async {
+      final ready = Completer<void>();
+      microphone.start = ready.future;
+      await tester.pumpWidget(_harness(
+        stateController: stateController,
+        profilesController: profilesController,
+        telepathy: telepathy,
+        player: player,
+        child: ContactWidget(contact: alice),
+      ));
+      await tester.tap(_callButton);
+      await tester.pump();
+      expect(microphone.calls.single.method, 'start');
+      expect(telepathy.startCallContacts, isEmpty);
+
+      ready.complete();
+      await tester.pump();
+      expect(telepathy.startCallContacts, [alice]);
+      telepathy.startCallCallers.single
+          .completeError(const DartError(message: 'Connection lost'));
+      await tester.pumpAndSettle();
+      expect(microphone.calls.map((c) => c.method), ['start', 'stop']);
+      expect(stateController.hasLiveCall, isFalse);
+      await tester.pump(const Duration(seconds: 1));
+    }, variant: mobileApps);
+
+    testWidgets('a failed service start never opens the microphone',
+        (tester) async {
+      final ready = Completer<void>();
+      microphone.start = ready.future;
+      await tester.pumpWidget(_harness(
+        stateController: stateController,
+        profilesController: profilesController,
+        telepathy: telepathy,
+        player: player,
+        child: ContactWidget(contact: alice),
+      ));
+      await tester.tap(_callButton);
+      await tester.pump();
+      ready.completeError(PlatformException(code: 'unavailable'));
+      await tester.pumpAndSettle();
+      expect(telepathy.startCallContacts, isEmpty);
+      expect(stateController.hasLiveCall, isFalse);
+      expect(microphone.calls.map((c) => c.method), ['start', 'stop']);
+      expect(find.textContaining('Could not start call audio'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 1));
+    }, variant: mobileApps);
+
+    testWidgets(
+        'a cancelled start keeps the service until native hang-up completes',
+        (tester) async {
+      final ending = telepathy.endCallCompleter = Completer<void>();
+      await tester.pumpWidget(_harness(
+        stateController: stateController,
+        profilesController: profilesController,
+        telepathy: telepathy,
+        player: player,
+        child: ContactWidget(contact: alice),
+      ));
+      await tester.tap(_callButton);
+      await tester.pump();
+      final hangUp =
+          microphone.hangUp(microphone.calls.single.arguments as int);
+      await tester.pump();
+      expect(telepathy.startOperations.single.cancelled, isTrue);
+      telepathy.startCallCallers.single.complete();
+      await tester.pump();
+      expect(stateController.callLifecycle, CallLifecycle.ending);
+      expect(microphone.calls.single.method, 'start');
+      ending.complete();
+      await hangUp;
+      await tester.pump(const Duration(seconds: 1));
+      expect(stateController.hasLiveCall, isFalse);
+      expect(microphone.calls.last.method, 'stop');
+    }, variant: mobileApps);
 
     testWidgets('a never-connected direct call can be cancelled',
         (WidgetTester tester) async {
@@ -1104,10 +1185,36 @@ void main() {
 
       systemDialog.complete(PermissionStatus.granted);
       await _flushAsync(tester);
+      expect(microphone.notificationRequests,
+          defaultTargetPlatform == TargetPlatform.android ? 1 : 0);
       expect(telepathy.joinRoomMemberStrings, [alpha.peerIds]);
       telepathy.joinRoomCallers.single.complete(1);
       await _flushAsync(tester);
     }, variant: askingPlatforms);
+
+    testWidgets('a room on a phone is left from its notification',
+        (WidgetTester tester) async {
+      _stubOutgoingRingtone(tester);
+      await tester.pumpWidget(
+        _harness(
+          stateController: stateController,
+          profilesController: profilesController,
+          telepathy: telepathy,
+          player: player,
+          child: RoomWidget(room: alpha),
+        ),
+      );
+      await tester.tap(_callButton);
+      await tester.pump();
+      telepathy.joinRoomCallers.single.complete(1);
+      await _flushAsync(tester);
+
+      await microphone.hangUp(microphone.calls.single.arguments as int);
+      await tester.pump(const Duration(seconds: 1));
+      expect(telepathy.endedCallIds, [1]);
+      expect(microphone.calls.last.method, 'stop');
+      expect(stateController.hasLiveCall, isFalse);
+    }, variant: mobileApps);
 
     testWidgets('an empty room can be cancelled before any peer connects',
         (WidgetTester tester) async {

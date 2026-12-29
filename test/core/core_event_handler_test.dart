@@ -67,6 +67,7 @@ class _SlowPlayer extends RecordingSoundPlayer {
 void _release(_SlowPlayer sounds, int index) => sounds.held[index]!.complete();
 
 void main() {
+  late FakeMicrophonePermission mobile;
   late StateController state;
   late _AnsweringTelepathy telepathy;
   late RecordingSoundPlayer player;
@@ -78,7 +79,7 @@ void main() {
     SharedPreferencesAsyncPlatform.instance =
         InMemorySharedPreferencesAsync.empty();
     stubRootBundle(emptyAsset);
-    FakeMicrophonePermission().install();
+    mobile = FakeMicrophonePermission()..install();
     otherSoundHandle = null;
   });
   tearDown(() => SharedPreferencesAsyncPlatform.instance = null);
@@ -221,6 +222,55 @@ void main() {
     expect(state.callLifecycle, CallLifecycle.idle);
     expect(state.pendingContact, isNull);
   });
+
+  testWidgets('an answer that comes too late stops the call service',
+      (WidgetTester tester) async {
+    await open(tester);
+    telepathy.offerStands = false;
+    await ring(tester, 7);
+    await press(tester, 'Accept');
+
+    expect(telepathy.answers, <(int, bool)>[(7, true)]);
+    expect(state.callLifecycle, CallLifecycle.idle);
+    expect(mobile.calls.map((c) => c.method), ['start', 'stop']);
+  }, variant: mobileApps);
+
+  testWidgets('a stale hang-up cannot end the next call', (tester) async {
+    await open(tester);
+    await ring(tester, 7);
+    await press(tester, 'Accept');
+    final old = mobile.calls.single.arguments as int;
+    await deliver(tester, call(7, const CallState.callEnded('', true)));
+    expect(mobile.calls.last.method, 'stop');
+    expect(mobile.calls.last.arguments, old);
+
+    await ring(tester, 8);
+    await press(tester, 'Accept');
+    final current = mobile.calls.last.arguments as int;
+    await mobile.hangUp(old);
+    expect(state.callId, 8);
+    await mobile.hangUp(current);
+    await tester.pump(const Duration(seconds: 1));
+    expect(state.callLifecycle, CallLifecycle.idle);
+    expect(mobile.calls.last.method, 'stop');
+    expect(mobile.calls.last.arguments, current);
+  }, variant: mobileApps);
+
+  testWidgets('an expired offer releases a service that was still starting',
+      (tester) async {
+    final ready = Completer<void>();
+    mobile.start = ready.future;
+    await open(tester);
+    await ring(tester, 7);
+    await press(tester, 'Accept');
+    expect(telepathy.answers, isEmpty);
+    await deliver(tester, const CoreEvent.incomingCallClosed(promptId: 7));
+    ready.complete();
+    await tester.pumpAndSettle();
+    expect(telepathy.answers, [(7, false)]);
+    expect(state.hasLiveCall, isFalse);
+    expect(mobile.calls.map((c) => c.method), ['start', 'stop']);
+  }, variant: mobileApps);
 
   testWidgets('a call from a stranger or during another call is declined',
       (WidgetTester tester) async {

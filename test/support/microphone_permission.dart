@@ -17,6 +17,13 @@ const TargetPlatformVariant askingPlatforms = TargetPlatformVariant({
   TargetPlatform.macOS,
 });
 
+/// The platforms on which a call runs a service or an audio session of the
+/// system.
+const TargetPlatformVariant mobileApps = TargetPlatformVariant({
+  TargetPlatform.android,
+  TargetPlatform.iOS,
+});
+
 /// Stands in for the system's microphone dialog, which a test cannot open.
 class FakeMicrophonePermission {
   FakeMicrophonePermission([this.answer = PermissionStatus.granted]);
@@ -24,6 +31,20 @@ class FakeMicrophonePermission {
   /// What the user chooses, or a future that keeps the dialog open.
   FutureOr<PermissionStatus> answer;
   int requests = 0;
+  int notificationRequests = 0;
+  FutureOr<PermissionStatus> notifications = PermissionStatus.denied;
+  final List<MethodCall> calls = [];
+  Future<void>? start;
+  static const _channel = MethodChannel('telepathy/call');
+
+  Future<void> hangUp(int generation) async {
+    await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .handlePlatformMessage(
+      _channel.name,
+      _channel.codec.encodeMethodCall(MethodCall('hangUp', generation)),
+      null,
+    );
+  }
 
   /// Fails the request, as the plugin does when the app has no activity to ask
   /// from.
@@ -34,6 +55,10 @@ class FakeMicrophonePermission {
         TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(_permissions, (MethodCall call) async {
       expectSync(call.method, 'requestPermissions');
+      if ((call.arguments as List).single == Permission.notification.value) {
+        notificationRequests++;
+        return {Permission.notification.value: (await notifications).index};
+      }
       expectSync(call.arguments, [Permission.microphone.value]);
       final PermissionStatus status = await _ask();
       return {Permission.microphone.value: status.index};
@@ -42,9 +67,16 @@ class FakeMicrophonePermission {
       expectSync(call.method, 'request');
       return (await _ask()).isGranted;
     });
+    messenger.setMockMethodCallHandler(_channel, (call) async {
+      calls.add(call);
+      if (call.method == 'start') await start;
+      return null;
+    });
     addTearDown(() {
       messenger.setMockMethodCallHandler(_permissions, null);
       messenger.setMockMethodCallHandler(_macMicrophone, null);
+      messenger.setMockMethodCallHandler(_channel, null);
+      _channel.setMethodCallHandler(null);
     });
   }
 
