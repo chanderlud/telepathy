@@ -12,10 +12,13 @@ class LegalLink extends StatelessWidget {
   static const contact =
       LegalLink._('chander@telepathy.nexus', 'mailto:chander@telepathy.nexus');
 
-  const LegalLink._(this.label, this.url);
+  const LegalLink._(this.label, this.url, [this.child]);
+
+  LegalLink withChild(Widget child) => LegalLink._(label, url, child);
 
   final String label;
   final String url;
+  final Widget? child;
 
   Future<void> _open(BuildContext context, Uri uri) async {
     try {
@@ -35,34 +38,36 @@ class LegalLink extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = context.tp;
     final uri = Uri.parse(url);
-    final child = ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: TpDensity.minTouchTarget),
-      child: Center(
-        widthFactor: 1,
-        heightFactor: 1,
-        child: Text(
-          label,
-          style: theme.type.strong.copyWith(
-            color: theme.colors.textPrimary,
-            decoration: TextDecoration.underline,
-            decorationColor: theme.colors.textHint,
+    final content = child ??
+        ConstrainedBox(
+          constraints:
+              const BoxConstraints(minHeight: TpDensity.minTouchTarget),
+          child: Center(
+            widthFactor: 1,
+            heightFactor: 1,
+            child: Text(
+              label,
+              style: theme.type.strong.copyWith(
+                color: theme.colors.textPrimary,
+                decoration: TextDecoration.underline,
+                decorationColor: theme.colors.textHint,
+              ),
+            ),
           ),
-        ),
-      ),
-    );
+        );
     if (kIsWeb) {
       // Let the browser handle the anchor once, including keyboard and modified clicks.
       return Link(
         uri: uri,
-        target: LinkTarget.blank,
+        target: uri.isScheme('mailto') ? LinkTarget.self : LinkTarget.blank,
         builder: (context, follow) =>
-            TpPressable(isButton: false, onPressed: follow, child: child),
+            TpPressable(isButton: false, onPressed: follow, child: content),
       );
     }
     return TpPressable(
       isButton: false,
       onPressed: () => _open(context, uri),
-      child: Semantics(link: true, linkUrl: uri, child: child),
+      child: Semantics(link: true, linkUrl: uri, child: content),
     );
   }
 }

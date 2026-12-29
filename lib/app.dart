@@ -7,7 +7,7 @@ import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/terms.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/screens/home/home_page.dart';
-import 'package:telepathy/screens/terms/legal_link.dart';
+import 'package:telepathy/screens/terms/privacy_notice.dart';
 import 'package:telepathy/ui/ui.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -51,23 +51,7 @@ class _TelepathyAppState extends State<TelepathyApp> with WindowListener {
     final terms = Terms(context.read<PreferencesController>().options);
     await showTpDialog<void>(
       context: navigator.context,
-      builder: (context) => TpDialog(
-        title: const Text('Our Privacy Policy has changed'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-                'The policy effective ${formatDate(DateTime.parse(Terms.privacyVersion))} '
-                'is also available in Settings.'),
-            SizedBox(height: context.tp.space.md),
-            LegalLink.privacy,
-          ],
-        ),
-        actions: [
-          TpButton(label: 'Close', onPressed: () => Navigator.pop(context)),
-        ],
-      ),
+      builder: (context) => const PrivacyNotice(),
     );
     try {
       await terms.markPrivacySeen();

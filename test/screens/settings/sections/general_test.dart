@@ -1,6 +1,7 @@
 import 'dart:ui' show Tristate;
 
 import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -30,6 +31,44 @@ void main() {
 
   tearDown(() {
     SharedPreferencesAsyncPlatform.instance = null;
+  });
+
+  testWidgets('copy email uses the plain address and reports clipboard errors',
+      (tester) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final writes = <Object?>[];
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        if (writes.isNotEmpty) throw PlatformException(code: 'denied');
+        writes.add(call.arguments['text']);
+      }
+      return null;
+    });
+    addTearDown(() =>
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+
+    await _pumpGeneralSettings(tester);
+    await tester.ensureVisible(find.text('Contact us'));
+    final copy = findSemanticsOwner((data) =>
+        data.flagsCollection.isButton && data.tooltip == 'Copy email address');
+    await tester.pumpAndSettle();
+    expect(tester.getSemantics(find.text('Contact us')),
+        isSemantics(isLink: true, hasTapAction: true));
+    await tester.tap(copy);
+    await tester.pumpAndSettle();
+    expect(writes, ['chander@telepathy.nexus']);
+    expect(find.text('Email address copied'), findsOneWidget);
+
+    await tester.pump(TpToast.defaultDuration);
+    await tester.pumpAndSettle();
+    await tester.tap(copy);
+    await tester.pumpAndSettle();
+    expect(find.text('Could not copy email address'), findsOneWidget);
+    expect(find.text('Email address copied'), findsNothing);
+    await tester.pump(TpToast.defaultDuration);
+    await tester.pumpAndSettle();
   });
 
   testWidgets('a failed update check shows a 4 s toast and re-enables checks',

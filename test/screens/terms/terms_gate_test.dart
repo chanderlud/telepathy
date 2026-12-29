@@ -10,10 +10,13 @@ import 'package:shared_preferences_platform_interface/in_memory_shared_preferenc
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:telepathy/app.dart';
 import 'package:telepathy/core/terms.dart';
+import 'package:telepathy/screens/terms/privacy_notice.dart';
 import 'package:telepathy/screens/terms/terms_gate.dart';
+import 'package:telepathy/ui/ui.dart';
 import 'package:url_launcher_platform_interface/link.dart';
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
 
+import '../../support/app_shell_harness.dart';
 import '../../support/control_finders.dart';
 import '../../support/mock_app.dart';
 import '../../ui/support.dart';
@@ -191,6 +194,44 @@ void main() {
     expect(starts, [false]);
   });
 
+  testWidgets('large text keeps the policy and dismissal keyboard accessible',
+      (tester) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final navigator = GlobalKey<NavigatorState>();
+    await pumpInShell(tester, const SizedBox.shrink(),
+        navigatorKey: navigator, size: const Size(320, 568));
+    final closed = showTpDialog<void>(
+      context: navigator.currentContext!,
+      builder: (_) => const PrivacyNotice(),
+    );
+    await tester.pumpAndSettle();
+
+    final title = find.text('Privacy Policy updated');
+    expect(Focus.of(tester.element(title)).hasFocus, isTrue);
+    expect(
+        find.textContaining('No action needed').hitTestable(), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
+    final policy = find.text('Read policy');
+    expect(Focus.of(tester.element(policy)).hasFocus, isTrue);
+    expect(
+        tester.getSemantics(policy),
+        isSemantics(
+            isLink: true, hasTapAction: true, label: 'Read Privacy Policy'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(browser.opened, ['https://telepathy.nexus/privacy/policy']);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
+    expect(Focus.of(tester.element(find.text('Close'))).hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(title, findsNothing);
+    await closed;
+  });
+
   testWidgets('a privacy update shows one notice and keeps the agreement',
       (tester) async {
     const channel = MethodChannel('window_manager');
@@ -211,8 +252,8 @@ void main() {
     ));
     await settle(tester);
     expect(agree, findsNothing);
-    expect(find.text('Our Privacy Policy has changed'), findsOneWidget);
-    await tester.tap(find.text('Privacy Policy'));
+    expect(find.text('Privacy Policy updated'), findsOneWidget);
+    await tester.tap(find.text('Read policy'));
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
     expect(await terms.status(), TermsStatus.current);
@@ -223,6 +264,8 @@ void main() {
       'Privacy Policy',
       'chander@telepathy.nexus'
     ]) {
+      expect(tester.getSemantics(find.text(label)),
+          isSemantics(isLink: true, hasTapAction: true));
       await tester.tap(find.text(label));
       await tester.pump();
     }

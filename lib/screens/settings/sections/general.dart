@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:core';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
@@ -149,29 +150,107 @@ class GeneralSettingsState extends State<GeneralSettings> {
           ],
           SizedBox(
             width: widget.constraints.maxWidth,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                ColoredBox(
-                  color: context.tp.colors.borderDefault,
-                  child: const SizedBox(width: double.infinity, height: 1),
-                ),
-                SizedBox(height: space.xl),
-                Semantics(
-                    header: true,
-                    child: Text('Terms, privacy and contact',
-                        style: context.tp.type.subheading)),
-                SizedBox(height: space.xs),
-                Wrap(spacing: space.xxl, runSpacing: space.xs, children: const [
-                  LegalLink.terms,
-                  LegalLink.privacy,
-                  LegalLink.contact,
-                ]),
-              ],
-            ),
+            child: const _LegalAndContact(),
           ),
         ],
       ),
+    );
+  }
+}
+
+class _LegalAndContact extends StatelessWidget {
+  const _LegalAndContact();
+
+  Future<void> _copyEmail(BuildContext context) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: LegalLink.contact.label));
+    } catch (_) {
+      if (context.mounted) {
+        TpToast.show(context, 'Could not copy email address',
+            tone: TpToastTone.danger);
+      }
+      return;
+    }
+    if (context.mounted) TpToast.show(context, 'Email address copied');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = context.tp;
+    final space = theme.space;
+    const iconSize = 22.0;
+    final showIcons = MediaQuery.textScalerOf(context).scale(1) <= 1.3;
+    final divider = TpDivider(
+      height: 1,
+      indent: space.xl + (showIcons ? iconSize + space.lg : 0),
+      endIndent: space.xl,
+    );
+
+    Widget linkRow(LegalLink link, String icon, {bool contact = false}) {
+      return link.withChild(Padding(
+        padding: EdgeInsetsDirectional.fromSTEB(
+            space.xl, space.xl, contact ? space.xs : space.xl, space.xl),
+        child: Row(children: [
+          if (showIcons) ...[
+            TpIcon(icon, size: iconSize, color: theme.colors.accentText),
+            SizedBox(width: space.lg),
+          ],
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(contact ? 'Contact us' : link.label,
+                    style: theme.type.subheading),
+                if (contact) ...[
+                  SizedBox(height: space.xxs),
+                  Text(
+                      showIcons
+                          ? link.label
+                          : link.label.replaceFirst('@', '@\u200b'),
+                      semanticsLabel: link.label,
+                      style: theme.type.body
+                          .copyWith(color: theme.colors.textMuted)),
+                ],
+              ],
+            ),
+          ),
+          if (!contact) ...[
+            SizedBox(width: space.md),
+            TpIcon(TpIcons.externalLink,
+                size: 18, color: theme.colors.textHint),
+          ],
+        ]),
+      ));
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Semantics(
+            header: true,
+            child: Text('Legal & contact', style: theme.type.heading)),
+        SizedBox(height: space.lg),
+        TpSurface(
+          child: Column(children: [
+            linkRow(LegalLink.terms, TpIcons.file),
+            divider,
+            linkRow(LegalLink.privacy, TpIcons.shieldYes),
+            divider,
+            Row(children: [
+              Expanded(
+                  child:
+                      linkRow(LegalLink.contact, TpIcons.mail, contact: true)),
+              TpIconButton(
+                icon: TpIcon(TpIcons.copy,
+                    size: 20, color: theme.colors.textMuted),
+                tooltip: 'Copy email address',
+                onPressed: () => _copyEmail(context),
+              ),
+              SizedBox(width: space.xs),
+            ]),
+          ]),
+        ),
+      ],
     );
   }
 }
