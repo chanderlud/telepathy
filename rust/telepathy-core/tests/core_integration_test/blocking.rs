@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{AudioHost, MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::call::slot::CallSlotState;
-use telepathy_core::types::{CallState, CodecConfig, Contact};
+use telepathy_core::types::{CallState, CodecConfig, Contact, SessionStatus};
 use tokio::time::{sleep, timeout};
 
 const BOUND: Duration = Duration::from_secs(10);
@@ -169,6 +169,81 @@ async fn blocking_the_other_side_of_a_call_ends_it() {
     let call = alice.client.telepathy.start_call(&bob.contact).await;
     assert!(call.is_err(), "a blocked peer cannot be called: {call:?}");
     shut_down(&[&alice, &bob]).await;
+}
+
+/// Bob answered Alice's call on the session he dialed, and Alice holds his answer for a
+/// dial of her own that would replace that session. Bob is in the call when she blocks
+/// him, and he would hold a call whose session only stopped for ten seconds.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_24_blocking_a_callee_whose_answer_is_held_ends_its_call_at_once() {
+    init_test_tracing();
+    // The dial of the lower key wins a collision.
+    let ((alice_key, alice), (bob_key, bob)) = loop {
+        let (alice, bob) = (identity("Alice Nakamura"), identity("Bób Ødegård"));
+        if alice.1.get_peer_id() < bob.1.get_peer_id() {
+            break (alice, bob);
+        }
+    };
+    let bob_contacts = vec![alice.clone()];
+    let alice = Person::new(alice_key, alice, vec![bob.clone()]).await;
+    let bob = Person::new(bob_key, bob, bob_contacts).await;
+    let (alice_id, bob_id) = (alice.contact.get_peer_id(), bob.contact.get_peer_id());
+    let alices_dial = &alice.client.session_status_probe;
+    alices_dial.park_connecting();
+    alice.client.telepathy.start_session(&bob.contact).await;
+    alices_dial
+        .wait_for(bob_id.as_bytes(), SessionStatus::Connecting)
+        .await;
+    bob.client.telepathy.start_session(&alice.contact).await;
+    timeout(BOUND, async {
+        while alice.client.telepathy.session_id(&bob_id).await.is_none()
+            || bob.client.telepathy.session_id(&alice_id).await.is_none()
+        {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("bob's dial lands");
+    alice
+        .client
+        .telepathy
+        .start_call(&bob.contact)
+        .await
+        .expect("alice calls");
+    wait_for_log_line(
+        &["hello_ack_held_for_winning_dial", &bob_id.to_string()],
+        "alice holds bob's answer",
+    )
+    .await;
+    wait_for_connected(&bob.states, "bob").await;
+
+    alice.block(&bob).await;
+
+    let bobs_slot = bob.client.telepathy.call_slot();
+    timeout(BOUND, async {
+        while bobs_slot.current() == CallSlotState::ActiveDirect {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("bob's call stops");
+    let after_the_call = bobs_slot.current();
+    alice.assert_free_of(&bob).await;
+    alices_dial.release_connecting();
+    shut_down(&[&alice, &bob]).await;
+
+    assert_eq!(
+        after_the_call,
+        CallSlotState::Idle,
+        "bob waits for a call that cannot come again"
+    );
+    let hung_up =
+        |state: &CallState| matches!(state, CallState::CallEnded(text, true) if text.is_empty());
+    let states = call_state_snapshot(&bob.states);
+    assert!(
+        states.iter().any(hung_up),
+        "bob hears a hang-up: {states:?}"
+    );
 }
 
 /// Bob and Carol are not Alice's contacts. She meets them in the room only.

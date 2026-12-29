@@ -395,8 +395,9 @@ where
                 // The call cannot become active any more, which declines the offer.
                 _ = self.call_slot.wait_until_over(call) => {}
             }
-            if io.state.stop_session.is_cancelled()
-                || !io.directory.is_current(peer, io.state.id).await
+            if io
+                .leaves_call_to_another_session(&self.call_slot, peer, call)
+                .await
             {
                 _ = io.send.enqueue(&session_stopped_goodbye(io.state));
                 return Ok(IncomingNegotiationOutcome::SessionStopped);
