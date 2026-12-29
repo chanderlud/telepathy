@@ -481,7 +481,7 @@ compiles and runs the tool was not exercised.
 | System tests | `run-privileged.sh`, 4 workers, 1 iteration | 124 passed and 3 skipped at the start, 169 passed and 5 skipped at `c8f72847`, 225 passed and 8 skipped in 158 s at `fe6334aa`. No test was rerun in any of them |
 | Interruptions | 6 runs of `run-privileged.sh` with a signal during six room tests | the table under MS-TOOLING-19 |
 
-The probes and logs are in `~/.quarantine/telepathy-campaign/tooling/`.
+The probes and logs are not in the repository.
 
 ## Kimi's candidates
 
