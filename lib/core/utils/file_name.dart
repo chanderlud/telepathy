@@ -35,7 +35,8 @@ const Set<String> _runnableExtensions = <String>{
   'msp', 'pif', 'ps1', 'psm1', 'reg', 'scf', 'scr', 'url', 'vbe', 'vbs',
   'vhd', 'vhdx', 'wsf', 'wsh',
   // macOS
-  'app', 'command', 'dmg', 'mpkg', 'pkg', 'scpt', 'terminal', 'tool',
+  'afploc', 'app', 'command', 'dmg', 'fileloc', 'ftploc', 'inetloc',
+  'mailloc', 'mpkg', 'newsloc', 'pkg', 'scpt', 'terminal', 'tool', 'vncloc',
   'webloc', 'workflow',
   // Linux
   'appimage', 'bash', 'csh', 'deb', 'desktop', 'flatpakref', 'ksh', 'rpm',
@@ -43,7 +44,8 @@ const Set<String> _runnableExtensions = <String>{
   // Anywhere
   'htm', 'html', 'iso', 'jar', 'jnlp', 'mht', 'mhtml', 'php', 'pl', 'py',
   'pyw', 'rb', 'svg', 'xht', 'xhtml',
-  'docm', 'dotm', 'potm', 'ppam', 'ppsm', 'pptm', 'xlam', 'xlsm', 'xltm',
+  'docm', 'dotm', 'potm', 'ppam', 'ppsm', 'pptm', 'xlam', 'xlsb', 'xlsm',
+  'xltm',
 };
 
 /// Whether [fileName] is one of the image types the chat can preview.

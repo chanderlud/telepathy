@@ -132,6 +132,16 @@ void main() {
       'work.mobileconfig',
       'login.html',
       'budget.xlsm',
+      'budget.xlsb',
+      // Files of macOS that open what they point to, which can be a program.
+      'photos.fileloc',
+      'photos.inetloc',
+      'photos.webloc',
+      'share.afploc',
+      'share.ftploc',
+      'share.vncloc',
+      'post.mailloc',
+      'post.newsloc',
     ]) {
       expect(canRunCode(name), isTrue, reason: name);
     }
