@@ -469,15 +469,16 @@ these bounds hold for its output queue too (MS-TOOLING-51).
 
 `room::lifecycle::cancelled_room_join_while_queuing_members_resolves_and_tears_down` ran into its
 limit of 60 seconds in the first integration run on macOS, 1 of 429 tests. It is not specific to
-macOS. On Linux, with three copies on one core and a load of 85, 1 of 45 runs hung.
+macOS. On Linux, with three copies on one core and a load of 85, 1 of 45 runs hung, and 1 of 10 with
+a pause of 0.3 s before the test looks at the status.
 
 The test parks the delivery of the member's `Connecting` and waits until `Connecting` is the member's
 status. The member had no address, so its dial failed at once, and `Inactive` waited behind the
 parked delivery. The room's `Waiting` hands over all statuses that wait, so `Inactive` could arrive
-before the test looked. Every later `Connecting` then stayed behind the parked one.
+before the test looked, if the dial had failed before the room announced itself. Every later `Connecting` then stayed behind the parked one.
 
 The member now has a socket that never answers, which leaves the dial open as the test describes it.
-0 of 120 runs hung under the same load. Fixed in `236150d1`.
+0 of 120 runs hung under the same load, and 0 of 10 with the pause. Fixed in `236150d1`.
 
 ## Older findings assessed again
 
