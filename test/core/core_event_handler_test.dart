@@ -1,6 +1,6 @@
 import 'dart:async';
-import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -232,6 +232,26 @@ void main() {
 
     expect(telepathy.answers, <(int, bool)>[(7, true)]);
     expect(state.callLifecycle, CallLifecycle.idle);
+    expect(mobile.calls.map((c) => c.method), ['start', 'stop']);
+  }, variant: mobileApps);
+
+  testWidgets('a call accepted while its service cannot start is declined',
+      (WidgetTester tester) async {
+    final Completer<void> ready = Completer<void>();
+    mobile.start = ready.future;
+    await open(tester);
+    await ring(tester, 7);
+    await press(tester, 'Accept');
+
+    // Android refuses the service once the app is behind another one.
+    ready.completeError(PlatformException(
+        code: 'unavailable',
+        message: 'Open Telepathy and allow microphone access'));
+    await tester.pumpAndSettle();
+
+    expect(telepathy.answers, <(int, bool)>[(7, false)]);
+    expect(state.hasLiveCall, isFalse);
+    expect(find.textContaining('Could not start call audio'), findsOneWidget);
     expect(mobile.calls.map((c) => c.method), ['start', 'stop']);
   }, variant: mobileApps);
 

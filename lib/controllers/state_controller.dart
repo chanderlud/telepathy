@@ -25,7 +25,9 @@ class StateController extends ChangeNotifier {
   int _lastCallId = 0;
   StartOperation? _startOperation;
   bool _startRequestPending = false;
-  bool _hangUpPending = false;
+
+  /// Set from [beginCallEnding] until its caller reports the end of the call.
+  bool _endOwed = false;
 
   String status = 'Inactive';
   bool _deafened = false;
@@ -224,9 +226,9 @@ class StateController extends ChangeNotifier {
     _startOperation = null;
     _startRequestPending = false;
     _callId ??= callId;
-    // A cancelled start may settle before endCall returns. Its late teardown
-    // must never stop the next call's microphone service.
-    if (_hangUpPending) return;
+    // A cancelled start can settle before the hang-up or block that cancelled
+    // it. Ending the call here would let that one end the next call later.
+    if (_endOwed) return;
     if (callId == null || _callLifecycle == CallLifecycle.ending) {
       endOfCall();
     }
@@ -246,23 +248,24 @@ class StateController extends ChangeNotifier {
     outgoingSoundHandle?.cancel();
     cancelCurrentStartOperation();
     if (!beginCallEnding()) return false;
-    _hangUpPending = true;
     try {
       await telepathy.endCall(callId: callId);
     } finally {
-      _hangUpPending = false;
       endOfCall();
     }
     return true;
   }
 
-  /// Starts local teardown without reopening backend-mutating controls.
+  /// Starts local teardown without reopening backend-mutating controls. A
+  /// caller that gets true calls [endOfCall] once the backend has ended the
+  /// call.
   bool beginCallEnding() {
     if (_callLifecycle == CallLifecycle.idle ||
         _callLifecycle == CallLifecycle.ending) {
       return false;
     }
     _callLifecycle = CallLifecycle.ending;
+    _endOwed = true;
     _clearVideoSession();
     notifyListeners();
     return true;
@@ -411,6 +414,7 @@ class StateController extends ChangeNotifier {
 
   void endOfCall() {
     mobileCall.stop();
+    _endOwed = false;
     _activeRoom?.online.clear();
     _activeContact = null;
     _activeRoom = null;

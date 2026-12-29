@@ -174,15 +174,22 @@ void main() {
     await place(tester, () => request.future);
     await tester.pump();
 
-    state.cancelCurrentStartOperation();
+    final _SlowTelepathy telepathy = _SlowTelepathy();
+    final Future<void> hangUp = endCallOnScreen(
+        stateController: state, telepathy: telepathy, player: player);
     expect(operation.cancelled, isTrue);
-    expect(state.beginCallEnding(), isTrue);
     request.completeError(const DartError(message: 'the call was cancelled'));
     await tester.pumpAndSettle();
     await start;
 
     expect(find.text('Call failed'), findsNothing,
         reason: 'the user already saw the call end');
+    expect(state.callLifecycle, CallLifecycle.ending,
+        reason: 'the hang-up that began the ending has not returned');
+
+    telepathy.ended.complete();
+    await tester.pumpAndSettle();
+    await hangUp;
     expect(state.callLifecycle, CallLifecycle.idle);
     await tester.pump(const Duration(seconds: 1));
   });

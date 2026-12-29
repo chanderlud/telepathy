@@ -33,6 +33,9 @@ class FakeMicrophonePermission {
   int requests = 0;
   int notificationRequests = 0;
   FutureOr<PermissionStatus> notifications = PermissionStatus.denied;
+
+  /// Fails the question for notifications.
+  PlatformException? notificationFailure;
   final List<MethodCall> calls = [];
   Future<void>? start;
   static const _channel = MethodChannel('telepathy/call');
@@ -57,6 +60,9 @@ class FakeMicrophonePermission {
       expectSync(call.method, 'requestPermissions');
       if ((call.arguments as List).single == Permission.notification.value) {
         notificationRequests++;
+        if (notificationFailure case final PlatformException error) {
+          throw error;
+        }
         return {Permission.notification.value: (await notifications).index};
       }
       expectSync(call.arguments, [Permission.microphone.value]);

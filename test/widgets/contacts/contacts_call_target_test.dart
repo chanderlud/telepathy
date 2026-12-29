@@ -874,6 +874,83 @@ void main() {
       expect(microphone.calls.last.method, 'stop');
     }, variant: mobileApps);
 
+    for (final (String what, void Function(FakeMicrophonePermission) answer)
+        in <(String, void Function(FakeMicrophonePermission))>[
+      ('refused', (m) => m.notifications = PermissionStatus.denied),
+      (
+        'refused for good',
+        (m) => m.notifications = PermissionStatus.permanentlyDenied
+      ),
+      ('allowed', (m) => m.notifications = PermissionStatus.granted),
+      (
+        'not asked because the system failed to',
+        (m) => m.notificationFailure = PlatformException(
+            code: 'PermissionHandler.PermissionManager',
+            message: 'Unable to detect current Android Activity.')
+      ),
+    ]) {
+      testWidgets('a call starts with notifications $what',
+          (WidgetTester tester) async {
+        _stubOutgoingRingtone(tester);
+        answer(microphone);
+        await tester.pumpWidget(_harness(
+          stateController: stateController,
+          profilesController: profilesController,
+          telepathy: telepathy,
+          player: player,
+          child: ContactWidget(contact: alice),
+        ));
+
+        await tester.tap(_callButton);
+        await _flushAsync(tester);
+
+        expect(microphone.notificationRequests, 1);
+        expect(microphone.calls.single.method, 'start');
+        expect(telepathy.startCallContacts, [alice]);
+        expect(find.text('Call failed'), findsNothing);
+        telepathy.startCallCallers.single.complete(1);
+        await _flushAsync(tester);
+        expect(stateController.callLifecycle, CallLifecycle.connecting);
+      }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+    }
+
+    testWidgets('the call after a hang-up gets a service of its own',
+        (WidgetTester tester) async {
+      _stubOutgoingRingtone(tester);
+      await tester.pumpWidget(_harness(
+        stateController: stateController,
+        profilesController: profilesController,
+        telepathy: telepathy,
+        player: player,
+        child: ContactWidget(contact: alice),
+      ));
+      await tester.tap(_callButton);
+      await _flushAsync(tester);
+      telepathy.startCallCallers.single.complete(1);
+      await _flushAsync(tester);
+      final int first = microphone.calls.single.arguments as int;
+
+      await tester.tap(find.bySemanticsLabel('End call icon'));
+      await _flushAsync(tester);
+      // The pause after a call, in which the app starts no other.
+      await tester.pump(const Duration(seconds: 1));
+      await tester.tap(_callButton);
+      await _flushAsync(tester);
+      telepathy.startCallCallers.last.complete(2);
+      await _flushAsync(tester);
+
+      expect(microphone.calls.map((c) => c.method), ['start', 'stop', 'start']);
+      final int second = microphone.calls.last.arguments as int;
+      expect(microphone.calls[1].arguments, first);
+      expect(second, isNot(first));
+
+      // The first call's notification can still be pressed for a moment.
+      await microphone.hangUp(first);
+      await _flushAsync(tester);
+      expect(stateController.callId, 2);
+      expect(telepathy.endedCallIds, [1]);
+    }, variant: mobileApps);
+
     testWidgets('a never-connected direct call can be cancelled',
         (WidgetTester tester) async {
       _stubOutgoingRingtone(tester);
