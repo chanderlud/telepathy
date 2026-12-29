@@ -615,8 +615,14 @@ async fn cancelled_room_join_while_queuing_members_resolves_and_tears_down() {
             break (identity, member);
         }
     };
+    // A dial that fails would queue Inactive behind the parked Connecting, and the room's
+    // Waiting hands it over. The member is there and never answers.
+    let relay_map = shared_relay_map();
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    shared_address_lookup()
+        .add_endpoint_info(EndpointAddr::new(member).with_ip_addr(socket.local_addr().unwrap()));
     let client = build_client_with(
-        shared_relay_map(),
+        relay_map,
         identity,
         vec![],
         &CodecConfig::new(true, true, 5.0),
