@@ -756,5 +756,6 @@ nobody in it, as it also does after its last member has left.
 - The browser build. `web_task` in `runtime/mod.rs` and the microphone check in `start_call_with_operation`
   are not compiled here, so their mutants never ran.
 - The interleavings of MS-ROOMS-05 and MS-ROOMS-16 with two real clients.
-- Battery use and a real mobile network for MS-ROOMS-02.
+- Battery use and a real mobile network for MS-ROOMS-02. On an Android emulator a member that started 106
+  seconds late was reached 11.4 seconds after its start, see [tooling.md](tooling.md#on-an-android-emulator).
 - A relay that is reached slowly during a room join, beyond what the frontend gate in MS-ROOMS-01 holds.

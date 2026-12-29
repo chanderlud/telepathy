@@ -4,18 +4,18 @@ The campaign tested the code at `a485f97b` by changing it in small ways and chec
 
 ## Result
 
-It found 147 bugs, of which 146 are fixed. [MS-AUDIO-14](audio.md) waits for `cpal` 0.19. The numbers include unbounded growth that a peer can cause, three findings marked as security, and bugs in the test harness and scripts. One bug has an ID in two areas, MS-AUDIO-16 and MS-TOOLING-29.
+It found 158 bugs, of which 153 are fixed. The other five are under [Open](#open). The numbers include unbounded growth that a peer can cause, five findings marked as security, and bugs in the test harness and scripts. One bug has an ID in two areas, MS-AUDIO-16 and MS-TOOLING-29.
 
 | Area | Components | High | Medium | Low | Missing or weak tests | Record |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
-| calls | `telepathy-core`: `call/`, `session/`, `messages.rs`, `error.rs` | 0 | 5 | 4 | 13 | [calls.md](calls.md) |
+| calls | `telepathy-core`: `call/`, `session/`, `messages.rs`, `error.rs` | 0 | 6 | 4 | 13 | [calls.md](calls.md) |
 | rooms | `telepathy-core`: `room/`, `directory/`, `runtime/`, `internal.rs`, `frontend_events.rs`, `callbacks.rs` | 2 | 8 | 8 | 3 | [rooms.md](rooms.md) |
-| audio | `telepathy-audio`, and `media/` in `telepathy-core` | 2 | 5 | 11 | 1 | [audio.md](audio.md) |
+| audio | `telepathy-audio`, and `media/` in `telepathy-core` | 2 | 5 | 13 | 1 | [audio.md](audio.md) |
 | video | `telepathy-core`: `video/`, `overlay`, `flutter`, `types.rs`, `lib.rs` | 1 | 3 | 7 | 2 | [video.md](video.md) |
-| flutter | `lib/` and `test/` | 0 | 22 | 34 | 18 | [flutter.md](flutter.md) |
-| tooling | `telepathy-cli`, `system-tests/`, `.github/scripts/`, `scripts/`, `web/`, `rust_builder/` and the platform runners | 1 | 11 | 23 | 19 | [tooling.md](tooling.md) |
+| flutter | `lib/` and `test/` | 0 | 26 | 37 | 18 | [flutter.md](flutter.md) |
+| tooling | `telepathy-cli`, `system-tests/`, `.github/scripts/`, `scripts/`, `web/`, `rust_builder/` and the platform runners | 2 | 11 | 23 | 19 | [tooling.md](tooling.md) |
 
-Eight flaky tests were found as well. Seven are fixed, and MS-VIDEO-11 is explained in its record.
+Nine flaky tests were found as well. Eight are fixed, and MS-VIDEO-11 is explained in its record.
 
 The high ones:
 
@@ -27,6 +27,7 @@ The high ones:
 | MS-ROOMS-02 | A room member who came online more than about a minute after the other was never dialed |
 | MS-VIDEO-05 | The Windows overlay leaked about 100 KiB for every frame it drew |
 | MS-TOOLING-36 | `run-in-user-namespace.sh` started as root unmounted `/dev` and `/sys` of the machine |
+| MS-TOOLING-55 | On Android 16 a call or room ends about 40 seconds after the app leaves the front. Open in [#195](https://github.com/chanderlud/telepathy/issues/195) |
 
 `master` was merged on 2026-12-28 at `ca0716c6`, which brought the block list. The review of the merge found two more bugs, both in blocking a peer. A block waited behind an earlier save while the peer stayed connected (MS-FLUTTER-74), and a peer that had just answered held the call for up to ten seconds after it was blocked or its contact was removed (MS-CALLS-24).
 
@@ -77,5 +78,10 @@ On 2026-12-28 at about 04:00 UTC a run of the campaign broke `/dev` of the works
 - **Stored contacts and rooms that cannot be read.** The next save drops them, and the user is not told. The owner accepted this on 2026-12-28. [flutter.md](flutter.md) has the details.
 - **Chat of earlier calls.** Messages that the frontend has not answered stay when their call ends. The limit is for each call. This is what [SEC-049](../2026-12-19-security-audit/SEC-049-unanswered-chat-deliveries-survive-call-teardown.md) left open.
 - **Received files that wait.** They came with `master` in `b60f757d`. They are held in memory until the user saves them, up to 200 files or 128 MiB for each contact that was in a call, with no limit over all contacts. The app reminds the user once when the call ends and not when it is closed, so files that still wait are lost then. Both look intended and were left as they are.
-- **Platforms.** Nothing ran on a real Windows, macOS, iOS or Android device. The overlay ran under Wine. The fixes for iOS audio (MS-AUDIO-09 and 12) and for settings on phones (MS-FLUTTER-70) come from the platforms' documentation and sources. Sound through headphones and Bluetooth on iOS needs a check on a device.
+- **MS-TOOLING-55.** On Android a call or room ends about 40 seconds after another app or the file picker is in front. [#195](https://github.com/chanderlud/telepathy/issues/195) has the plan, and the branch `fix/background-calls-195` is working on it. A service that was tried here kept a call for four minutes, see [tooling.md](tooling.md).
+- **MS-CALLS-25.** An app that was ended and started again at once cannot call a contact for about half a minute. [calls.md](calls.md) has the details.
+- **MS-AUDIO-20.** A hang-up is not heard while an audio device is opening, which takes a driver that stalls. [audio.md](audio.md) has the details.
+- **MS-FLUTTER-81.** A phone in landscape leaves no room for the sliders and the forms. The layout needs a decision. [flutter.md](flutter.md) has the details.
+- **Contacts after a lost network.** While the app is in front, contacts stay offline until retried when the network was away for more than about 30 seconds (MS-FLUTTER-79).
+- **Platforms.** On 2026-12-29 the code ran on a Mac with macOS 27.3.1, in the iOS Simulator with iOS 27.3 and in an Android 16 emulator. No iPhone, no Android phone and no Windows machine was used, and the overlay ran under Wine. Not settled there are a change of the default output on a Mac (MS-AUDIO-02), the microphone of a Mac, and the earpiece, headphones and Bluetooth of an iPhone (MS-AUDIO-09 and 12).
 - **Not covered.** Each record ends with what it could not cover.

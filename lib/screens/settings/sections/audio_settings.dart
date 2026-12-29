@@ -115,7 +115,7 @@ class _AudioSettingsState extends State<AudioSettings> {
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       mainAxisSize: MainAxisSize.max,
       children: [
-        Text(label, style: const TextStyle(fontSize: 18)),
+        Expanded(child: Text(label, style: const TextStyle(fontSize: 18))),
         trailing,
       ],
     );
@@ -343,7 +343,9 @@ class _AudioSettingsState extends State<AudioSettings> {
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           mainAxisSize: MainAxisSize.max,
           children: [
-            const Text('Noise Suppression', style: TextStyle(fontSize: 18)),
+            const Expanded(
+                child:
+                    Text('Noise Suppression', style: TextStyle(fontSize: 18))),
             Selector<AudioSettingsController, (bool, String?)>(
               selector: (context, controller) =>
                   (controller.useDenoise, controller.denoiseModel),
@@ -382,25 +384,24 @@ class _AudioSettingsState extends State<AudioSettings> {
           ),
         ),
         const SizedBox(height: 15),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          mainAxisSize: MainAxisSize.max,
+        // The file name moves below a button that large text has made wide.
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 10,
+          runSpacing: 5,
           children: [
             TpButton(
                 label: 'Select custom ringtone file',
                 onPressed: _changingRingtone
                     ? null
                     : () => _changeCustomRingtone(telepathy)),
-            const SizedBox(width: 10),
-            Flexible(
-              child: Selector<PreferencesController, String?>(
-                selector: (context, controller) =>
-                    controller.customRingtoneFile,
-                builder: (BuildContext context, String? customRingtoneFile, _) {
-                  return Text(customRingtoneFile ?? '',
-                      style: const TextStyle(fontSize: 16));
-                },
-              ),
+            Selector<PreferencesController, String?>(
+              selector: (context, controller) => controller.customRingtoneFile,
+              builder: (BuildContext context, String? customRingtoneFile, _) {
+                return Text(customRingtoneFile ?? '',
+                    style: const TextStyle(fontSize: 16));
+              },
             ),
           ],
         ),

@@ -23,7 +23,7 @@ enum TpButtonVariant {
 
 /// A text button, 32 px tall on desktop with 48 px tap targets on touch
 /// platforms. [width] and [height] only apply together, and size the label box
-/// inside the padding.
+/// inside the padding. The box grows taller for a label that needs more lines.
 class TpButton extends StatelessWidget {
   const TpButton({
     super.key,
@@ -115,8 +115,11 @@ class TpButton extends StatelessWidget {
       );
     }
     if (width != null && height != null) {
-      label =
-          SizedBox(width: width, height: height, child: Center(child: label));
+      label = ConstrainedBox(
+        constraints: BoxConstraints(
+            minWidth: width!, maxWidth: width!, minHeight: height!),
+        child: Center(heightFactor: 1, child: label),
+      );
     }
 
     final Widget button = TpPressable.builder(

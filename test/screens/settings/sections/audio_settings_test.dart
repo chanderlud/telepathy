@@ -4,7 +4,7 @@ import 'dart:io';
 import 'dart:ui' show Tristate;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/semantics.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -110,6 +110,37 @@ void main() {
     expect(find.textContaining('needs the microphone'), findsOneWidget);
     expect(buttonOf(find.text('End Test')), findsNothing);
   }, variant: askingPlatforms);
+
+  testWidgets('fits a phone at twice the text size',
+      (WidgetTester tester) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 2.0;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final telepathy = _FakeTelepathy();
+
+    // A Pixel 7 is 412 px wide, and the settings page keeps 20 px on each side.
+    await _pumpAudioSettings(
+      tester,
+      _FakeAudioDevices(telepathy: telepathy),
+      _FakeAudioSettingsController(),
+      width: 372,
+      size: const Size(412, 915),
+    );
+
+    expect(tester.takeException(), isNull);
+    final Rect page = tester.getRect(find.byType(AudioSettings));
+    for (final String label in <String>['Sound Test', 'Vanilla']) {
+      final Rect text = tester.getRect(find.text(label));
+      expect(text.left, greaterThanOrEqualTo(page.left), reason: label);
+      expect(text.right, lessThanOrEqualTo(page.right), reason: label);
+    }
+    final RenderParagraph soundTest =
+        tester.renderObject<RenderParagraph>(find.text('Sound Test'));
+    expect(
+        soundTest.size.height,
+        greaterThanOrEqualTo(
+            soundTest.getMaxIntrinsicHeight(soundTest.size.width) - 0.01),
+        reason: 'the label is cut off below its first line');
+  });
 
   testWidgets('labelled switches and sliders drive audio and codec settings',
       (WidgetTester tester) async {
@@ -864,15 +895,21 @@ Future<void> _pumpAudioSettings(
   _FakeNetworkSettingsController? networkSettingsController,
   _FakeSoundPlayer? player,
   StateController? stateController,
+  double width = 800,
+  Size? size,
 }) {
   final telepathy = audioDevices.telepathy as _FakeTelepathy;
   return pumpPageInShell(
     tester,
-    const SingleChildScrollView(
-      child: AudioSettings(
-        constraints: BoxConstraints(maxWidth: 800, maxHeight: 2000),
+    SingleChildScrollView(
+      child: SizedBox(
+        width: width,
+        child: AudioSettings(
+          constraints: BoxConstraints(maxWidth: width, maxHeight: 2000),
+        ),
       ),
     ),
+    size: size,
     providers: [
       ChangeNotifierProvider<StateController>.value(
           value: stateController ?? StateController()),

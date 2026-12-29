@@ -38,6 +38,10 @@ class _WindowTelepathy extends MockAppTelepathy {
   Completer<void>? shuttingDown;
 
   @override
+  Future<void> startSession({required Contact contact}) async =>
+      calls.add('dial ${contact.nickname()}');
+
+  @override
   void pauseStatistics() => calls.add('pause');
 
   @override
@@ -644,6 +648,48 @@ void main() {
     await windowEvent(tester, 'maximize');
     expect(telepathy.calls, <String>['pause', 'resume', 'pause', 'resume']);
   });
+
+  testWidgets(
+      'a phone app that returns to the front dials the sessions it lost',
+      (WidgetTester tester) async {
+    final FakeContact ines =
+        FakeContact(id: 'ines', contactNickname: 'Ines', peerId: 'peer-ines');
+    final FakeContact omar =
+        FakeContact(id: 'omar', contactNickname: 'Omar', peerId: 'peer-omar');
+    late final StateController state;
+    await startApp(tester, settings: (MockApp app) async {
+      state = app.state;
+      final ProfilesController profiles =
+          _PresetProfiles(app.options, sessionOnly: false);
+      profiles.contacts[ines.id()] = ines;
+      profiles.contacts[omar.id()] = omar;
+      return <SingleChildWidget>[
+        ChangeNotifierProvider<ProfilesController>.value(value: profiles),
+      ];
+    });
+    state
+      ..updateSession((ines.peerId(), const SessionStatus.inactive()))
+      ..updateSession((
+        omar.peerId(),
+        const SessionStatus.connected(relayed: true, remoteAddress: 'euc1-1')
+      ));
+
+    for (final AppLifecycleState state in <AppLifecycleState>[
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+    expect(telepathy.calls, isEmpty);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+
+    expect(telepathy.calls, <String>['dial Ines']);
+  },
+      variant: const TargetPlatformVariant(
+          <TargetPlatform>{TargetPlatform.android, TargetPlatform.iOS}));
 
   testWidgets('window events after the app is gone are ignored',
       (WidgetTester tester) async {

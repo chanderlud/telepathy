@@ -6,9 +6,9 @@ Area `flutter` of the campaign of 2026-12-27. It covers every file under `lib/` 
 
 | | |
 | --- | --- |
-| Findings | 78 IDs. 60 are production bugs, all fixed. 59 have a test that failed before the fix, and MS-FLUTTER-77 is a key that only macOS reads. 18 are missing or weak tests, all closed with tests. |
-| Bugs of medium severity | 25. MS-FLUTTER-02, 03, 04, 05, 10, 11, 12, 30, 35, 40, 45, 48, 49, 52, 58, 62, 64, 65, 66, 67, 70, 74, 75, 76 and 77 |
-| Bugs of low severity | 35. All others |
+| Findings | 81 IDs. 63 are production bugs, and all but MS-FLUTTER-81 are fixed. 61 have a test that failed before the fix, and MS-FLUTTER-77 is a key that only macOS reads. 18 are missing or weak tests, all closed with tests. |
+| Bugs of medium severity | 26. MS-FLUTTER-02, 03, 04, 05, 10, 11, 12, 30, 35, 40, 45, 48, 49, 52, 58, 62, 64, 65, 66, 67, 70, 74, 75, 76, 77 and 79 |
+| Bugs of low severity | 37. All others |
 | Security | Three findings, MS-FLUTTER-74, 76 and 77. Hostile text and file names from a peer were put through the chat (MS-FLUTTER-29) and stored data was damaged on purpose (MS-FLUTTER-12, 27, 48, 57 and 73). |
 | Tests | 611 passed and 2 skipped at the base. 1,128 passed at `872a9d45`, and 14 more in Chrome. Line coverage of the files under `lib/` that are not generated went from 6,112 of 6,788 lines (90.0%) to 6,807 of 7,057 (96.5%). |
 | Mutants | 5,021 mutants that are not styling values. 356 do not compile, 3,708 of the other 4,665 are caught (79%), and 957 are open. The first pass at the base caught 1,966 of 4,007 (49%). Every open mutant has a class and a reason below. |
@@ -1097,6 +1097,18 @@ No open mutant points to a production bug. The ones of the class "open" are in t
 
 **In the iOS Simulator**, iOS 27.3 on 2026-12-29, a contact's name and volume and three audio settings were changed, and the app was ended at once with `simctl terminate`. In every other round another app came to the front first. All values were back after the start in 14 of 14 rounds. The code from before the fix was not run there. An iPhone or an Android phone was not used for this.
 
+**On an Android emulator.** Measured on 2026-12-29 on an emulator with Android 16. No phone was used. One round changes three sliders, a contact's name, a room's name, a switch and the accent color within about four seconds, presses the home button right after the last change and ends the process. The app is started again and its screens are compared with what was set.
+
+| Rounds | End of the process | Lost |
+|---|---|---|
+| 24, debug build | `am kill` and `am force-stop` in turn, sent 0.06 to 0.91 s after the home button | none |
+| 24, release build | the same, 0.10 to 0.92 s | none |
+| 12, release build, no added wait | the same, 0.08 to 0.36 s | one, a room's name saved right before the home button, with `am force-stop` 0.19 s after it |
+| 12, release build, 18 slider values on three keys in 0.4 s | the same, 0.16 to 0.63 s | none, the last value of each key was kept |
+| 8, debug build, without the home button | `am force-stop` 0.09 to 0.22 s after the last change | two of the three rounds whose last change was a room's name |
+
+`am kill` only ends a process that is behind another app, which took 1.3 to 2.3 s after the home button, and none of the 30 rounds with it in the first three rows lost anything. A room's name needs about 0.2 s to reach the disk, with or without the home button, so a process that is ended sooner than that loses it. Typing the color writes its key three times in a row, and the last value was the stored one in every round.
+
 **Fix.** When the app leaves the front, every waiting write goes to the store at once, in its order, and later ones wait until it has finished. Each write runs once. Contacts and rooms are included, except in a browser and while a change to the profiles is under way. The desktop is left out, because its stores write one shared file, and two writes at once can damage it.
 
 **Why the design changed.** The first version ran an early write a second time in its turn, in case an older write ended after it. That second run was itself not safe. KIMI-FLUTTER-09 showed an early write that ended after everything else and replaced a newer value. `a9ede0a0` answered with a wait of up to five seconds and a list of writes to repeat, and GLM-LATE-01 found an order in which the repeat put the older value back. GLM-LATE-02 found that the repeats could double with each late write.
@@ -1263,6 +1275,61 @@ Found on 2026-12-29 in the first call of the app on macOS 27.3.1.
 **Reproduction.** After "Delete All" a second `.DS_Store` was saved as `.DS_Store (1)`. `a file cannot pose as one the system keeps in a folder` failed.
 
 **Fix.** Such a file gets an underscore in front, as the device names of Windows do. The list and the new name use one rule, which ignores upper and lower case.
+
+### MS-FLUTTER-79. A phone app that returns to the front shows every contact offline
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | medium |
+| Location | `didChangeAppLifecycleState` in `lib/app.dart` |
+| Status | Fixed in `a31c05ba` for the return to the front. Open for a network that comes back while the app is in front |
+
+Found on an Android 16 emulator on 2026-12-29. No phone was used.
+
+**Mechanism.** Android blocks the network of an app that is behind another one ([MS-TOOLING-55](tooling.md#ms-tooling-55-a-call-ends-about-40-seconds-after-the-app-leaves-the-front)). The sessions end, and nothing dials them again. Each contact shows its retry button until the user presses it or the contact dials.
+
+**Trigger.** The app behind another one for more than about 40 seconds.
+
+**Reproduction.** With two contacts connected, the home button and 90 seconds. The peer saw its session end after 39 s. Four minutes after the return both contacts were still offline.
+
+**Fix.** A phone app that resumes dials the contacts whose session is inactive. On the emulator both peers were connected again 1.6 s after the return, with no tap.
+
+**Test.** `a phone app that returns to the front dials the sessions it lost` in `app_window_test.dart`.
+
+**Left open.** The same happens when the network is away for more than about 30 seconds while the app is in front. With Wi-Fi and mobile data off for 85 seconds, and with airplane mode, the contacts were still offline 60 seconds after the network was back. The frontend gets no signal for that. A fix needs one from the core or a connectivity plugin.
+
+### MS-FLUTTER-80. Twice the text size cuts button labels and overflows the audio settings
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/ui/components/tp_button.dart` and `lib/screens/settings/sections/audio_settings.dart` |
+| Status | Fixed in `75d618a0` |
+
+Found on an Android 16 emulator on 2026-12-29, with the font scale of the system at 2.0 in portrait. No phone was used.
+
+**Mechanism.** A `TpButton` with a width and a height put its label into a box of exactly that size. A label that large text wraps was cut below its first line. "Revert primary color to default" read "Revert primary", "Check for updates" read "Check for", and Sound Test and the Active mark of a profile were cut the same way. In the audio settings four rows put a label and a control side by side without a limit, and overflowed by 97, 8.1, 6.0 and 5.0 px.
+
+**Fix.** The label box keeps its width and grows taller. The labels of the audio rows wrap, and the path of the custom ringtone moves below its button where it does not fit beside it. `a ringtone deep in the folders is shown with its whole path` allowed the path only beside the button and now allows both places.
+
+**Tests.** `a fixed label box grows for a label that large text wraps` in `tp_controls_test.dart` and `fits a phone at twice the text size` in `audio_settings_test.dart`. Both failed before the fix. On the emulator the audio settings show no overflow at twice the text size after it. The other 13 screens showed none in portrait before it, at either size.
+
+### MS-FLUTTER-81. A phone in landscape hides the sliders and the forms
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/screens/home/home_page.dart`, `lib/widgets/call/call_controls.dart` and `lib/ui/components/tp_dialog.dart` |
+| Status | Open |
+
+Found on an Android 16 emulator on 2026-12-29, 914 by 411 dp in landscape. No phone was used.
+
+**What was seen.** The wide layout gives the contacts 225 dp of height. The call controls keep their status line and their button bar, and the three sliders are left a strip of 7 dp to scroll in. With the keyboard open the Add Contact dialog has room for its title alone, and a debug build reports "BOTTOM OVERFLOWED BY 22 PIXELS" for the dialog and by 103 pixels for the page behind it. The fields cannot be seen while typing.
+
+**Why it is open.** The layout needs a decision. The app can keep a phone in portrait, or the home page and the dialogs can get a form for a window this short. The settings sections were not looked at in landscape, because the emulator ended there, see [tooling.md](tooling.md#on-an-android-emulator).
 
 ## Weak and missing tests
 

@@ -8,6 +8,7 @@ import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/screens/home/home_page.dart';
 
 import 'package:telepathy/core/rust/flutter.dart';
+import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/ui/ui.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -115,8 +116,9 @@ class _TelepathyAppState extends State<TelepathyApp>
   /// closing window waits for them.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed ||
-        tpIsDesktop(defaultTargetPlatform)) {
+    if (tpIsDesktop(defaultTargetPlatform)) return;
+    if (state == AppLifecycleState.resumed) {
+      _dialLostSessions();
       return;
     }
     context.read<ProfilesController>().saveNow();
@@ -124,6 +126,20 @@ class _TelepathyAppState extends State<TelepathyApp>
     context.read<NetworkSettingsController>().saveNow();
     context.read<PreferencesController>().saveNow();
     context.read<InterfaceController>().saveNow();
+  }
+
+  /// A phone cuts the network of an app that is not in front, which ends its
+  /// sessions, and nothing else dials them again.
+  void _dialLostSessions() {
+    final Telepathy telepathy = context.read<Telepathy>();
+    final StateController state = context.read<StateController>();
+    for (final Contact contact
+        in context.read<ProfilesController>().contacts.values) {
+      if (state.sessionStatus(contact) is! SessionStatus_Inactive) continue;
+      unawaited(telepathy.startSession(contact: contact).catchError(
+          (Object error) =>
+              DebugConsole.warn('session not dialed: ${errorText(error)}')));
+    }
   }
 
   /// The end of a call clears the chat, and with it the way to save its files.

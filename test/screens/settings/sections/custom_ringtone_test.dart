@@ -165,9 +165,11 @@ void main() {
 
     expect(tester.takeException(), isNull);
     final Rect path = tester.getRect(find.text(file.path));
-    expect(path.left, greaterThan(tester.getRect(button).right));
-    expect(path.right,
-        lessThanOrEqualTo(tester.getRect(find.byType(AudioSettings)).right));
+    final Rect page = tester.getRect(find.byType(AudioSettings));
+    // The path stands beside the button, or below it where it does not fit.
+    expect(path.overlaps(tester.getRect(button)), isFalse);
+    expect(path.left, greaterThanOrEqualTo(page.left));
+    expect(path.right, lessThanOrEqualTo(page.right));
   });
 
   testWidgets('closing the picker without a file removes the ringtone',
