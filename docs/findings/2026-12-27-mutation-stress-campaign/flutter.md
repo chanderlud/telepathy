@@ -1087,13 +1087,15 @@ No open mutant points to a production bug. The ones of the class "open" are in t
 
 **Trigger.** Changing a setting twice on Android or iOS while a write is slow, and leaving the app.
 
-**Reproduction.** `go out when a phone app becomes …` in `app_window_test.dart`, for inactive, hidden, paused and detached, `go out again for a change made while the app is left`, and the tests for contacts and rooms beside them (GLM-FLUTTER-13). `turn_queue_test.dart` covers the queue. No device was used.
+**Reproduction.** `go out when a phone app becomes …` in `app_window_test.dart`, for inactive, hidden, paused and detached, `go out again for a change made while the app is left`, and the tests for contacts and rooms beside them (GLM-FLUTTER-13). `turn_queue_test.dart` covers the queue.
+
+**In the iOS Simulator**, iOS 27.3 on 2026-12-29, a contact's name and volume and three audio settings were changed, and the app was ended at once with `simctl terminate`. In every other round another app came to the front first. All values were back after the start in 14 of 14 rounds. The code from before the fix was not run there. An iPhone or an Android phone was not used for this.
 
 **Fix.** When the app leaves the front, every waiting write goes to the store at once, in its order, and later ones wait until it has finished. Each write runs once. Contacts and rooms are included, except in a browser and while a change to the profiles is under way. The desktop is left out, because its stores write one shared file, and two writes at once can damage it.
 
 **Why the design changed.** The first version ran an early write a second time in its turn, in case an older write ended after it. That second run was itself not safe. KIMI-FLUTTER-09 showed an early write that ended after everything else and replaced a newer value. `a9ede0a0` answered with a wait of up to five seconds and a list of writes to repeat, and GLM-LATE-01 found an order in which the repeat put the older value back. GLM-LATE-02 found that the repeats could double with each late write.
 
-All of this guarded against a store that finishes writes in another order than it got them. The stores of a phone do not do that, by the source of the versions in `pubspec.lock`. Nothing was run on a device.
+All of this guarded against a store that finishes writes in another order than it got them. The stores of a phone do not do that, by the source of the versions in `pubspec.lock`.
 
 | Store | Version | Why the order holds |
 | --- | --- | --- |
@@ -1308,6 +1310,7 @@ All runs used `flutter test` on Linux with the debug `telepathy_core` library. T
 | Early writes on a phone | A scratch run ended three writes, two of them started early, in every possible order. | It found the older value on top (KIMI-FLUTTER-09). It was dropped with the change of design, because no store of a phone ends writes in another order than it got them. |
 | Real app | The Linux debug build of `ed8f37eb` on a virtual display and loopback only. The store held a volume of 100 dB and a sensitivity of -30. | Both showed at the end of their slider. A sensitivity changed in the moment before the window closed was stored. The log had no framework exception. |
 | Full suite, last code commit | `flutter test --coverage --concurrency=6 test` and the three browser suites in Chrome, at `872a9d45` | 1,128 passed in 70 s, and 14 passed. `dart format` changed nothing and `flutter analyze --fatal-infos --fatal-warnings` found no issues. |
+| Full suite on a Mac | `flutter test --concurrency=5 test` on macOS 27.3.1 at `ced19bd0` | 1,178 passed in 39 s. The first run there failed in `app_providers_test.dart`, which asked the path plugin for the Downloads folder and got no answer on macOS. `14ff93a5` gives the test a folder of its own. |
 
 ## Review
 
@@ -1384,7 +1387,7 @@ Options 2 and 4 together would tell the user and keep the data, with the least c
 
 ## What was not covered
 
-- **Devices.** No phone, Mac or Windows machine was used. Platform branches ran on Linux with the platform overridden where Flutter allows it. The native overlay, the ending of an app by a phone and the keychains of the systems were not tried. That the stores of a phone keep the order of their writes was read in their source and not measured.
+- **Devices.** The app ran on a Mac with macOS 27.3.1 and in the iOS Simulator with iOS 27.3 on 2026-12-29. No phone and no Windows machine was used, and the platform branches for them ran on Linux with the platform overridden where Flutter allows it. The Mac app could only be built unsigned, so its sandbox and its keychain were not tried. A call on macOS with the microphone allowed was not tried either, because macOS had refused it to the account. The native overlay was not tried. That the stores of a phone keep the order of their writes was read in their source and not measured.
 - **Entry points.** `main.dart`, `mock_main.dart` and `driver_main.dart` need the real bridge and a window, and `rust_init_web.dart` needs the WebAssembly build. Only `startBackend` has tests. The Linux app was started and used briefly.
 - **Showing a file in its folder.** The commands for Explorer, Finder and `xdg-open` start another program, and no test runs them.
 - **Limits of the last mutation pass.** The open mutants of `lib/ui/`, whose files have not changed since the second pass, met only test files that changed themselves, and not those of which only a shared helper changed. A few of them may be caught by now and still be listed as open.
