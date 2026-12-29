@@ -1228,6 +1228,8 @@ Found on 2026-12-29 in the first call of the app on macOS 27.3.1.
 
 **Fix.** All seven types that `CoreTypes.bundle` declares are on the list, and Excel's binary format with macros, `.xlsb`, which was missing too. The app now shows "Open this file?" for the same file, and the Calculator stays closed.
 
+**Review.** Kimi found that the add-ins of Office were missing, which Word, Excel and PowerPoint load as code. They are on the list since `0068d9f3`. The older document formats such as `.doc` and `.xls` can carry macros too and are not on it, because the app would then warn about every ordinary document of that kind. Office itself asks before it runs a macro.
+
 ### MS-FLUTTER-77. Received files are not marked as downloaded on a Mac
 
 | | |
