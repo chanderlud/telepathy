@@ -1323,7 +1323,7 @@ Found on an Android 16 emulator on 2026-12-29, with the font scale of the system
 | Kind | bug |
 | Severity | low |
 | Location | `lib/screens/home/home_page.dart`, `lib/ui/components/tp_dialog.dart` and `lib/screens/settings/menu.dart` |
-| Status | Fixed in `e89f29e6` |
+| Status | Fixed in `e89f29e6` and `8a72952f` |
 
 Found on an Android 16 emulator on 2026-12-29, 914 by 411 dp in landscape. No phone was used.
 
@@ -1331,11 +1331,13 @@ Found on an Android 16 emulator on 2026-12-29, 914 by 411 dp in landscape. No ph
 
 The settings were looked at later, in widget tests at the size of three phones. Their menu overflowed by 25 px at 915 by 411 and by 76 px at 640 by 360, where "View Log" could not be reached.
 
-**Fix.** A window that is at least 600 px wide and lower than 540 px shows the contacts, or the room, beside the call and chat tabs. All three sliders fit without scrolling down to 640 by 360, and the list shows as many rows as fit. While the user types in the chat, the tabs and most of the margin give way to the last message and the text field. A dialog in a window lower than 480 px scrolls as a whole, title and buttons included, and follows the keyboard at once, so that the focused field scrolls into view. The keyboard of a dialog no longer moves the page behind it. The settings menu scrolls. The layout is chosen by the size of the window without the keyboard, or it would change under the text field. Turning the phone keeps the open tab and what a dialog holds.
+**Fix.** A window that is at least 520 px wide and lower than 600 px shows the contacts, or the room, beside the call and chat tabs. All three sliders fit without scrolling down to 640 by 360, and two of them at 533 by 320, and the list shows as many rows as fit. While the user types in the chat, the tabs and most of the margin give way to the last message and the text field. A dialog in a window lower than 480 px scrolls as a whole, title and buttons included, and follows the keyboard at once, so that the focused field scrolls into view. The keyboard of a dialog no longer moves the page behind it. The settings menu scrolls. The layout is chosen by the size of the window without the keyboard, or it would change under the text field. Turning the phone keeps the open tab and what a dialog holds.
 
-At twice the text size the time of a call was cut off, the "Session Manager" chip cut its text, and the connection of a contact and the header of the contacts overflowed in a narrow column. These are fixed too.
+At twice the text size the time of a call was cut off, the "Session Manager" chip cut its text, and the connection of a contact and the header of the contacts overflowed in a narrow column. These are fixed too. The third slider needs a scroll then.
 
 **Tests.** `landscape_layout_test.dart` for three phones and a low desktop window, `in a window as low as a phone in landscape` in `tp_dialog_test.dart` and `every section can be reached on a phone in landscape` in `view_test.dart`. 16 of them failed before the fix.
+
+**Review.** GLM found that a wide window between 540 and 595 px high overflowed under the keyboard of the chat, before the fix and after it. The limit was 540 px and is 600 px now. Three mutants of the fix survived, and a test catches each since `8a72952f`.
 
 ## Weak and missing tests
 
