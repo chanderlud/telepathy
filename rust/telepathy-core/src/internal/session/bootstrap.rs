@@ -129,7 +129,7 @@ where
                     old_session.id = %old_state.id,
                     connection.side.client = connection.side().is_client()
                 );
-                old_state.challenge_for_newer_connection();
+                old_state.challenge_for_newer_connection(&connection);
 
                 let is_client = connection.side().is_client();
                 let opened = async {
