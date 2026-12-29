@@ -158,17 +158,22 @@ impl Contacts {
         (peer, states)
     }
 
-    /// A scripted peer dials the app from an endpoint on `runtime`.
-    async fn scripted_session_on(&self, runtime: &HoldableRuntime) -> ScriptedSession {
+    /// A scripted peer dials the app from a new endpoint on `runtime`.
+    async fn dial_on(&self, runtime: &HoldableRuntime) -> ScriptedSession {
         let (peer_key, app_id) = (self.peer_key.clone(), self.app_contact.get_peer_id());
-        let session = runtime
+        runtime
             .spawn(async move {
                 let endpoint = bind_scripted_peer(shared_relay_map(), peer_key).await;
                 let (connection, send, recv) = open_scripted_session(&endpoint, app_id).await;
                 (endpoint, connection, send, recv)
             })
             .await
-            .expect("the scripted peer connects");
+            .expect("the scripted peer connects")
+    }
+
+    /// A scripted peer dials the app from an endpoint on `runtime`.
+    async fn scripted_session_on(&self, runtime: &HoldableRuntime) -> ScriptedSession {
+        let session = self.dial_on(runtime).await;
         wait_for_session(&self.app, self.peer_id).await;
         session
     }
@@ -179,6 +184,18 @@ impl Contacts {
         let endpoint = bind_scripted_peer(shared_relay_map(), self.peer_key.clone()).await;
         let (connection, send, recv) =
             open_scripted_session(&endpoint, self.app_contact.get_peer_id()).await;
+        self.waits_behind_the_session().await;
+        (endpoint, connection, send, recv)
+    }
+
+    /// Like [`Self::second_connection`], from an endpoint on `runtime`.
+    async fn second_connection_on(&self, runtime: &HoldableRuntime) -> ScriptedSession {
+        let session = self.dial_on(runtime).await;
+        self.waits_behind_the_session().await;
+        session
+    }
+
+    async fn waits_behind_the_session(&self) {
         wait_for_log_line(
             &[
                 "session_collision_deferred_candidate",
@@ -187,7 +204,6 @@ impl Contacts {
             "the second connection waits behind the session",
         )
         .await;
-        (endpoint, connection, send, recv)
     }
 
     async fn session(&self) -> Option<Uuid> {
@@ -278,11 +294,15 @@ fn ends(states: &Arc<Mutex<Vec<CallState>>>) -> Vec<(String, bool)> {
 /// The peer's app is killed, started again and calls the app at once. The user of the app
 /// is asked, and the call starts.
 async fn a_peer_that_was_killed_and_started_again_calls(app_sorts_first: bool) {
+    // A real process takes longer to start. When the second run connects within a second
+    // of the last datagram of the first, the app gives the first up one ping later.
+    const STARTS_AGAIN_AFTER: Duration = Duration::from_secs(2);
     let contacts = Contacts::new(app_sorts_first).await;
     let first_run = HoldableRuntime::new();
     contacts.start_peer_on(&first_run, false).await;
 
     first_run.hold(None).await;
+    tokio::time::sleep(STARTS_AGAIN_AFTER).await;
     let (peer, peer_states) = contacts.start_peer_again().await;
     peer.telepathy
         .start_call(&contacts.app_contact)
@@ -366,17 +386,12 @@ async fn a_session_whose_peer_answers_late_keeps_its_place_before_a_newer_connec
     let slow = HoldableRuntime::new();
     let (_endpoint, _connection, mut send, _recv) = contacts.scripted_session_on(&slow).await;
     let session = contacts.session().await;
-    let heard = [
-        "session_heard_beside_newer_connection",
-        &session.unwrap().to_string(),
-    ];
 
     contacts.hears_a_keep_alive(&mut send).await;
     let answers_again = slow.hold(Some(LATE)).await;
     let _second = contacts.second_connection().await;
     answers_again.await.unwrap();
 
-    wait_for_log_line(&heard, "the app hears the peer on its session again").await;
     contacts.assert_session_in_use(session, &mut send).await;
     contacts.app.telepathy.shutdown().await;
 }
@@ -402,25 +417,60 @@ async fn a_silent_session_keeps_its_place_once_the_newer_connection_is_gone() {
     contacts.app.telepathy.shutdown().await;
 }
 
-/// Two dials that crossed leave a connection waiting behind the session for good. A gap in
-/// the network, shorter than the transport bears, must not move the session then.
+/// Two dials that crossed leave a connection waiting behind the session for good, on which
+/// the peer is heard. A gap on the session's path, shorter than the transport bears, must
+/// not move the session then.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_heard_beside_a_newer_connection_survives_a_later_silence() {
-    const GAP: Duration = Duration::from_secs(10);
+    const GAP: Duration = Duration::from_secs(12);
     let contacts = Contacts::new(true).await;
     let network = HoldableRuntime::new();
     let (_endpoint, _connection, mut send, _recv) = contacts.scripted_session_on(&network).await;
     let session = contacts.session().await;
-    let heard = [
-        "session_heard_beside_newer_connection",
-        &session.unwrap().to_string(),
-    ];
     let _second = contacts.second_connection().await;
     contacts.hears_a_keep_alive(&mut send).await;
-    wait_for_log_line(&heard, "the app hears the peer on its session").await;
 
     network.hold(Some(GAP)).await.await.unwrap();
 
     contacts.assert_session_in_use(session, &mut send).await;
+    contacts.app.telepathy.shutdown().await;
+}
+
+/// The peer is away from both its connections, as when its device sleeps, and comes back on
+/// the newer one first. Its session waits for it, and then for its answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_whose_peer_is_away_from_both_connections_waits_for_it() {
+    let contacts = Contacts::new(true).await;
+    let (first, second) = (HoldableRuntime::new(), HoldableRuntime::new());
+    let (_endpoint, _connection, mut send, _recv) = contacts.scripted_session_on(&first).await;
+    let session = contacts.session().await;
+
+    contacts.hears_a_keep_alive(&mut send).await;
+    let first_is_back = first.hold(Some(Duration::from_secs(12))).await;
+    let _second = contacts.second_connection_on(&second).await;
+    let second_is_back = second.hold(Some(Duration::from_secs(9))).await;
+    second_is_back.await.unwrap();
+    first_is_back.await.unwrap();
+
+    contacts.assert_session_in_use(session, &mut send).await;
+    contacts.app.telepathy.shutdown().await;
+}
+
+/// The same during a call, where the peer comes back on its session first. The call goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_with_a_peer_that_is_away_from_both_connections_goes_on() {
+    const AWAY: Duration = Duration::from_secs(10);
+    let contacts = Contacts::new(true).await;
+    let (in_the_call, second) = (HoldableRuntime::new(), HoldableRuntime::new());
+    contacts.start_peer_on(&in_the_call, true).await;
+    let session = contacts.session().await;
+
+    let call_is_back = in_the_call.hold(Some(AWAY)).await;
+    let _second = contacts.second_connection_on(&second).await;
+    second.hold(Some(AWAY)).await;
+    call_is_back.await.unwrap();
+
+    assert_eq!(ends(&contacts.app_states), Vec::new(), "the call goes on");
+    assert_eq!(contacts.session().await, session, "on the same session");
     contacts.app.telepathy.shutdown().await;
 }

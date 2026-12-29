@@ -27,7 +27,7 @@ use crate::internal::video::VideoSessions;
 use crate::internal::{Result, error::ErrorKind};
 use crate::types::{Contact, SessionStatus, VideoTerminalReason};
 use futures_util::StreamExt;
-use iroh::endpoint::{Connection, Path, RecvStream, VarInt};
+use iroh::endpoint::{Connection, Path, RecvStream, VarInt, WeakConnectionHandle};
 use iroh::{PublicKey, TransportAddr};
 use speedy::Readable;
 use std::sync::Arc;
@@ -157,8 +157,11 @@ pub struct SessionState {
 
     deferred_room_predecessor: Mutex<Option<Arc<SessionState>>>,
 
-    /// Signals that a newer connection of the peer waits behind this session.
-    newer_connection: Notify,
+    /// The newest connection of the peer that came to wait behind this session.
+    newer_connection: std::sync::Mutex<Option<WeakConnectionHandle>>,
+
+    /// Signals that `newer_connection` was set.
+    newer_connection_arrived: Notify,
 }
 
 impl SessionState {
@@ -182,7 +185,8 @@ impl SessionState {
             room_admission: AtomicU64::new(0),
             reconcile_room_generation: AtomicU64::new(0),
             deferred_room_predecessor: Default::default(),
-            newer_connection: Notify::new(),
+            newer_connection: Default::default(),
+            newer_connection_arrived: Notify::new(),
         }
     }
 
@@ -359,15 +363,31 @@ impl SessionState {
         self.video.stop_all(VideoTerminalReason::Teardown).await;
     }
 
-    /// A newer connection of the peer waits behind this session. The session gives way to
-    /// it if its own connection turns out to be dead, see [`PeerSilence`].
-    pub(crate) fn challenge_for_newer_connection(&self) {
-        self.newer_connection.notify_one();
+    /// The connection `newer` of the peer waits behind this session. The session gives way
+    /// to it if its own connection turns out to be dead, see [`PeerSilence`].
+    pub(crate) fn challenge_for_newer_connection(&self, newer: &Connection) {
+        *self
+            .newer_connection
+            .lock()
+            .expect("newer connection lock poisoned") = Some(newer.weak_handle());
+        self.newer_connection_arrived.notify_one();
+    }
+
+    /// The datagrams received on the connection that waits behind this session, while
+    /// something still holds that connection.
+    fn newer_connection_received(&self) -> Option<u64> {
+        let newer = self
+            .newer_connection
+            .lock()
+            .expect("newer connection lock poisoned")
+            .as_ref()?
+            .upgrade()?;
+        Some(newer.stats().udp_rx.datagrams)
     }
 
     /// Samples the connection every second, and tells the frontend where it runs when
     /// that changed or the frontend has not heard it. Closes a connection that stays
-    /// silent while a newer one of the peer waits.
+    /// silent while the peer is heard on a newer one that waits.
     pub(crate) async fn connection_monitor(
         &self,
         connection: &Connection,
@@ -386,8 +406,10 @@ impl SessionState {
         loop {
             select! {
                 _ = self.stop_session.cancelled() => break,
-                _ = self.newer_connection.notified() => {
-                    silence.challenge(connection.stats().udp_rx.datagrams);
+                _ = self.newer_connection_arrived.notified() => {
+                    if let Some(newer_received) = self.newer_connection_received() {
+                        silence.challenge(connection.stats().udp_rx.datagrams, newer_received);
+                    }
                 }
                 _ = interval.tick() => {
                     if connection.close_reason().is_some() {
@@ -398,7 +420,7 @@ impl SessionState {
                     self.upload_bandwidth.store(stats.udp_tx.bytes as usize, Relaxed);
                     self.download_bandwidth.store(stats.udp_rx.bytes as usize, Relaxed);
 
-                    match silence.observe(stats.udp_rx.datagrams) {
+                    match silence.observe(stats.udp_rx.datagrams, self.newer_connection_received()) {
                         Some(Challenge::Answered) => {
                             info!(event = "session_heard_beside_newer_connection", peer.id = %peer, session.id = %self.id);
                         }
