@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/utils/index.dart';
+import 'package:telepathy/screens/terms/legal_link.dart';
 import 'package:telepathy/ui/ui.dart';
 
 class GeneralSettings extends StatefulWidget {
@@ -67,14 +68,15 @@ class GeneralSettingsState extends State<GeneralSettings> {
   @override
   Widget build(BuildContext context) {
     final preferencesController = context.watch<PreferencesController>();
-    double width = widget.constraints.maxWidth < 650
+    final space = context.tp.space;
+    final width = widget.constraints.maxWidth < 650
         ? widget.constraints.maxWidth
-        : (widget.constraints.maxWidth - 20) / 2;
+        : (widget.constraints.maxWidth - space.gutter) / 2;
 
     return Center(
       child: Wrap(
-        spacing: 20,
-        runSpacing: 20,
+        spacing: space.gutter,
+        runSpacing: space.gutter,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           SizedBox(
@@ -96,20 +98,22 @@ class GeneralSettingsState extends State<GeneralSettings> {
                 },
                 errorText: _primaryColorError,
               )),
-          TpButton(
-            label: 'Revert primary color to default',
-            onPressed: () {
-              unawaited(_controller
-                  .setPrimaryColor(TpColors.defaultAccent.toARGB32()));
-              setState(() {
-                // Setting the text does not call onChanged, which owns the
-                // error, so the error of an invalid entry is cleared here.
-                _primaryColorError = null;
-                _primaryColorInput.text = '#ff5538e5';
-              });
-            },
-            width: 200,
-            height: 25,
+          SizedBox(
+            width: width,
+            child: TpButton(
+              expand: true,
+              label: 'Revert primary color to default',
+              onPressed: () {
+                unawaited(_controller
+                    .setPrimaryColor(TpColors.defaultAccent.toARGB32()));
+                setState(() {
+                  // Setting the text does not call onChanged, which owns the
+                  // error, so the error of an invalid entry is cleared here.
+                  _primaryColorError = null;
+                  _primaryColorInput.text = '#ff5538e5';
+                });
+              },
+            ),
           ),
           if (UpdateChecker.supported) ...[
             SizedBox(
@@ -132,15 +136,40 @@ class GeneralSettingsState extends State<GeneralSettings> {
                 ],
               ),
             ),
-            TpButton(
-              label: _checkingForUpdates
-                  ? 'Checking for updates...'
-                  : 'Check for updates',
-              onPressed: _checkingForUpdates ? null : _checkForUpdates,
-              width: 200,
-              height: 25,
+            SizedBox(
+              width: width,
+              child: TpButton(
+                expand: true,
+                label: _checkingForUpdates
+                    ? 'Checking for updates...'
+                    : 'Check for updates',
+                onPressed: _checkingForUpdates ? null : _checkForUpdates,
+              ),
             ),
           ],
+          SizedBox(
+            width: widget.constraints.maxWidth,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ColoredBox(
+                  color: context.tp.colors.borderDefault,
+                  child: const SizedBox(width: double.infinity, height: 1),
+                ),
+                SizedBox(height: space.xl),
+                Semantics(
+                    header: true,
+                    child: Text('Terms, privacy and contact',
+                        style: context.tp.type.subheading)),
+                SizedBox(height: space.xs),
+                Wrap(spacing: space.xxl, runSpacing: space.xs, children: const [
+                  LegalLink.terms,
+                  LegalLink.privacy,
+                  LegalLink.contact,
+                ]),
+              ],
+            ),
+          ),
         ],
       ),
     );
