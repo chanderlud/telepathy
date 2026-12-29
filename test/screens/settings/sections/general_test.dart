@@ -1,4 +1,4 @@
-import 'dart:ui' show Tristate;
+import 'dart:ui' show PointerDeviceKind, Tristate;
 
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
@@ -52,6 +52,37 @@ void main() {
     });
   }
 
+  final copy = findSemanticsOwner((data) =>
+      data.flagsCollection.isButton && data.tooltip == 'Copy email address');
+
+  testWidgets('the copy icon and email link highlight independently',
+      (tester) async {
+    await _pumpGeneralSettings(tester);
+    await tester.pumpAndSettle();
+    final email = find.text('chander@telepathy.nexus');
+    Color? emailColor() => tester.widget<Text>(email).style?.color;
+    Color? copyColor() => tester
+        .widget<TpIcon>(
+            find.descendant(of: copy, matching: find.byType(TpIcon)))
+        .color;
+    final idleEmail = emailColor();
+    final idleCopy = copyColor();
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    addTearDown(mouse.removePointer);
+
+    await mouse.moveTo(tester.getCenter(email));
+    await tester.pumpAndSettle();
+    final highlight = emailColor();
+    expect(highlight, isNot(idleEmail));
+    expect(copyColor(), idleCopy);
+
+    await mouse.moveTo(tester.getCenter(copy));
+    await tester.pumpAndSettle();
+    expect(emailColor(), idleEmail);
+    expect(copyColor(), highlight);
+  });
+
   testWidgets('copy email uses the plain address and reports clipboard errors',
       (tester) async {
     tester.platformDispatcher.textScaleFactorTestValue = 2;
@@ -70,8 +101,6 @@ void main() {
 
     await _pumpGeneralSettings(tester);
     await tester.ensureVisible(find.text('Contact us'));
-    final copy = findSemanticsOwner((data) =>
-        data.flagsCollection.isButton && data.tooltip == 'Copy email address');
     await tester.pumpAndSettle();
     expect(tester.getSemantics(find.text('Contact us')),
         isSemantics(isLink: true, hasTapAction: true));

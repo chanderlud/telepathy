@@ -26,6 +26,14 @@ class LegalLink extends StatelessWidget {
   final String? semanticLabel;
   final bool externalIcon;
 
+  static Color? highlightColor(TpColors colors, Set<WidgetState> states) {
+    if (states.contains(WidgetState.pressed)) return colors.accentText;
+    if (states.contains(WidgetState.hovered)) {
+      return Color.lerp(colors.accentText, colors.textPrimary, 0.4);
+    }
+    return null;
+  }
+
   Future<void> _open(BuildContext context, Uri uri) async {
     try {
       if (await launchUrl(uri, mode: LaunchMode.externalApplication)) {
@@ -80,12 +88,7 @@ class LegalLink extends StatelessWidget {
           showStateOverlay: false,
           onPressed: onPressed,
           builder: (context, states, _) {
-            final colors = context.tp.colors;
-            final highlight = states.contains(WidgetState.pressed)
-                ? colors.accentText
-                : states.contains(WidgetState.hovered)
-                    ? Color.lerp(colors.accentText, colors.textPrimary, 0.4)
-                    : null;
+            final highlight = highlightColor(context.tp.colors, states);
             final content =
                 builder?.call(highlight) ?? _inline(context, highlight);
             return kIsWeb

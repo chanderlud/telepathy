@@ -186,13 +186,23 @@ class _LegalAndContact extends StatelessWidget {
       endIndent: space.xl,
     );
 
+    const copyLabel = 'Copy email address';
+
+    Widget trailingIcon(String asset, Color? highlight) => SizedBox.square(
+          dimension: TpDensity.minTouchTarget,
+          child: Center(
+            child: TpIcon(asset,
+                size: 18, color: highlight ?? theme.colors.textHint),
+          ),
+        );
+
     Widget linkRow(LegalLink link, String icon, {bool contact = false}) {
       return link.withBuilder((highlight) => ConstrainedBox(
           constraints:
               BoxConstraints(minHeight: TpDensity.minTouchTarget + space.md),
           child: Padding(
             padding: EdgeInsetsDirectional.fromSTEB(
-                space.xl, space.xs, contact ? space.xs : space.xl, space.xs),
+                space.xl, space.xs, contact ? space.md : space.xxs, space.xs),
             child: Row(children: [
               if (showIcons) ...[
                 TpIcon(icon, size: iconSize, color: theme.colors.accentText),
@@ -218,11 +228,7 @@ class _LegalAndContact extends StatelessWidget {
                   ],
                 ),
               ),
-              if (!contact) ...[
-                SizedBox(width: space.md),
-                TpIcon(TpIcons.externalLink,
-                    size: 18, color: highlight ?? theme.colors.textHint),
-              ],
+              if (!contact) trailingIcon(TpIcons.externalLink, highlight),
             ]),
           )));
     }
@@ -244,13 +250,18 @@ class _LegalAndContact extends StatelessWidget {
               Expanded(
                   child:
                       linkRow(LegalLink.contact, TpIcons.mail, contact: true)),
-              TpIconButton(
-                icon: TpIcon(TpIcons.copy,
-                    size: 18, color: theme.colors.textMuted),
-                tooltip: 'Copy email address',
-                onPressed: () => _copyEmail(context),
+              TpTooltip(
+                message: copyLabel,
+                excludeFromSemantics: true,
+                child: TpPressable.builder(
+                  tooltip: copyLabel,
+                  showStateOverlay: false,
+                  onPressed: () => _copyEmail(context),
+                  builder: (context, states, _) => trailingIcon(TpIcons.copy,
+                      LegalLink.highlightColor(theme.colors, states)),
+                ),
               ),
-              SizedBox(width: space.xs),
+              SizedBox(width: space.xxs),
             ]),
           ]),
         ),
