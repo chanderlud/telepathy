@@ -17,6 +17,11 @@ pub use cpal_host::CpalAudioHost;
 pub use direction::DeviceDirection;
 pub use error::DeviceError;
 pub use mock_host::{MockAudioHost, MockAudioInput, MockAudioOutput};
+#[cfg(target_os = "ios")]
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+#[cfg(target_os = "ios")]
+static SESSION_CHANGE: Mutex<()> = Mutex::new(());
 
 /// Enumerates audio devices and opens streams on them. Dropping a returned stream
 /// stops its audio.
@@ -71,4 +76,14 @@ fn device_to_info(device: &Device) -> Option<AudioDeviceInfo> {
         .unwrap_or(description.name().to_string());
     let id = device.id().ok()?.to_string();
     Some(AudioDeviceInfo { name, id })
+}
+
+/// Hold this while the audio session changes and while a sound's stream starts. A change can
+/// replace the output device, and a stream that is starting on the old one then hangs until
+/// iOS aborts the app (MS-AUDIO-21).
+#[cfg(target_os = "ios")]
+pub fn lock_session_change() -> MutexGuard<'static, ()> {
+    SESSION_CHANGE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
 }

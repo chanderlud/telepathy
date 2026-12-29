@@ -539,6 +539,7 @@ fn configure_audio_session() {
     /// where iOS would use the earpiece.
     const DEFAULT_TO_SPEAKER: u64 = 0x8;
 
+    let _session_change = telepathy_audio::devices::lock_session_change();
     unsafe {
         let av_audio_session: *mut AnyObject = msg_send![class!(AVAudioSession), sharedInstance];
 
@@ -568,6 +569,7 @@ fn deactivate_audio_session() {
     use objc2::runtime::{AnyObject, Bool};
     use objc2::{class, msg_send};
 
+    let _session_change = telepathy_audio::devices::lock_session_change();
     unsafe {
         let av_audio_session: *mut AnyObject = msg_send![class!(AVAudioSession), sharedInstance];
 
