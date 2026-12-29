@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -82,6 +83,31 @@ void main() {
   }
 
   final agree = find.text('Agree and continue');
+
+  testWidgets('hover highlights only the pointed link without shifting it',
+      (tester) async {
+    await launch(tester);
+    final terms = find.text('Terms of Service');
+    final privacy = find.text('Privacy Policy');
+    final bounds = tester.getRect(terms);
+    Color? color(Finder label) => tester.widget<Text>(label).style?.color;
+    final resting = color(terms);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    addTearDown(mouse.removePointer);
+
+    await mouse.moveTo(bounds.center);
+    await tester.pumpAndSettle();
+    expect(color(terms), isNot(resting));
+    expect(color(privacy), resting);
+    expect(tester.getRect(terms), bounds);
+
+    await mouse.moveTo(tester.getCenter(privacy));
+    await tester.pumpAndSettle();
+    expect(color(terms), resting);
+    expect(color(privacy), isNot(resting));
+    expect(browser.opened, isEmpty);
+  });
 
   testWidgets('closing stays offline, agreeing once survives a restart',
       (tester) async {

@@ -65,22 +65,7 @@ class PrivacyNotice extends StatelessWidget {
           overflowAlignment: OverflowBarAlignment.end,
           overflowSpacing: space.md,
           children: [
-            LegalLink.privacy.withChild(ConstrainedBox(
-              constraints:
-                  const BoxConstraints(minHeight: TpDensity.minTouchTarget),
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                Flexible(
-                    child: Text('Read policy',
-                        semanticsLabel: 'Read Privacy Policy',
-                        style: theme.type.strong.copyWith(
-                          decoration: TextDecoration.underline,
-                          decorationColor: theme.colors.textHint,
-                        ))),
-                SizedBox(width: space.sm),
-                TpIcon(TpIcons.externalLink,
-                    size: 16, color: theme.colors.textMuted),
-              ]),
-            )),
+            LegalLink.readPolicy,
             TpButton(
                 label: 'Close',
                 density: TpDensity.standard,

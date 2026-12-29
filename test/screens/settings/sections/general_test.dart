@@ -15,8 +15,11 @@ import 'package:telepathy/ui/ui.dart';
 
 import '../../../support/control_finders.dart';
 import '../../../support/test_page.dart';
+import '../../../ui/support.dart';
 
 void main() {
+  setUpAll(loadNunito);
+
   setUp(() {
     SharedPreferencesAsyncPlatform.instance =
         InMemorySharedPreferencesAsync.empty();
@@ -32,6 +35,22 @@ void main() {
   tearDown(() {
     SharedPreferencesAsyncPlatform.instance = null;
   });
+
+  for (final width in [350.0, 650.0]) {
+    testWidgets('legal links have equal tap heights at width $width',
+        (tester) async {
+      await _pumpGeneralSettings(tester, width: width);
+      await tester.pumpAndSettle();
+      double height(String label) =>
+          tester.getSemantics(find.text(label)).rect.height;
+      final rowHeight = height('Terms of Service');
+      expect(rowHeight, greaterThanOrEqualTo(TpDensity.minTouchTarget));
+      expect(height('Privacy Policy'), rowHeight);
+      expect(height('Contact us'), rowHeight);
+      expect(
+          find.text('chander@telepathy.nexus').hitTestable(), findsOneWidget);
+    });
+  }
 
   testWidgets('copy email uses the plain address and reports clipboard errors',
       (tester) async {
@@ -164,7 +183,8 @@ void main() {
   });
 }
 
-Future<InterfaceController> _pumpGeneralSettings(WidgetTester tester) async {
+Future<InterfaceController> _pumpGeneralSettings(WidgetTester tester,
+    {double width = 650}) async {
   final options = SharedPreferencesAsync();
   final interfaceController = InterfaceController(options: options);
   await interfaceController.init();
@@ -173,8 +193,8 @@ Future<InterfaceController> _pumpGeneralSettings(WidgetTester tester) async {
 
   await pumpPageInShell(
     tester,
-    const SingleChildScrollView(
-      child: GeneralSettings(constraints: BoxConstraints(maxWidth: 650)),
+    SingleChildScrollView(
+      child: GeneralSettings(constraints: BoxConstraints(maxWidth: width)),
     ),
     size: const Size(900, 700),
     providers: [

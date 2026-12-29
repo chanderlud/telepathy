@@ -187,40 +187,44 @@ class _LegalAndContact extends StatelessWidget {
     );
 
     Widget linkRow(LegalLink link, String icon, {bool contact = false}) {
-      return link.withChild(Padding(
-        padding: EdgeInsetsDirectional.fromSTEB(
-            space.xl, space.xl, contact ? space.xs : space.xl, space.xl),
-        child: Row(children: [
-          if (showIcons) ...[
-            TpIcon(icon, size: iconSize, color: theme.colors.accentText),
-            SizedBox(width: space.lg),
-          ],
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(contact ? 'Contact us' : link.label,
-                    style: theme.type.subheading),
-                if (contact) ...[
-                  SizedBox(height: space.xxs),
-                  Text(
-                      showIcons
-                          ? link.label
-                          : link.label.replaceFirst('@', '@\u200b'),
-                      semanticsLabel: link.label,
-                      style: theme.type.body
-                          .copyWith(color: theme.colors.textMuted)),
-                ],
+      return link.withBuilder((highlight) => ConstrainedBox(
+          constraints:
+              BoxConstraints(minHeight: TpDensity.minTouchTarget + space.md),
+          child: Padding(
+            padding: EdgeInsetsDirectional.fromSTEB(
+                space.xl, space.xs, contact ? space.xs : space.xl, space.xs),
+            child: Row(children: [
+              if (showIcons) ...[
+                TpIcon(icon, size: iconSize, color: theme.colors.accentText),
+                SizedBox(width: space.lg),
               ],
-            ),
-          ),
-          if (!contact) ...[
-            SizedBox(width: space.md),
-            TpIcon(TpIcons.externalLink,
-                size: 18, color: theme.colors.textHint),
-          ],
-        ]),
-      ));
+              Expanded(
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: space.lg,
+                  children: [
+                    Text(contact ? 'Contact us' : link.label,
+                        style: theme.type.subheading.copyWith(
+                            color: highlight ?? theme.colors.textPrimary)),
+                    if (contact)
+                      Text(
+                          showIcons
+                              ? link.label
+                              : link.label.replaceFirst('@', '@\u200b'),
+                          semanticsLabel: link.label,
+                          style: theme.type.body.copyWith(
+                              color: highlight ?? theme.colors.textMuted)),
+                  ],
+                ),
+              ),
+              if (!contact) ...[
+                SizedBox(width: space.md),
+                TpIcon(TpIcons.externalLink,
+                    size: 18, color: highlight ?? theme.colors.textHint),
+              ],
+            ]),
+          )));
     }
 
     return Column(
@@ -242,7 +246,7 @@ class _LegalAndContact extends StatelessWidget {
                       linkRow(LegalLink.contact, TpIcons.mail, contact: true)),
               TpIconButton(
                 icon: TpIcon(TpIcons.copy,
-                    size: 20, color: theme.colors.textMuted),
+                    size: 18, color: theme.colors.textMuted),
                 tooltip: 'Copy email address',
                 onPressed: () => _copyEmail(context),
               ),
