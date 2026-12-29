@@ -21,8 +21,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-/// How long the transport keeps a connection whose peer is silent. `PATH_MAX_IDLE_TIMEOUT` in
-/// iroh is 15 s, and a connection without a path lasts as long again.
+/// About how long the transport keeps a connection whose peer is silent.
 const TRANSPORT_GIVES_UP: Duration = Duration::from_secs(30);
 
 /// How long an offer waits for its prompt (`HELLO_TIMEOUT`), and the margin of its caller.
