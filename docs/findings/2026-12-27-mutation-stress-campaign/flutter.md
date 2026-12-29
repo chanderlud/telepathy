@@ -6,10 +6,10 @@ Area `flutter` of the campaign of 2026-12-27. It covers every file under `lib/` 
 
 | | |
 | --- | --- |
-| Findings | 74 IDs. 56 are production bugs, all fixed with a test that failed before the fix. 18 are missing or weak tests, all closed with tests. |
-| Bugs of medium severity | 22. MS-FLUTTER-02, 03, 04, 05, 10, 11, 12, 30, 35, 40, 45, 48, 49, 52, 58, 62, 64, 65, 66, 67, 70 and 74 |
-| Bugs of low severity | 34. All others |
-| Security | One finding, MS-FLUTTER-74. Hostile text and file names from a peer were put through the chat (MS-FLUTTER-29) and stored data was damaged on purpose (MS-FLUTTER-12, 27, 48, 57 and 73). |
+| Findings | 78 IDs. 60 are production bugs, all fixed. 59 have a test that failed before the fix, and MS-FLUTTER-77 is a key that only macOS reads. 18 are missing or weak tests, all closed with tests. |
+| Bugs of medium severity | 25. MS-FLUTTER-02, 03, 04, 05, 10, 11, 12, 30, 35, 40, 45, 48, 49, 52, 58, 62, 64, 65, 66, 67, 70, 74, 75, 76 and 77 |
+| Bugs of low severity | 35. All others |
+| Security | Three findings, MS-FLUTTER-74, 76 and 77. Hostile text and file names from a peer were put through the chat (MS-FLUTTER-29) and stored data was damaged on purpose (MS-FLUTTER-12, 27, 48, 57 and 73). |
 | Tests | 611 passed and 2 skipped at the base. 1,128 passed at `872a9d45`, and 14 more in Chrome. Line coverage of the files under `lib/` that are not generated went from 6,112 of 6,788 lines (90.0%) to 6,807 of 7,057 (96.5%). |
 | Mutants | 5,021 mutants that are not styling values. 356 do not compile, 3,708 of the other 4,665 are caught (79%), and 957 are open. The first pass at the base caught 1,966 of 4,007 (49%). Every open mutant has a class and a reason below. |
 | Accepted by the owner | Stored contacts and rooms that cannot be read are dropped by the next save. See the section on them. |
@@ -987,6 +987,8 @@ No open mutant points to a production bug. The ones of the class "open" are in t
 
 **Fix.** The first close waits for all of these queues, for three seconds at most. A second close still ends the app at once.
 
+**On a Mac.** On macOS 27.3.1 two sliders were moved twice each and the window was closed within 5 ms. Both last values were in the preferences, and the process had ended. The same during a call saved the setting, and the peer heard an ordinary hang-up 0.1 s after the close.
+
 ### MS-FLUTTER-65. A failed read replaces the stored overlay by the default one
 
 | | |
@@ -1181,6 +1183,76 @@ Found by a review on 2026-12-28, after `master` had been merged. The block list 
 **Fix.** Changes to whom the backend admits have a queue of their own. A profile switch takes a turn there too, because it replaces the backend's block list, so a block still belongs to the profile it was made in. The block list and the contacts are saved as single writes, the block list first.
 
 **Review.** GLM accepted the fix and made seven mutants of it. Two survived, an unblock that reaches the next profile and a block that is reported before the backend has ended the call. `c9014398` adds a test for each.
+
+### MS-FLUTTER-75. The first call on a Mac waits for the microphone prompt
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | medium |
+| Location | `requireMicrophonePermission` in `lib/core/utils/microphone_permission.dart` |
+| Status | Fixed in `e59d70e6` |
+
+Found on 2026-12-29 in the first call of the app on macOS 27.3.1.
+
+**Mechanism.** The app asked for the microphone before a call only on phones. On macOS the system asks when the backend opens the microphone, and that call into CoreAudio returns when the user has answered. The backend opens it after the other side has accepted, on the task that also hears a hang-up.
+
+**Trigger.** The first call after the app was installed. Also every call after a refusal, which macOS answers with a microphone that delivers silence.
+
+**Reproduction.** Ada accepted at 09:01:08, and the app showed "Connecting" until 09:02:21, when the prompt was gone. A sample of the process in between had the task in `AudioUnitSetProperty`, below `cpal` and `setup_input`. Until then the peer was in a call with nobody. When the microphone had been refused, two later calls ran without a word to the user. MS-AUDIO-20 has the hang-up. The tests of the prompt on phones now also run for macOS, and eight of them failed there before the fix.
+
+**Fix.** `MainFlutterWindow` asks with `AVCaptureDevice.requestAccess` before a call is started or accepted, a room is joined or an audio test runs. With the refusal in place, the app then showed "Telepathy needs the microphone for calls. Allow it in the system settings and try again." and called nobody.
+
+### MS-FLUTTER-76. A received location file starts a program without a warning
+
+| | |
+| --- | --- |
+| Kind | security |
+| Severity | medium |
+| Location | `_runnableExtensions` in `lib/core/utils/file_name.dart` |
+| Status | Fixed in `00f3e4ef` |
+
+**Mechanism.** The app warns before it opens a received file that can run code. macOS has seven types of small files that only name a place, and opening one opens that place. The list had `.webloc` and none of the others.
+
+**Trigger.** A peer sends `Fotos.fileloc`, a text of 258 bytes with the address of a program. The user saves it and clicks "Open". The address can also be on a network share.
+
+**Reproduction.** On macOS 27.3.1 a received `.fileloc` with the address of the Calculator started it with that one click. macOS refused `.inetloc` and `.ftploc` with the same content. `programs, scripts, installers and web pages can run code` in `file_name_test.dart` failed for the new names.
+
+**Fix.** All seven types that `CoreTypes.bundle` declares are on the list, and Excel's binary format with macros, `.xlsb`, which was missing too. The app now shows "Open this file?" for the same file, and the Calculator stays closed.
+
+### MS-FLUTTER-77. Received files are not marked as downloaded on a Mac
+
+| | |
+| --- | --- |
+| Kind | security |
+| Severity | medium |
+| Location | `macos/Runner/Info.plist` |
+| Status | Fixed in `24e457de` |
+
+**Mechanism.** Gatekeeper checks a program from elsewhere if the app that saved it set `com.apple.quarantine`. Only a sandboxed app gets this for free. The released app is not signed, so its entitlements and its sandbox have no effect, and it set no mark.
+
+**Trigger.** A peer sends a program, or an archive with one, and the user opens it in Finder. There the app's own warning does not apply.
+
+**Reproduction.** `xattr -l` was empty for the files that the app had saved. No test covers it, because only macOS reads the key.
+
+**Fix.** `LSFileQuarantineEnabled` in `Info.plist`. The next file had `com.apple.quarantine: 0081;6b337c7f;Telepathy;`.
+
+### MS-FLUTTER-78. A received file can hide from the list of saved files
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `sanitizeFileName` in `lib/core/utils/file_name.dart` |
+| Status | Fixed in `09c7e4f6` |
+
+**Mechanism.** The list leaves out `.DS_Store`, `desktop.ini` and `Thumbs.db`, which Finder and Explorer put into a folder. A peer could give a file one of these names.
+
+**Trigger.** Saving such a file. The chat says "Saved", the list does not show it, and "Delete All" leaves it. Explorer reads a `desktop.ini`.
+
+**Reproduction.** After "Delete All" a second `.DS_Store` was saved as `.DS_Store (1)`. `a file cannot pose as one the system keeps in a folder` failed.
+
+**Fix.** Such a file gets an underscore in front, as the device names of Windows do. The list and the new name use one rule, which ignores upper and lower case.
 
 ## Weak and missing tests
 

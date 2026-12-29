@@ -34,6 +34,7 @@ whose callbacks the test runs (`src/devices/scripted_device.rs`).
 | MS-AUDIO-17 | Bug | Low | core `types.rs` | Codec bits outside 2 to 8 make every peer refuse the call | Fixed |
 | MS-AUDIO-18 | Bug | Low | `player.rs` | A sound at another rate than the device loses its end and its fades | Fixed |
 | MS-AUDIO-19 | Bug | Low | `error.rs` | A buffer error hides its cause | Fixed |
+| MS-AUDIO-20 | Bug | Low | core `media/audio.rs` | A hang-up is not heard while a device is opening | Open |
 | MS-AUDIO-13 | Weak test | - | several | See [Tests](#tests) | Improved |
 
 Solution notes:
@@ -77,7 +78,9 @@ with an audio device error on both sides.
 through the harness host during a call and an audio test. All four failed. The peer saw
 `CallEnded("Audio device error", true)`.
 
-**Fix.** `259e55c8`. Not tried on macOS or iOS.
+**Fix.** `259e55c8`. A Mac was available on 2026-12-29, but its speakers were the only output. macOS
+answered a change to the other one, a group of two headsets that were not connected, with success
+and kept the speakers. So the change of the default during a call is still not tried on macOS or iOS.
 
 ### MS-AUDIO-03: a lost device kept its sound forever
 
@@ -311,6 +314,23 @@ frames, 5.8 minutes at 48 kHz, has its fade-out again. That was a candidate belo
 `ProcessingError::Buffer` returned no source and printed the debug form of its cause, unlike the
 other variants. No valid call reaches this error. The table in
 `error::tests::errors_say_what_failed_and_keep_the_reason` failed for it. Fixed in `09a59bae`.
+
+### MS-AUDIO-20: a hang-up waits for a device that is opening (open)
+
+**Mechanism.** `setup_input` and `setup_output` open the device on the task of the call. The call
+into the driver blocks, so the `select!` that hears a hang-up is not polled before it returns.
+
+**Trigger.** A driver that takes long to open. On macOS that was the first call of every user, until
+MS-FLUTTER-75 moved the microphone prompt in front of the call. What is left is a driver that
+stalls.
+
+**Reproduction.** Two CLI peers, with `stall_callback` for `audio_input_open` at the caller. The
+callee accepted at 09:04:29.94 and the caller hung up at 09:04:33.9. `end_call` gave up after its
+five seconds, and the callee heard the end at 09:04:48.06, 40 ms after the stall was released.
+
+**What a fix takes.** Opening the devices on a blocking thread, and dropping a stream that opens
+after its call has ended. Direct calls, rooms and the audio test all open devices, and the iOS
+session has to outlive a stream that opens late.
 
 ## Candidates that are not findings
 
@@ -566,9 +586,9 @@ be used to compare the versions, because the load rose from 13 to 31 between the
 ## Not covered
 
 - Miri is not installed for the nightly toolchain here.
-- Nothing ran on iOS, macOS, Windows or in a browser. The wasm build was only type-checked.
+- Nothing ran on Windows or in a browser. The wasm build was only type-checked.
 - `platform/web_audio.rs` was read but not mutated, because it compiles only for wasm.
-- No physical sound device was used.
+- The speakers of a Mac are the only physical sound device that was used.
 - No generated mutant of `io/output.rs` compiles, so only its tests speak for it.
 - The order of the two reads in `RingBufferInput::read_into` has no test. The window between them
   is a few instructions.
