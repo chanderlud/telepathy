@@ -375,6 +375,8 @@ No open mutant points to a production bug. The ones of the class "open" are in t
 
 **Fix.** A counter follows the time when the name is already in the draft.
 
+**After the merge.** `6a537695` on `master` numbers the names instead, as in "scan (1).png", and that code took the place of this fix. The test is now `many files with one name stay apart`.
+
 ### MS-FLUTTER-11. A volume change waits for its preference write
 
 | | |
@@ -783,6 +785,8 @@ No open mutant points to a production bug. The ones of the class "open" are in t
 
 **Fix.** The button always shows on touch platforms. On a desktop Tab and a screen reader reach it while it is hidden, and it shows once it has the focus.
 
+**After the merge.** `6a537695` on `master` rebuilt the row of files with a button that always shows. It took the place of this fix and of MS-FLUTTER-68. The tests in `selected_attachments_test.dart` now check a press on every platform, a screen reader and the keyboard.
+
 ### MS-FLUTTER-53. Contact names are sorted with capital letters first
 
 | | |
@@ -952,6 +956,8 @@ No open mutant points to a production bug. The ones of the class "open" are in t
 **Reproduction.** `a message with as many files as it can carry can be sent` in `chat_widget_test.dart`. Before the fix the panel overflowed by 432 px in a window 800 px high.
 
 **Fix.** The files take at most a third of the panel and scroll.
+
+**After the merge.** `6a537695` on `master` limits the files to three rows on a desktop and one on a touch screen, which took the place of this fix. The test stays.
 
 ### MS-FLUTTER-63. Screenshare options opened during a check show the old values
 

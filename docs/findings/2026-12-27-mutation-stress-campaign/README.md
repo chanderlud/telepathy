@@ -4,7 +4,7 @@ The campaign tested the code at `a485f97b` by changing it in small ways and chec
 
 ## Result
 
-It found 147 bugs, of which 146 are fixed. [MS-AUDIO-14](audio.md) waits for a release of `cpal`. The numbers include unbounded growth that a peer can cause, three findings marked as security, and bugs in the test harness and scripts. One bug has an ID in two areas, MS-AUDIO-16 and MS-TOOLING-29.
+It found 147 bugs, of which 146 are fixed. [MS-AUDIO-14](audio.md) waits for `cpal` 0.19. The numbers include unbounded growth that a peer can cause, three findings marked as security, and bugs in the test harness and scripts. One bug has an ID in two areas, MS-AUDIO-16 and MS-TOOLING-29.
 
 | Area | Components | High | Medium | Low | Missing or weak tests | Record |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
@@ -73,7 +73,7 @@ On 2026-12-28 at about 04:00 UTC a run of the campaign broke `/dev` of the works
 
 ## Open
 
-- **MS-AUDIO-14.** On Windows a call ends when the default audio device changes. `cpal` 0.18.2 reports the change as an invalid stream, and its next release takes that back.
+- **MS-AUDIO-14.** On Windows a call ends when the default audio device changes. `cpal` 0.18.2 reports the change as an invalid stream, and 0.19.0 takes that back once it is released. [#218](https://github.com/chanderlud/telepathy/issues/218) tracks the upgrade.
 - **Stored contacts and rooms that cannot be read.** The next save drops them, and the user is not told. The owner accepted this on 2026-12-28. [flutter.md](flutter.md) has the details.
 - **Chat of earlier calls.** Messages that the frontend has not answered stay when their call ends. The limit is for each call. This is what [SEC-049](../2026-12-19-security-audit/SEC-049-unanswered-chat-deliveries-survive-call-teardown.md) left open.
 - **Platforms.** Nothing ran on a real Windows, macOS, iOS or Android device. The overlay ran under Wine. The fixes for iOS audio (MS-AUDIO-09 and 12) and for settings on phones (MS-FLUTTER-70) come from the platforms' documentation and sources. Sound through headphones and Bluetooth on iOS needs a check on a device.

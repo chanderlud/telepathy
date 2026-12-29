@@ -28,7 +28,7 @@ whose callbacks the test runs (`src/devices/scripted_device.rs`).
 | MS-AUDIO-10 | Bug | Low | `sea/encoder.rs` | An unread frame counter overflows after 24.9 hours | Fixed |
 | MS-AUDIO-11 | Bug | Low | `io/mod.rs` | Two `unsafe impl`s rest on a claim about cpal that is no longer true | Fixed |
 | MS-AUDIO-12 | Bug | Medium | core `media/audio.rs` | The iOS speaker override passes a value that is not a port override | Suspected, fixed from Apple's documentation |
-| MS-AUDIO-14 | Bug | Medium | core `media/audio.rs` | On Windows a call still ends when the default device changes | Suspected, open. Waits for a cpal release |
+| MS-AUDIO-14 | Bug | Medium | core `media/audio.rs` | On Windows a call still ends when the default device changes | Suspected, open in [#218](https://github.com/chanderlud/telepathy/issues/218). Waits for cpal 0.19 |
 | MS-AUDIO-15 | Bug | Low | `player.rs` | WAV files with an extensible format are refused | Fixed |
 | MS-AUDIO-16 | Bug | Low | core `media/controls.rs`, `player.rs` | A volume that is not finite plays as noise and leaves open streams silent for good | Fixed |
 | MS-AUDIO-17 | Bug | Low | core `types.rs` | Codec bits outside 2 to 8 make every peer refuse the call | Fixed |
@@ -216,7 +216,8 @@ Windows 11.
 keeps the call then, so the app needs no change of its own for this. There are three ways to
 get it:
 
-1. Wait for the release after 0.18.2, which was not out on 2026-12-28. It also renames
+1. Wait for cpal 0.19.0, which was not out on 2026-12-29. [#218](https://github.com/chanderlud/telepathy/issues/218) tracks the upgrade. The
+   change is [cpal #1350](https://github.com/RustAudio/cpal/pull/1350). The release also renames
    `StreamTrait::play` and merges the callback types, so `cpal_host.rs`, `player.rs` and the
    scripted device need changes.
 2. Pin cpal to a commit that is 0.18.2 with only that change reverted.
