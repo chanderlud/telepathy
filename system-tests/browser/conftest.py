@@ -206,6 +206,7 @@ async def open_app(
                 context,
                 web_url,
                 network_settings(discovery.relay_url, discovery.pkarr_relay),
+                first_launch=beside is None,
             )
         except BaseException:
             page = context.pages[-1] if context.pages else None

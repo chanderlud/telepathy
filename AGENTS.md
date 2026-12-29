@@ -23,6 +23,7 @@ Skills are in `.agents/skills/<name>/SKILL.md`:
 | When | Skill |
 | --- | --- |
 | Adding or restyling a Flutter screen or component, or adding a UI dependency | `flutter-ui` |
+| Changing or reviewing the Terms of Service (`docs/TERMS.md`) or Privacy Policy (`PRIVACY.md`) | `update-legal-versions` |
 | Driving the real app on headless Linux | `linux-gui-debugging` |
 | Running Rust tests | `rust-testing` |
 | Changing public `telepathy-core` members, including their doc comments, or the `flutter_rust_bridge` version | `frb-bindings` |
