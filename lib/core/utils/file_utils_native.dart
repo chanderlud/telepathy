@@ -121,9 +121,6 @@ Future<File> _createUnused(Directory directory, String name) async {
   }
 }
 
-/// Files that Finder and Windows Explorer leave in folders they show.
-const Set<String> _folderMetadata = {'.DS_Store', 'desktop.ini', 'Thumbs.db'};
-
 /// The files in the folder that [saveToDownloads] uses, newest first.
 Future<List<SavedFile>> listSavedFiles() async {
   final Directory? directory = await _receivedFilesDirectory();
@@ -131,7 +128,7 @@ Future<List<SavedFile>> listSavedFiles() async {
 
   final List<({File file, FileStat stat})> found = [
     await for (final FileSystemEntity entry in directory.list())
-      if (entry is File && !_folderMetadata.contains(p.basename(entry.path)))
+      if (entry is File && !isFolderMetadata(p.basename(entry.path)))
         (file: entry, stat: await entry.stat()),
   ];
   found.sort((a, b) => b.stat.modified.compareTo(a.stat.modified));
