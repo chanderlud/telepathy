@@ -20,7 +20,7 @@ SYSTEM_TEST_ROOT = Path(__file__).resolve().parents[1]
 pytestmark = pytest.mark.skipif(os.geteuid() != 0, reason="needs root to create namespaces")
 
 CHECKS = r'''
-import asyncio, json, socket, subprocess, sys
+import asyncio, json, re, socket, subprocess, sys
 sys.path.insert(0, sys.argv[1])
 from harness.topology import NetworkProfile, TopologyManager
 
@@ -145,7 +145,8 @@ async def main():
         gateway, _ = TopologyManager._client_addresses(8, 1, 0)
         shown = sh("tc", "qdisc", "show", "dev", lossy._client_ifaces[client], namespace=client).stdout
         shaped[name] = {
-            "qdisc": " ".join(shown.split("limit 1000")[-1].split()),
+            # Newer versions of tc also print the seed of the random loss.
+            "qdisc": re.sub(r" seed \d+$", "", " ".join(shown.split("limit 1000")[-1].split())),
             "ping": sh("ping", "-c", "4", "-i", "0.2", "-W", "1", gateway, namespace=client).stdout,
         }
         await lossy.teardown()

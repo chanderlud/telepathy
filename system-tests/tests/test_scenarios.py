@@ -3261,7 +3261,8 @@ async def test_network_profile_shapes_what_each_client_sends(
         shown = await _command_output(
             "ip", "netns", "exec", namespace, "tc", "qdisc", "show", "dev", interface
         )
-        qdisc = " ".join(shown.split())
+        # Newer versions of tc also print the seed of the random loss.
+        qdisc = re.sub(r" seed \d+$", "", " ".join(shown.split()))
         if profile.delay_ms == 0 and profile.loss_pct == 0:
             assert "netem" not in qdisc, f"{namespace} shapes a clean profile: {qdisc}"
             continue
