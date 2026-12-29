@@ -18,7 +18,7 @@ tags: [audio, ios, avaudiosession, speaker, objc2]
 # The iOS Speaker Override Passed a Value That Does Not Exist
 
 Finding: [MS-AUDIO-12](../../findings/2026-12-27-mutation-stress-campaign/audio.md). It was
-found by reading, and the fix has not run on a device.
+found by reading. The fix ran in the iOS Simulator, which has no earpiece, and not on an iPhone.
 
 ## Problem
 

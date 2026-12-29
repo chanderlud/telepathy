@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/screens/settings/sections/overlay.dart';
 
+import '../../support/downloads_directory.dart';
 import '../../support/mock_app.dart';
 import '../../widgets/home/support/layout_harness.dart';
 
@@ -12,6 +13,7 @@ void main() {
 
   testWidgets('every section in the settings menu opens',
       (WidgetTester tester) async {
+    TemporaryDownloads.install();
     final MockApp app = await MockApp.create('demo');
     await app.pump(tester);
     await openSettings(tester);
@@ -26,6 +28,12 @@ void main() {
     ]) {
       await tester.tap(find.text(menuItem));
       await settle(tester);
+      // The received files are read from a real folder.
+      for (int i = 0; i < 200 && content.evaluate().isEmpty; i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 5)));
+        await tester.pump();
+      }
       expect(tester.takeException(), isNull, reason: menuItem);
       expect(content, findsOneWidget, reason: menuItem);
     }

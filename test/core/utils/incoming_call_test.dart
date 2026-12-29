@@ -55,7 +55,7 @@ void main() {
     expect(await answer, isTrue);
     expect(microphone.requests, 1);
     expect(ringingStopped, 1);
-  }, variant: mobileApps);
+  }, variant: askingPlatforms);
 
   testWidgets('declining a call never asks for the microphone',
       (WidgetTester tester) async {
@@ -65,7 +65,7 @@ void main() {
     expect(await answer, isFalse);
     expect(microphone.requests, 0);
     expect(ringingStopped, 1);
-  }, variant: mobileApps);
+  }, variant: askingPlatforms);
 
   testWidgets('a refused microphone declines the call and says why',
       (WidgetTester tester) async {
@@ -77,7 +77,7 @@ void main() {
     expect(find.text('Call failed'), findsOneWidget);
     expect(find.textContaining('needs the microphone'), findsOneWidget);
     expect(ringingStopped, 1);
-  }, variant: mobileApps);
+  }, variant: askingPlatforms);
 
   testWidgets('a call that ends while the system asks is not answered',
       (WidgetTester tester) async {
@@ -97,13 +97,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Call failed'), findsNothing,
         reason: 'the call the user accepted is already over');
-  }, variant: mobileApps);
+  }, variant: askingPlatforms);
 
-  testWidgets('desktop answers without asking', (WidgetTester tester) async {
+  testWidgets('Windows and Linux answer without asking',
+      (WidgetTester tester) async {
     final answer = await ring(tester);
     await press(tester, 'Accept');
 
     expect(await answer, isTrue);
     expect(microphone.requests, 0);
-  }, variant: TargetPlatformVariant.desktop());
+  },
+      variant: const TargetPlatformVariant({
+        TargetPlatform.linux,
+        TargetPlatform.windows,
+      }));
 }

@@ -679,6 +679,8 @@ async fn play_sound_with_device(
         let space_available_on_error = space_available.clone();
 
         let mut stream_consumer = stream_consumer;
+        #[cfg(target_os = "ios")]
+        let session_change = crate::devices::lock_session_change();
         let output_stream = output_device
             .build_output_stream(
                 output_config.into(),
@@ -769,6 +771,8 @@ async fn play_sound_with_device(
                 source,
             })
         })?;
+        #[cfg(target_os = "ios")]
+        drop(session_change);
 
         Ok((
             output_stream,

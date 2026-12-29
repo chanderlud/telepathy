@@ -101,6 +101,16 @@ void main() {
     });
   });
 
+  test('a file cannot pose as one the system keeps in a folder', () {
+    expectNames({
+      '.DS_Store': '_.DS_Store',
+      '.ds_store': '_.ds_store',
+      'Desktop.INI': '_Desktop.INI',
+      'thumbs.db': '_thumbs.db',
+      'desktop.ini.txt': 'desktop.ini.txt',
+    });
+  });
+
   test('long names are shortened to 200 bytes in front of the extension', () {
     expectNames({
       '${'a' * 196}.txt': '${'a' * 196}.txt',
@@ -132,6 +142,16 @@ void main() {
       'work.mobileconfig',
       'login.html',
       'budget.xlsm',
+      'budget.xlsb',
+      // Files of macOS that open what they point to, which can be a program.
+      'photos.fileloc',
+      'photos.inetloc',
+      'photos.webloc',
+      'share.afploc',
+      'share.ftploc',
+      'share.vncloc',
+      'post.mailloc',
+      'post.newsloc',
     ]) {
       expect(canRunCode(name), isTrue, reason: name);
     }

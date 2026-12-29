@@ -21,6 +21,13 @@ final RegExp _windowsDevice = RegExp(
     r'^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[0-9¹²³]) *(\.|$)',
     caseSensitive: false);
 
+/// Files that Finder and Windows Explorer leave in folders they show.
+final RegExp _folderMetadata =
+    RegExp(r'^(\.ds_store|desktop\.ini|thumbs\.db)$', caseSensitive: false);
+
+/// Whether a file called [fileName] belongs to the system and not to the user.
+bool isFolderMetadata(String fileName) => _folderMetadata.hasMatch(fileName);
+
 /// Windows drops dots and spaces at the end of a name.
 final RegExp _trailingDotsAndSpaces = RegExp(r'[. ]+$');
 
@@ -35,7 +42,8 @@ const Set<String> _runnableExtensions = <String>{
   'msp', 'pif', 'ps1', 'psm1', 'reg', 'scf', 'scr', 'url', 'vbe', 'vbs',
   'vhd', 'vhdx', 'wsf', 'wsh',
   // macOS
-  'app', 'command', 'dmg', 'mpkg', 'pkg', 'scpt', 'terminal', 'tool',
+  'afploc', 'app', 'command', 'dmg', 'fileloc', 'ftploc', 'inetloc',
+  'mailloc', 'mpkg', 'newsloc', 'pkg', 'scpt', 'terminal', 'tool', 'vncloc',
   'webloc', 'workflow',
   // Linux
   'appimage', 'bash', 'csh', 'deb', 'desktop', 'flatpakref', 'ksh', 'rpm',
@@ -43,7 +51,8 @@ const Set<String> _runnableExtensions = <String>{
   // Anywhere
   'htm', 'html', 'iso', 'jar', 'jnlp', 'mht', 'mhtml', 'php', 'pl', 'py',
   'pyw', 'rb', 'svg', 'xht', 'xhtml',
-  'docm', 'dotm', 'potm', 'ppam', 'ppsm', 'pptm', 'xlam', 'xlsm', 'xltm',
+  'docm', 'dotm', 'potm', 'ppam', 'ppsm', 'pptm', 'xlam', 'xlsb', 'xlsm',
+  'xltm',
 };
 
 /// Whether [fileName] is one of the image types the chat can preview.
@@ -79,7 +88,9 @@ String sanitizeFileName(String fileName) {
   name = _shorten(name).replaceAll(_trailingDotsAndSpaces, '');
 
   if (name.isEmpty) return 'attachment';
-  if (_windowsDevice.hasMatch(name)) return '_$name';
+  if (_windowsDevice.hasMatch(name) || isFolderMetadata(name)) {
+    return '_$name';
+  }
   return name;
 }
 

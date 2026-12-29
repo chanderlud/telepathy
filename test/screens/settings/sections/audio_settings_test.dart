@@ -109,7 +109,7 @@ void main() {
     expect(find.text('Error in Audio Test'), findsOneWidget);
     expect(find.textContaining('needs the microphone'), findsOneWidget);
     expect(buttonOf(find.text('End Test')), findsNothing);
-  }, variant: mobileApps);
+  }, variant: askingPlatforms);
 
   testWidgets('labelled switches and sliders drive audio and codec settings',
       (WidgetTester tester) async {
@@ -601,7 +601,7 @@ void main() {
       expect(telepathy.audioTests, 0);
       expect(state.status, 'Connecting');
       expect(state.inAudioTest, isFalse);
-    }, variant: mobileApps);
+    }, variant: askingPlatforms);
   });
 
   testWidgets('a noise suppression model is loaded and handed to the backend',

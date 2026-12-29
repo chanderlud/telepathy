@@ -24,16 +24,18 @@ whose callbacks the test runs (`src/devices/scripted_device.rs`).
 | MS-AUDIO-06 | Bug | Medium | `internal/traits.rs`, `io/input.rs` | A microphone with large callbacks or a high rate sends nothing | Fixed |
 | MS-AUDIO-07 | Bug | Low | core `media/connections.rs` | Late and repeated packets count as lost again | Fixed |
 | MS-AUDIO-08 | Bug | Low | `devices/cpal_host.rs` | The first frame of an underrun is never written, so the fade clicks | Fixed |
-| MS-AUDIO-09 | Bug | Low | core `media/call_audio.rs`, `room/controller.rs` | The iOS audio session is deactivated before the streams close | Suspected, fixed by reading |
+| MS-AUDIO-09 | Bug | Low | core `media/call_audio.rs`, `room/controller.rs` | The iOS audio session is deactivated before the streams close | Fixed by reading. The new order ran in the iOS Simulator |
 | MS-AUDIO-10 | Bug | Low | `sea/encoder.rs` | An unread frame counter overflows after 24.9 hours | Fixed |
 | MS-AUDIO-11 | Bug | Low | `io/mod.rs` | Two `unsafe impl`s rest on a claim about cpal that is no longer true | Fixed |
-| MS-AUDIO-12 | Bug | Medium | core `media/audio.rs` | The iOS speaker override passes a value that is not a port override | Suspected, fixed from Apple's documentation |
+| MS-AUDIO-12 | Bug | Medium | core `media/audio.rs` | The iOS speaker override passes a value that is not a port override | Fixed from Apple's documentation. The option was read back in the iOS Simulator |
 | MS-AUDIO-14 | Bug | Medium | core `media/audio.rs` | On Windows a call still ends when the default device changes | Suspected, open in [#218](https://github.com/chanderlud/telepathy/issues/218). Waits for cpal 0.19 |
 | MS-AUDIO-15 | Bug | Low | `player.rs` | WAV files with an extensible format are refused | Fixed |
 | MS-AUDIO-16 | Bug | Low | core `media/controls.rs`, `player.rs` | A volume that is not finite plays as noise and leaves open streams silent for good | Fixed |
 | MS-AUDIO-17 | Bug | Low | core `types.rs` | Codec bits outside 2 to 8 make every peer refuse the call | Fixed |
 | MS-AUDIO-18 | Bug | Low | `player.rs` | A sound at another rate than the device loses its end and its fades | Fixed |
 | MS-AUDIO-19 | Bug | Low | `error.rs` | A buffer error hides its cause | Fixed |
+| MS-AUDIO-20 | Bug | Low | core `media/audio.rs` | A hang-up is not heard while a device is opening | Open |
+| MS-AUDIO-21 | Bug | Low | `player.rs`, core `media/audio.rs` | iOS aborts the app when a sound starts while the audio session changes | Fixed |
 | MS-AUDIO-13 | Weak test | - | several | See [Tests](#tests) | Improved |
 
 Solution notes:
@@ -43,8 +45,9 @@ Solution notes:
 [WAV chunks](../../solutions/runtime-errors/wav-samples-outside-the-data-chunk-2026-12-27.md) (05, 15),
 [levels](../../solutions/runtime-errors/audio-levels-without-a-finite-gain-2026-12-27.md) (16),
 [resampled sounds](../../solutions/runtime-errors/resampled-sounds-lost-their-end-2026-12-28.md) (18),
-[iOS speaker](../../solutions/runtime-errors/ios-speaker-override-with-an-unknown-value-2026-12-28.md) (12) and
-[codec bits](../../solutions/runtime-errors/codec-bits-that-peers-refuse-2026-12-28.md) (17).
+[iOS speaker](../../solutions/runtime-errors/ios-speaker-override-with-an-unknown-value-2026-12-28.md) (12),
+[codec bits](../../solutions/runtime-errors/codec-bits-that-peers-refuse-2026-12-28.md) (17) and
+[iOS session](../../solutions/runtime-errors/ios-sound-started-while-the-session-changed-2026-12-29.md) (21).
 
 ### MS-AUDIO-01: VBR settings with short periods
 
@@ -77,7 +80,9 @@ with an audio device error on both sides.
 through the harness host during a call and an audio test. All four failed. The peer saw
 `CallEnded("Audio device error", true)`.
 
-**Fix.** `259e55c8`. Not tried on macOS or iOS.
+**Fix.** `259e55c8`. A Mac was available on 2026-12-29, but its speakers were the only output. macOS
+answered a change to the other one, a group of two headsets that were not connected, with success
+and kept the speakers. So the change of the default during a call is still not tried on macOS or iOS.
 
 ### MS-AUDIO-03: a lost device kept its sound forever
 
@@ -167,8 +172,12 @@ evaluates both sides, so it consumed the frame after the last sample and left it
 open. Apple [documents](https://developer.apple.com/documentation/avfaudio/avaudiosession/setactive(_:options:))
 that this stops the running audio, deactivates the session and returns a busy error, so every
 hang-up would log a failure. `63f59c21` closes the streams first. Its message says wrongly
-that the session stays active. No iOS device or simulator was available, and other systems have no
-session to observe. Kimi reported the call half as MV1.
+that the session stays active. Kimi reported the call half as MV1.
+
+**In the iOS Simulator**, iOS 27.3 on 2026-12-29, a hang-up logs no failure with the new order. It
+logs none with the old order either. The session was then deactivated 75 ms before the first stream
+stopped, and the Simulator accepted that. So the failure itself rests on Apple's documentation, and
+only an iPhone can show it.
 
 ### MS-AUDIO-10 and MS-AUDIO-11
 
@@ -192,9 +201,19 @@ change ends an override. The override would also take the audio away from connec
 ([override](https://developer.apple.com/documentation/avfaudio/avaudiosession/overrideoutputaudioport(_:)),
 [QA1754](https://developer.apple.com/library/archive/qa/qa1754/_index.html)).
 
-**Not verified.** The two functions compile for `aarch64-apple-ios-sim`. Nothing ran on a
-device. Apple's pages disagree about headphones: QA1754, the page on the override and the SDK
-header say that the option gives way to them, and
+**In the iOS Simulator**, an iPhone 17 with iOS 27.3 on 2026-12-29, the session was read during a call:
+
+| | Category | Options | Output | Input |
+|---|---|---|---|---|
+| Before a call | SoloAmbient | 0 | Speaker | none |
+| Call, code before `a4441454` | PlayAndRecord | 0 | Speaker | MicrophoneBuiltIn |
+| Call, after it | PlayAndRecord | 8, `DefaultToSpeaker` | Speaker | MicrophoneBuiltIn |
+
+The option arrives. The Simulator has no earpiece and plays the old code through the speaker too, so
+it cannot show the difference that the user hears.
+
+**Not verified.** No iPhone was used. Apple's pages disagree about headphones: QA1754, the page on
+the override and the SDK header say that the option gives way to them, and
 [its own page](https://developer.apple.com/documentation/avfaudio/avaudiosession/categoryoptions-swift.struct/defaulttospeaker)
 says that it does not. Nobody has checked where the audio goes with headphones or a Bluetooth
 headset connected. A test on an iPhone should cover a call with and without each of them, and the
@@ -312,6 +331,44 @@ frames, 5.8 minutes at 48 kHz, has its fade-out again. That was a candidate belo
 `ProcessingError::Buffer` returned no source and printed the debug form of its cause, unlike the
 other variants. No valid call reaches this error. The table in
 `error::tests::errors_say_what_failed_and_keep_the_reason` failed for it. Fixed in `09a59bae`.
+
+### MS-AUDIO-20: a hang-up waits for a device that is opening (open)
+
+**Mechanism.** `setup_input` and `setup_output` open the device on the task of the call. The call
+into the driver blocks, so the `select!` that hears a hang-up is not polled before it returns.
+
+**Trigger.** A driver that takes long to open. On macOS that was the first call of every user, until
+MS-FLUTTER-75 moved the microphone prompt in front of the call. What is left is a driver that
+stalls.
+
+**Reproduction.** Two CLI peers, with `stall_callback` for `audio_input_open` at the caller. The
+callee accepted at 09:04:29.94 and the caller hung up at 09:04:33.9. `end_call` gave up after its
+five seconds, and the callee heard the end at 09:04:48.06, 40 ms after the stall was released.
+
+**What a fix takes.** Opening the devices on a blocking thread, and dropping a stream that opens
+after its call has ended. Direct calls, rooms and the audio test all open devices, and the iOS
+session has to outlive a stream that opens late.
+
+### MS-AUDIO-21: a sound that starts while the iOS session changes
+
+**Mechanism.** Activating the audio session with a microphone replaces the output device, which took
+9 to 16 ms in the Simulator. A sound whose stream starts in that time starts on the device that is
+going away. Its start and the activation both hang, and after nine seconds Core Audio ends the
+process with "Start: RPC timeout. Apparently deadlocked. Aborting now."
+
+**Trigger.** A contact who answers while the outgoing sound is starting, about 0.3 s after the call
+was placed. Any other sound that starts as a call or room opens its audio can do the same.
+
+**Reproduction.** A call in the iOS Simulator was accepted at once, stayed at "Connecting" and
+aborted the app. Twelve more such calls did not, because the window is so short. Then the app was
+started afresh for each run and played the outgoing sound 358 to 430 ms after a muted audio test
+began. 16 of 19 runs hung. In the log of 18 of them, the 15 that hung had started the output before
+the new device was ready, and the other three after it. No test covers it, because only iOS has a
+session.
+
+**Fix.** `ced19bd0`. On iOS a sound starts its stream and the session changes under one lock. None of
+31 runs with delays of 310 to 430 ms hung. Whether an iPhone hangs the same way is not known. Its audio
+devices belong to a system process, and those of the Simulator to the app.
 
 ## Candidates that are not findings
 
@@ -567,9 +624,12 @@ be used to compare the versions, because the load rose from 13 to 31 between the
 ## Not covered
 
 - Miri is not installed for the nightly toolchain here.
-- Nothing ran on iOS, macOS, Windows or in a browser. The wasm build was only type-checked.
+- Nothing ran on Windows or in a browser. The wasm build was only type-checked.
 - `platform/web_audio.rs` was read but not mutated, because it compiles only for wasm.
-- No physical sound device was used.
+- The speakers and the microphone of a Mac are the only physical sound devices that were used. The iOS
+  Simulator plays through them too.
+- No iPhone was used. In the Simulator a call went on for 47 s behind another app. `Info.plist` does
+  not list `audio` as a background mode, so an iPhone may suspend the app there.
 - No generated mutant of `io/output.rs` compiles, so only its tests speak for it.
 - The order of the two reads in `RingBufferInput::read_into` has no test. The window between them
   is a few instructions.

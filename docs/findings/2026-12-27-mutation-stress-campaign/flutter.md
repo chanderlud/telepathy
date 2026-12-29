@@ -6,10 +6,10 @@ Area `flutter` of the campaign of 2026-12-27. It covers every file under `lib/` 
 
 | | |
 | --- | --- |
-| Findings | 74 IDs. 56 are production bugs, all fixed with a test that failed before the fix. 18 are missing or weak tests, all closed with tests. |
-| Bugs of medium severity | 22. MS-FLUTTER-02, 03, 04, 05, 10, 11, 12, 30, 35, 40, 45, 48, 49, 52, 58, 62, 64, 65, 66, 67, 70 and 74 |
-| Bugs of low severity | 34. All others |
-| Security | One finding, MS-FLUTTER-74. Hostile text and file names from a peer were put through the chat (MS-FLUTTER-29) and stored data was damaged on purpose (MS-FLUTTER-12, 27, 48, 57 and 73). |
+| Findings | 78 IDs. 60 are production bugs, all fixed. 59 have a test that failed before the fix, and MS-FLUTTER-77 is a key that only macOS reads. 18 are missing or weak tests, all closed with tests. |
+| Bugs of medium severity | 25. MS-FLUTTER-02, 03, 04, 05, 10, 11, 12, 30, 35, 40, 45, 48, 49, 52, 58, 62, 64, 65, 66, 67, 70, 74, 75, 76 and 77 |
+| Bugs of low severity | 35. All others |
+| Security | Three findings, MS-FLUTTER-74, 76 and 77. Hostile text and file names from a peer were put through the chat (MS-FLUTTER-29) and stored data was damaged on purpose (MS-FLUTTER-12, 27, 48, 57 and 73). |
 | Tests | 611 passed and 2 skipped at the base. 1,128 passed at `872a9d45`, and 14 more in Chrome. Line coverage of the files under `lib/` that are not generated went from 6,112 of 6,788 lines (90.0%) to 6,807 of 7,057 (96.5%). |
 | Mutants | 5,021 mutants that are not styling values. 356 do not compile, 3,708 of the other 4,665 are caught (79%), and 957 are open. The first pass at the base caught 1,966 of 4,007 (49%). Every open mutant has a class and a reason below. |
 | Accepted by the owner | Stored contacts and rooms that cannot be read are dropped by the next save. See the section on them. |
@@ -993,6 +993,8 @@ No open mutant points to a production bug. The ones of the class "open" are in t
 
 **Fix.** The first close waits for all of these queues, for three seconds at most. A second close still ends the app at once.
 
+**On a Mac.** On macOS 27.3.1 two sliders were moved twice each and the window was closed within 5 ms. Both last values were in the preferences, and the process had ended. The same during a call saved the setting, and the peer heard an ordinary hang-up 0.1 s after the close.
+
 ### MS-FLUTTER-65. A failed read replaces the stored overlay by the default one
 
 | | |
@@ -1091,13 +1093,15 @@ No open mutant points to a production bug. The ones of the class "open" are in t
 
 **Trigger.** Changing a setting twice on Android or iOS while a write is slow, and leaving the app.
 
-**Reproduction.** `go out when a phone app becomes …` in `app_window_test.dart`, for inactive, hidden, paused and detached, `go out again for a change made while the app is left`, and the tests for contacts and rooms beside them (GLM-FLUTTER-13). `turn_queue_test.dart` covers the queue. No device was used.
+**Reproduction.** `go out when a phone app becomes …` in `app_window_test.dart`, for inactive, hidden, paused and detached, `go out again for a change made while the app is left`, and the tests for contacts and rooms beside them (GLM-FLUTTER-13). `turn_queue_test.dart` covers the queue.
+
+**In the iOS Simulator**, iOS 27.3 on 2026-12-29, a contact's name and volume and three audio settings were changed, and the app was ended at once with `simctl terminate`. In every other round another app came to the front first. All values were back after the start in 14 of 14 rounds. The code from before the fix was not run there. An iPhone or an Android phone was not used for this.
 
 **Fix.** When the app leaves the front, every waiting write goes to the store at once, in its order, and later ones wait until it has finished. Each write runs once. Contacts and rooms are included, except in a browser and while a change to the profiles is under way. The desktop is left out, because its stores write one shared file, and two writes at once can damage it.
 
 **Why the design changed.** The first version ran an early write a second time in its turn, in case an older write ended after it. That second run was itself not safe. KIMI-FLUTTER-09 showed an early write that ended after everything else and replaced a newer value. `a9ede0a0` answered with a wait of up to five seconds and a list of writes to repeat, and GLM-LATE-01 found an order in which the repeat put the older value back. GLM-LATE-02 found that the repeats could double with each late write.
 
-All of this guarded against a store that finishes writes in another order than it got them. The stores of a phone do not do that, by the source of the versions in `pubspec.lock`. Nothing was run on a device.
+All of this guarded against a store that finishes writes in another order than it got them. The stores of a phone do not do that, by the source of the versions in `pubspec.lock`.
 
 | Store | Version | Why the order holds |
 | --- | --- | --- |
@@ -1188,6 +1192,76 @@ Found by a review on 2026-12-28, after `master` had been merged. The block list 
 
 **Review.** GLM accepted the fix and made seven mutants of it. Two survived, an unblock that reaches the next profile and a block that is reported before the backend has ended the call. `c9014398` adds a test for each.
 
+### MS-FLUTTER-75. The first call on a Mac waits for the microphone prompt
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | medium |
+| Location | `requireMicrophonePermission` in `lib/core/utils/microphone_permission.dart` |
+| Status | Fixed in `e59d70e6` |
+
+Found on 2026-12-29 in the first call of the app on macOS 27.3.1.
+
+**Mechanism.** The app asked for the microphone before a call only on phones. On macOS the system asks when the backend opens the microphone, and that call into CoreAudio returns when the user has answered. The backend opens it after the other side has accepted, on the task that also hears a hang-up.
+
+**Trigger.** The first call after the app was installed. Also every call after a refusal, which macOS answers with a microphone that delivers silence.
+
+**Reproduction.** Ada accepted at 09:01:08, and the app showed "Connecting" until 09:02:21, when the prompt was gone. A sample of the process in between had the task in `AudioUnitSetProperty`, below `cpal` and `setup_input`. Until then the peer was in a call with nobody. When the microphone had been refused, two later calls ran without a word to the user. MS-AUDIO-20 has the hang-up. The tests of the prompt on phones now also run for macOS, and eight of them failed there before the fix.
+
+**Fix.** `MainFlutterWindow` asks with `AVCaptureDevice.requestAccess` before a call is started or accepted, a room is joined or an audio test runs. With the refusal in place, the app then showed "Telepathy needs the microphone for calls. Allow it in the system settings and try again." and called nobody.
+
+### MS-FLUTTER-76. A received location file starts a program without a warning
+
+| | |
+| --- | --- |
+| Kind | security |
+| Severity | medium |
+| Location | `_runnableExtensions` in `lib/core/utils/file_name.dart` |
+| Status | Fixed in `00f3e4ef` |
+
+**Mechanism.** The app warns before it opens a received file that can run code. macOS has seven types of small files that only name a place, and opening one opens that place. The list had `.webloc` and none of the others.
+
+**Trigger.** A peer sends `Fotos.fileloc`, a text of 258 bytes with the address of a program. The user saves it and clicks "Open". The address can also be on a network share.
+
+**Reproduction.** On macOS 27.3.1 a received `.fileloc` with the address of the Calculator started it with that one click. macOS refused `.inetloc` and `.ftploc` with the same content. `programs, scripts, installers and web pages can run code` in `file_name_test.dart` failed for the new names.
+
+**Fix.** All seven types that `CoreTypes.bundle` declares are on the list, and Excel's binary format with macros, `.xlsb`, which was missing too. The app now shows "Open this file?" for the same file, and the Calculator stays closed.
+
+### MS-FLUTTER-77. Received files are not marked as downloaded on a Mac
+
+| | |
+| --- | --- |
+| Kind | security |
+| Severity | medium |
+| Location | `macos/Runner/Info.plist` |
+| Status | Fixed in `24e457de` |
+
+**Mechanism.** Gatekeeper checks a program from elsewhere if the app that saved it set `com.apple.quarantine`. Only a sandboxed app gets this for free. The released app is not signed, so its entitlements and its sandbox have no effect, and it set no mark.
+
+**Trigger.** A peer sends a program, or an archive with one, and the user opens it in Finder. There the app's own warning does not apply.
+
+**Reproduction.** `xattr -l` was empty for the files that the app had saved. No test covers it, because only macOS reads the key.
+
+**Fix.** `LSFileQuarantineEnabled` in `Info.plist`. The next file had `com.apple.quarantine: 0081;6b337c7f;Telepathy;`.
+
+### MS-FLUTTER-78. A received file can hide from the list of saved files
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `sanitizeFileName` in `lib/core/utils/file_name.dart` |
+| Status | Fixed in `09c7e4f6` |
+
+**Mechanism.** The list leaves out `.DS_Store`, `desktop.ini` and `Thumbs.db`, which Finder and Explorer put into a folder. A peer could give a file one of these names.
+
+**Trigger.** Saving such a file. The chat says "Saved", the list does not show it, and "Delete All" leaves it. Explorer reads a `desktop.ini`.
+
+**Reproduction.** After "Delete All" a second `.DS_Store` was saved as `.DS_Store (1)`. `a file cannot pose as one the system keeps in a folder` failed.
+
+**Fix.** Such a file gets an underscore in front, as the device names of Windows do. The list and the new name use one rule, which ignores upper and lower case.
+
 ## Weak and missing tests
 
 | ID | Kind | What was open | Tests | Commit |
@@ -1242,6 +1316,7 @@ All runs used `flutter test` on Linux with the debug `telepathy_core` library. T
 | Early writes on a phone | A scratch run ended three writes, two of them started early, in every possible order. | It found the older value on top (KIMI-FLUTTER-09). It was dropped with the change of design, because no store of a phone ends writes in another order than it got them. |
 | Real app | The Linux debug build of `ed8f37eb` on a virtual display and loopback only. The store held a volume of 100 dB and a sensitivity of -30. | Both showed at the end of their slider. A sensitivity changed in the moment before the window closed was stored. The log had no framework exception. |
 | Full suite, last code commit | `flutter test --coverage --concurrency=6 test` and the three browser suites in Chrome, at `872a9d45` | 1,128 passed in 70 s, and 14 passed. `dart format` changed nothing and `flutter analyze --fatal-infos --fatal-warnings` found no issues. |
+| Full suite on a Mac | `flutter test --concurrency=5 test` on macOS 27.3.1 at `ced19bd0` | 1,178 passed in 39 s. The first run there failed in `app_providers_test.dart`, which asked the path plugin for the Downloads folder and got no answer on macOS. `14ff93a5` gives the test a folder of its own. |
 
 ## Review
 
@@ -1318,7 +1393,7 @@ Options 2 and 4 together would tell the user and keep the data, with the least c
 
 ## What was not covered
 
-- **Devices.** No phone, Mac or Windows machine was used. Platform branches ran on Linux with the platform overridden where Flutter allows it. The native overlay, the ending of an app by a phone and the keychains of the systems were not tried. That the stores of a phone keep the order of their writes was read in their source and not measured.
+- **Devices.** The app ran on a Mac with macOS 27.3.1 and in the iOS Simulator with iOS 27.3 on 2026-12-29. No phone and no Windows machine was used, and the platform branches for them ran on Linux with the platform overridden where Flutter allows it. The Mac app could only be built unsigned, so its sandbox and its keychain were not tried. A call on macOS with the microphone allowed was not tried either, because macOS had refused it to the account. The native overlay was not tried. That the stores of a phone keep the order of their writes was read in their source and not measured.
 - **Entry points.** `main.dart`, `mock_main.dart` and `driver_main.dart` need the real bridge and a window, and `rust_init_web.dart` needs the WebAssembly build. Only `startBackend` has tests. The Linux app was started and used briefly.
 - **Showing a file in its folder.** The commands for Explorer, Finder and `xdg-open` start another program, and no test runs them.
 - **Limits of the last mutation pass.** The open mutants of `lib/ui/`, whose files have not changed since the second pass, met only test files that changed themselves, and not those of which only a shared helper changed. A few of them may be caught by now and still be listed as open.
