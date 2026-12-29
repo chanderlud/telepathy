@@ -6,7 +6,7 @@ Area `flutter` of the campaign of 2026-12-27. It covers every file under `lib/` 
 
 | | |
 | --- | --- |
-| Findings | 81 IDs. 63 are production bugs, and all but MS-FLUTTER-81 are fixed. 61 have a test that failed before the fix, and MS-FLUTTER-77 is a key that only macOS reads. 18 are missing or weak tests, all closed with tests. |
+| Findings | 81 IDs. 63 are production bugs, all fixed. 62 have a test that failed before the fix, and MS-FLUTTER-77 is a key that only macOS reads. 18 are missing or weak tests, all closed with tests. |
 | Bugs of medium severity | 26. MS-FLUTTER-02, 03, 04, 05, 10, 11, 12, 30, 35, 40, 45, 48, 49, 52, 58, 62, 64, 65, 66, 67, 70, 74, 75, 76, 77 and 79 |
 | Bugs of low severity | 37. All others |
 | Security | Three findings, MS-FLUTTER-74, 76 and 77. Hostile text and file names from a peer were put through the chat (MS-FLUTTER-29) and stored data was damaged on purpose (MS-FLUTTER-12, 27, 48, 57 and 73). |
@@ -1322,14 +1322,20 @@ Found on an Android 16 emulator on 2026-12-29, with the font scale of the system
 | --- | --- |
 | Kind | bug |
 | Severity | low |
-| Location | `lib/screens/home/home_page.dart`, `lib/widgets/call/call_controls.dart` and `lib/ui/components/tp_dialog.dart` |
-| Status | Open |
+| Location | `lib/screens/home/home_page.dart`, `lib/ui/components/tp_dialog.dart` and `lib/screens/settings/menu.dart` |
+| Status | Fixed in `e89f29e6` |
 
 Found on an Android 16 emulator on 2026-12-29, 914 by 411 dp in landscape. No phone was used.
 
 **What was seen.** The wide layout gives the contacts 225 dp of height. The call controls keep their status line and their button bar, and the three sliders are left a strip of 7 dp to scroll in. With the keyboard open the Add Contact dialog has room for its title alone, and a debug build reports "BOTTOM OVERFLOWED BY 22 PIXELS" for the dialog and by 103 pixels for the page behind it. The fields cannot be seen while typing.
 
-**Why it is open.** The layout needs a decision. The app can keep a phone in portrait, or the home page and the dialogs can get a form for a window this short. The settings sections were not looked at in landscape, because the emulator ended there, see [tooling.md](tooling.md#on-an-android-emulator).
+The settings were looked at later, in widget tests at the size of three phones. Their menu overflowed by 25 px at 915 by 411 and by 76 px at 640 by 360, where "View Log" could not be reached.
+
+**Fix.** A window that is at least 600 px wide and lower than 540 px shows the contacts, or the room, beside the call and chat tabs. All three sliders fit without scrolling down to 640 by 360, and the list shows as many rows as fit. While the user types in the chat, the tabs and most of the margin give way to the last message and the text field. A dialog in a window lower than 480 px scrolls as a whole, title and buttons included, and follows the keyboard at once, so that the focused field scrolls into view. The keyboard of a dialog no longer moves the page behind it. The settings menu scrolls. The layout is chosen by the size of the window without the keyboard, or it would change under the text field. Turning the phone keeps the open tab and what a dialog holds.
+
+At twice the text size the time of a call was cut off, the "Session Manager" chip cut its text, and the connection of a contact and the header of the contacts overflowed in a narrow column. These are fixed too.
+
+**Tests.** `landscape_layout_test.dart` for three phones and a low desktop window, `in a window as low as a phone in landscape` in `tp_dialog_test.dart` and `every section can be reached on a phone in landscape` in `view_test.dart`. 16 of them failed before the fix.
 
 ## Weak and missing tests
 
