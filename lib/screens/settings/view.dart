@@ -15,6 +15,7 @@ import 'package:telepathy/screens/settings/sections/general.dart';
 import 'package:telepathy/screens/settings/sections/networking.dart';
 import 'package:telepathy/screens/settings/sections/overlay.dart';
 import 'package:telepathy/screens/settings/sections/profiles.dart';
+import 'package:telepathy/screens/settings/sections/received_files.dart';
 import 'package:telepathy/ui/ui.dart';
 
 enum SettingsSection {
@@ -23,6 +24,7 @@ enum SettingsSection {
   profiles,
   blockedPeers,
   networking,
+  receivedFiles,
   logs,
   overlay,
 }
@@ -194,6 +196,8 @@ class SettingsPageState extends State<SettingsPage>
                                       key: _key, constraints: constraints),
                                 SettingsSection.general =>
                                   GeneralSettings(constraints: constraints),
+                                SettingsSection.receivedFiles =>
+                                  const ReceivedFilesSettings(),
                                 SettingsSection.logs => LogsSettings(
                                     searchController: _searchController),
                                 SettingsSection.overlay =>

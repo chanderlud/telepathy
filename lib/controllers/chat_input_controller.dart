@@ -80,14 +80,8 @@ class ChatInputController {
       final PlatformFile? picked = await FilePicker.pickFile();
       if (picked == null || _callEnded(generation)) return;
 
-      // Mobile pickers can hand over a file that has no path.
+      // Browsers and mobile pickers can hand over a file that has no path.
       final String? path = picked.path;
-      if (path == null && !Platform.isAndroid && !Platform.isIOS) {
-        _showError(generation, 'Failed to load file',
-            'Unable to access file path. Please try selecting the file again.');
-        return;
-      }
-
       final bool fits = await chatStateController.addAttachment(
         picked.name,
         picked.readAsByteStream,

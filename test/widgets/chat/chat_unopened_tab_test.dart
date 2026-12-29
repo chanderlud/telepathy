@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -33,10 +31,8 @@ void main() {
 
     harness.startCallWith(ada);
     await tester.pump(const Duration(milliseconds: 300));
-    unawaited(chat.messageReceived(receivedChat(
-        text: 'written to Ada alone',
-        peerId: 'layout-peer-id',
-        time: '09:41')));
+    chat.messageReceived(receivedChat(
+        text: 'written to Ada alone', peerId: 'layout-peer-id', time: '09:41'));
     await tester.pump();
     expect(find.byType(ChatWidget), findsNothing,
         reason: 'the chat tab has never been opened');

@@ -13,6 +13,9 @@ import 'package:telepathy/models/index.dart';
 /// from when it came from disk.
 typedef DraftAttachment = (String, Uint8List, {File? file});
 
+/// A received file that the browser took. It can no longer be opened from here.
+typedef DownloadedFile = ({String name, int size, String senderId});
+
 /// Held by the send in flight. Only the send that took it can end it with
 /// [ChatStateController.endSend].
 final class SendClaim {
@@ -32,14 +35,22 @@ class ChatStateController extends ChangeNotifier {
   static const int maxDraftFiles = 50;
   static const int maxDraftBytes = (8 * 1024 - 128) * 1024;
 
-  /// What one contact can have saved without the user asking, for as long as
-  /// the app runs.
-  static const int maxAutoSavedFiles = 200;
-  static const int maxAutoSavedBytes = 512 * 1024 * 1024;
+  /// How much one contact can have waiting in memory for the user to save.
+  static const int maxWaitingFiles = 200;
+  static const int maxWaitingBytes = 128 * 1024 * 1024;
 
-  /// What each contact has used of that, by peer id. It outlasts the call,
-  /// or a contact could call again to start over.
-  final Map<String, ({int files, int bytes})> _autoSaved = {};
+  /// Received files the user has neither saved nor discarded, oldest first.
+  /// They outlast their call, because the other side can end it at any time.
+  List<ChatAttachment> get waitingFiles => List.unmodifiable(_waitingFiles);
+  final List<ChatAttachment> _waitingFiles = [];
+
+  /// What the user saved on the web since the app was opened, newest first. It is
+  /// not stored, because the names tell who sent what.
+  List<DownloadedFile> get downloadedFiles =>
+      List.unmodifiable(_downloadedFiles.reversed);
+  final List<DownloadedFile> _downloadedFiles = [];
+
+  bool _disposed = false;
 
   List<ChatEntry> messages = [];
 
@@ -113,48 +124,107 @@ class ChatStateController extends ChangeNotifier {
     return true;
   }
 
-  /// Completes once every attachment is saved. Until then the backend counts
-  /// the message against the call's backlog, and a full backlog ends the call.
-  Future<void> messageReceived(ReceivedChat message) async {
-    final List<(String, Uint8List)> received = <(String, Uint8List)>[
-      for (final ChatFile attachment in message.attachments)
-        (attachment.name, attachment.data),
-    ];
+  void messageReceived(ReceivedChat message) {
     final ChatEntry entry = ChatEntry(
         text: message.text,
         time: message.time,
         sent: false,
         attachments: [
-          // Counted before the first save starts, because messages overlap.
-          for (final (String name, Uint8List data) in received)
-            ChatAttachment(
-              sanitizeFileName(name),
-              notSaved: !_reserveAutoSave(message.peerId, data.length),
-            ),
+          for (final ChatFile file in message.attachments)
+            _holdFile(message.peerId, file),
         ]);
-    // A message can arrive after its call ended. Its files are saved, but it is
+    // A message can arrive after its call ended. Its files wait, but it is
     // not shown in the conversation of a later call.
-    if (message.callId == _calls.callId) _addEntry(entry);
-
-    // A save can outlast the call. By then the entry has left the chat, so
-    // what is recorded on it reaches nobody.
-    for (final (int index, (String name, Uint8List data)) in received.indexed) {
-      final ChatAttachment attachment = entry.attachments[index];
-      if (attachment.notSaved) continue;
-      final File? file = await saveToDownloads(data, name);
-      if (file != null) {
-        attachment.file = file;
-        attachment.name = p.basename(file.path);
-        _showPreview(attachment, data);
-      } else {
-        attachment.notSaved = true;
-        _countAutoSave(message.peerId, files: -1, bytes: -data.length);
+    if (message.callId == _calls.callId) {
+      _addEntry(entry);
+      for (final ChatAttachment attachment in entry.attachments) {
+        final Uint8List? data = attachment.data;
+        if (data != null) _showPreview(attachment, data);
       }
     }
 
     notifyListeners();
 
     // TODO there is no message received sound asset
+  }
+
+  /// Keeps [file] in memory for the user to accept, if [peerId] has room left.
+  ChatAttachment _holdFile(String peerId, ChatFile file) {
+    final Iterable<ChatAttachment> held = _waitingFiles
+        .where((ChatAttachment waiting) => waiting.senderId == peerId);
+    final int heldBytes = held.fold(
+        0, (int sum, ChatAttachment waiting) => sum + waiting.data!.length);
+    final bool fits = held.length < maxWaitingFiles &&
+        heldBytes + file.data.length <= maxWaitingBytes;
+
+    final ChatAttachment attachment = ChatAttachment(
+      sanitizeFileName(file.name),
+      size: file.data.length,
+      data: fits ? file.data : null,
+      senderId: peerId,
+      state: fits ? AttachmentState.waiting : AttachmentState.refused,
+    );
+    if (fits) _waitingFiles.add(attachment);
+    return attachment;
+  }
+
+  /// Saves a waiting file. Returns false when that failed, and the file then
+  /// waits again.
+  Future<bool> saveFile(ChatAttachment attachment) async {
+    if (attachment.state != AttachmentState.waiting) return true;
+    attachment.state = AttachmentState.saving;
+    notifyListeners();
+
+    final File? file = await saveToDownloads(attachment.data!, attachment.name);
+    if (file == null) {
+      attachment.state = AttachmentState.waiting;
+    } else {
+      attachment
+        ..state = AttachmentState.ready
+        ..file = file
+        ..name = p.basename(file.path)
+        ..data = null;
+      _waitingFiles.remove(attachment);
+      if (kIsWeb) {
+        _downloadedFiles.add((
+          name: attachment.name,
+          size: attachment.size!,
+          senderId: attachment.senderId!,
+        ));
+      }
+    }
+    if (!_disposed) notifyListeners();
+    return file != null;
+  }
+
+  void discardFile(ChatAttachment attachment) {
+    if (attachment.state != AttachmentState.waiting) return;
+    _waitingFiles.remove(attachment);
+    _release(attachment, AttachmentState.discarded);
+  }
+
+  /// Shows that the file of [attachment] is gone from this device.
+  void fileDeleted(ChatAttachment attachment) =>
+      _release(attachment, AttachmentState.deleted);
+
+  /// Shows that the received file at [path] is gone, in the chat that still has it.
+  void fileDeletedAt(String path) {
+    for (final ChatEntry entry in messages) {
+      for (final ChatAttachment attachment in entry.attachments) {
+        if (!entry.sent && attachment.file?.path == path) {
+          fileDeleted(attachment);
+        }
+      }
+    }
+  }
+
+  void _release(ChatAttachment attachment, AttachmentState state) {
+    attachment
+      ..state = state
+      ..file = null
+      ..data = null
+      ..dropPreview();
+    notifyListeners();
   }
 
   /// Reads a file into the composer, unless [size] already rules it out.
@@ -194,37 +264,18 @@ class ChatStateController extends ChangeNotifier {
     return attachments.length < maxDraftFiles && used + size <= maxDraftBytes;
   }
 
-  /// Puts the time in front of the extension of [name], and a number after it
-  /// when another file in the draft was given the same name in that
-  /// millisecond.
+  /// Numbers [name] when the draft already has it, as in "notes (1).txt",
+  /// because the composer tells its files apart by name.
   String _uniqueName(String name) {
-    final String stem =
-        '${p.withoutExtension(name)}-${DateTime.now().millisecondsSinceEpoch}';
+    final String stem = p.basenameWithoutExtension(name);
     final String extension = p.extension(name);
-    String unique = '$stem$extension';
+    String candidate = name;
     for (int copy = 1;
-        attachments.any((DraftAttachment other) => other.$1 == unique);
+        attachments.any((DraftAttachment draft) => draft.$1 == candidate);
         copy++) {
-      unique = '$stem-$copy$extension';
+      candidate = '$stem ($copy)$extension';
     }
-    return unique;
-  }
-
-  /// Counts a file of [size] bytes against what the contact [peerId] can have
-  /// saved. Returns false when it does not fit.
-  bool _reserveAutoSave(String peerId, int size) {
-    final (:int files, :int bytes) = _autoSaved[peerId] ?? (files: 0, bytes: 0);
-    if (files >= maxAutoSavedFiles || bytes + size > maxAutoSavedBytes) {
-      return false;
-    }
-    _countAutoSave(peerId, files: 1, bytes: size);
-    return true;
-  }
-
-  void _countAutoSave(String peerId, {required int files, required int bytes}) {
-    final ({int files, int bytes}) used =
-        _autoSaved[peerId] ?? (files: 0, bytes: 0);
-    _autoSaved[peerId] = (files: used.files + files, bytes: used.bytes + bytes);
+    return candidate;
   }
 
   void _addEntry(ChatEntry entry) {
@@ -241,13 +292,28 @@ class ChatStateController extends ChangeNotifier {
   /// Shows [data] in the row of [attachment] when it is an image. The oldest
   /// previews give way once there are too many to keep in memory.
   void _showPreview(ChatAttachment attachment, Uint8List data) {
-    if (!isValidImageFormat(attachment.name)) return;
-    attachment.preview = Image.memory(
-      data,
+    if (!isImageName(attachment.name)) return;
+    attachment.preview = Image(
+      image: ResizeImage(
+        MemoryImage(data),
+        width: 800,
+        height: 800,
+        policy: ResizeImagePolicy.fit,
+      ),
       fit: BoxFit.contain,
-      cacheWidth: 800,
-      cacheHeight: 800,
       filterQuality: FilterQuality.medium,
+      // Close to the final height, so that the chat hardly moves once the image
+      // is decoded.
+      frameBuilder: (_, Widget child, int? frame, bool loaded) =>
+          loaded || frame != null ? child : const SizedBox(height: 200),
+      errorBuilder: (_, __, ___) {
+        // A peer can call anything an image. The name alone is shown then.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          attachment.dropPreview();
+          if (!_disposed) notifyListeners();
+        });
+        return const SizedBox.shrink();
+      },
     );
     attachment.previewBytes = data.length;
 
@@ -295,8 +361,9 @@ class ChatStateController extends ChangeNotifier {
       time: message.time(),
       sent: true,
       attachments: [
-        for (final (String name, _, :File? file) in sentAttachments)
-          ChatAttachment(name, file: file),
+        for (final (String name, Uint8List data, :File? file)
+            in sentAttachments)
+          ChatAttachment(name, file: file, size: data.length),
       ],
     );
     _addEntry(entry);
@@ -304,11 +371,9 @@ class ChatStateController extends ChangeNotifier {
         in sentAttachments.indexed) {
       _showPreview(entry.attachments[index], data);
     }
-    // Attachment names are unique.
-    attachments.removeWhere(
-      (DraftAttachment attachment) => sentAttachments
-          .any((DraftAttachment sent) => sent.$1 == attachment.$1),
-    );
+    // Compares the content too, because the user can have removed a file during
+    // the send and attached another one under its name.
+    attachments.removeWhere(sentAttachments.contains);
     final String current = messageInput.text;
     if (sentText.isNotEmpty && current.startsWith(sentText)) {
       final String rest = current.substring(sentText.length);
@@ -320,20 +385,6 @@ class ChatStateController extends ChangeNotifier {
     notifyListeners();
   }
 
-  bool isValidImageFormat(String fileName) {
-    const validExtensions = [
-      'jpg',
-      'jpeg',
-      'png',
-      'gif',
-      'bmp',
-      'webp',
-      'tiff'
-    ];
-    final extension = fileName.split('.').last.toLowerCase();
-    return validExtensions.contains(extension);
-  }
-
   void removeAttachment(String name) {
     attachments.removeWhere((attachment) => attachment.$1 == name);
     notifyListeners();
@@ -341,6 +392,7 @@ class ChatStateController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _calls.removeListener(_followCalls);
     super.dispose();
   }

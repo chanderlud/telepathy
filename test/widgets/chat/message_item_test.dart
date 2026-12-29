@@ -25,6 +25,8 @@ Widget _message(String text, {required bool isSender}) {
     isSender: isSender,
     onShowAttachmentMenu: (_, __) {},
     onShowImagePreview: (_) {},
+    onSaveFile: (_) {},
+    onDiscardFile: (_) {},
   );
 }
 
@@ -96,13 +98,15 @@ void main() {
         isSender: true,
         onShowAttachmentMenu: (_, __) {},
         onShowImagePreview: (_) {},
+        onSaveFile: (_) {},
+        onDiscardFile: (_) {},
       ),
       size: const Size(400, 600),
     );
 
-    expect(find.text('Attachment: Protokoll März.pdf'), findsOneWidget);
+    expect(find.text('Protokoll März.pdf'), findsOneWidget);
     expect(find.byType(TpSelectableText), findsNothing);
-    expect(find.text('14:06'), findsNothing);
+    expect(find.text('14:06'), findsOneWidget, reason: 'on the card');
   });
 
   testWidgets(

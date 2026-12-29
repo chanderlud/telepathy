@@ -1,6 +1,6 @@
-Chat.svg, Close.svg, CheckCircle.svg, ErrorCircle.svg, and Warning.svg are
-adapted from Lucide (https://lucide.dev), restyled to match this icon set
-(2.5 px stroke, white).
+Chat.svg, Close.svg, CheckCircle.svg, ErrorCircle.svg, File.svg, Image.svg, and
+Warning.svg are adapted from Lucide (https://lucide.dev), restyled to match this
+icon set (2.5 px stroke, white).
 
 ISC License
 

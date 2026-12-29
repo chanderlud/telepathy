@@ -176,13 +176,29 @@ Future<bool> acceptCallPrompt(
 }
 
 Future<bool> unsavedConfirmation(BuildContext context) async {
-  bool? result = await showTpDialog<bool>(
+  return confirm(
+    context,
+    title: 'Unsaved Changes',
+    message: 'You have unsaved changes. Are you sure you want to leave?',
+    action: 'Leave',
+  );
+}
+
+/// Asks before going on with [action]. Returns false when the user cancels or
+/// dismisses the question.
+Future<bool> confirm(
+  BuildContext context, {
+  required String title,
+  required String message,
+  required String action,
+  TpButtonVariant variant = TpButtonVariant.primary,
+}) async {
+  final bool? result = await showTpDialog<bool>(
     context: context,
     builder: (BuildContext dialogContext) {
       return TpDialog(
-        title: const Text('Unsaved Changes'),
-        content: const Text(
-            'You have unsaved changes. Are you sure you want to leave?'),
+        title: Text(title),
+        content: Text(message),
         actions: [
           TpButton(
             label: 'Cancel',
@@ -190,7 +206,8 @@ Future<bool> unsavedConfirmation(BuildContext context) async {
             onPressed: () => Navigator.of(dialogContext).pop(false),
           ),
           TpButton(
-            label: 'Leave',
+            label: action,
+            variant: variant,
             onPressed: () => Navigator.of(dialogContext).pop(true),
           ),
         ],

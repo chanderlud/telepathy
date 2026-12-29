@@ -16,6 +16,9 @@ enum TpButtonVariant {
 
   /// Danger fill, white label. Destructive actions.
   danger,
+
+  /// No fill, danger label. Destructive actions beside a more likely one.
+  dangerGhost,
 }
 
 /// A text button, 32 px tall on desktop with 48 px tap targets on touch
@@ -26,6 +29,7 @@ class TpButton extends StatelessWidget {
     super.key,
     required this.label,
     required this.onPressed,
+    this.semanticLabel,
     this.variant = TpButtonVariant.primary,
     this.width,
     this.height,
@@ -37,6 +41,10 @@ class TpButton extends StatelessWidget {
   });
 
   final String label;
+
+  /// Read by assistive technology in place of [label], when the text alone does
+  /// not say what the button acts on.
+  final String? semanticLabel;
 
   /// Null disables the button.
   final VoidCallback? onPressed;
@@ -61,7 +69,8 @@ class TpButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = context.tp;
     final double adjust = (density ?? TpDensity.platformDefault).adjustment;
-    final bool ghost = variant == TpButtonVariant.ghost;
+    final bool ghost = variant == TpButtonVariant.ghost ||
+        variant == TpButtonVariant.dangerGhost;
     final bool enabled = onPressed != null;
     final EdgeInsets basePadding = switch ((ghost, icon != null)) {
       (true, false) => const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -81,11 +90,14 @@ class TpButton extends StatelessWidget {
     final Color foreground = !enabled && disabledColor == null
         ? theme.colors.textMuted
         : ghost
-            ? theme.colors.accentText
+            ? (variant == TpButtonVariant.dangerGhost
+                ? theme.colors.dangerText
+                : theme.colors.accentText)
             : theme.colors.onAccent;
 
     Widget label = Text(
       this.label,
+      semanticsLabel: semanticLabel,
       textAlign: TextAlign.center,
       style: theme.type.strong.copyWith(color: foreground),
     );
@@ -161,7 +173,8 @@ class TpButton extends StatelessWidget {
     required BorderRadius radius,
   }) {
     final TpColors colors = theme.colors;
-    final bool ghost = variant == TpButtonVariant.ghost;
+    final bool dangerGhost = variant == TpButtonVariant.dangerGhost;
+    final bool ghost = variant == TpButtonVariant.ghost || dangerGhost;
     if (!enabled) {
       return BoxDecoration(
         color: disabledColor ?? (ghost ? null : colors.bgRaised),
@@ -172,11 +185,14 @@ class TpButton extends StatelessWidget {
       );
     }
     if (ghost) {
+      final Color hover =
+          dangerGhost ? danger.withValues(alpha: 0.16) : colors.accentSoft;
+      final Color edge =
+          dangerGhost ? danger.withValues(alpha: 0.6) : colors.accentBorder;
       return BoxDecoration(
-        color: active ? colors.accentSoft : colors.transparent,
+        color: active ? hover : colors.transparent,
         borderRadius: radius,
-        border: Border.all(
-            color: active ? colors.accentBorder : colors.transparent),
+        border: Border.all(color: active ? edge : colors.transparent),
       );
     }
     final Color fill = variant == TpButtonVariant.danger

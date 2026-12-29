@@ -26,11 +26,16 @@ class _TelepathyAppState extends State<TelepathyApp>
   static const Duration _maxSaveTime = Duration(seconds: 3);
 
   bool _isClosing = false;
+  late final ChatStateController _chat;
+  late bool _chatActive;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _chat = context.read<ChatStateController>();
+    _chatActive = _chat.active;
+    _chat.addListener(_remindOfWaitingFiles);
     if (isDesktopPlatform) {
       windowManager.addListener(this);
       unawaited(_initWindow());
@@ -121,9 +126,27 @@ class _TelepathyAppState extends State<TelepathyApp>
     context.read<InterfaceController>().saveNow();
   }
 
+  /// The end of a call clears the chat, and with it the way to save its files.
+  void _remindOfWaitingFiles() {
+    final bool ended = _chatActive && !_chat.active;
+    _chatActive = _chat.active;
+    final int waiting = _chat.waitingFiles.length;
+    final BuildContext? context = navigatorKey.currentContext;
+    if (!ended || waiting == 0 || context == null) return;
+
+    TpToast.show(
+      context,
+      waiting == 1
+          ? '1 file is waiting in Settings, under Received Files.'
+          : '$waiting files are waiting in Settings, under Received Files.',
+      duration: const Duration(seconds: 6),
+    );
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _chat.removeListener(_remindOfWaitingFiles);
     if (isDesktopPlatform) {
       windowManager.removeListener(this);
     }

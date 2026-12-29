@@ -14,6 +14,8 @@ import 'package:telepathy/widgets/chat/chat_widget.dart';
 
 import '../../support/fake_contact.dart';
 import '../home/support/layout_harness.dart';
+import 'support/fake_chat_message.dart';
+import 'support/received_chat.dart';
 
 /// A 1 x 1 PNG; the preview is sized explicitly, so its pixels don't matter.
 final Uint8List _png = base64Decode(
@@ -22,10 +24,9 @@ final Uint8List _png = base64Decode(
 const String _photo = 'harbour-sunset-2026-12-04.png';
 const String _notes = 'design-review-notes-ü.pdf';
 
-/// Pumps a direct call with Ada whose chat holds a photo and a document. The
-/// document exists only in memory unless [savedNotes] is given.
+/// Pumps a direct call with Ada whose chat holds a saved photo and document.
 Future<ChatStateController> _pumpChat(WidgetTester tester,
-    {Harness? harness, File? savedNotes}) async {
+    {Harness? harness}) async {
   harness ??= await Harness.create();
   final ada = FakeContact(id: 'ada-lovelace', contactNickname: 'Ada Lovelace');
   harness.addContact(ada);
@@ -39,9 +40,11 @@ Future<ChatStateController> _pumpChat(WidgetTester tester,
     time: '18:42',
     sent: false,
     attachments: [
-      ChatAttachment(_photo)
+      ChatAttachment(_photo,
+          file: File('/home/ada/Downloads/Telepathy/$_photo'))
         ..preview = Image.memory(_png, width: 320, height: 180),
-      ChatAttachment(_notes, file: savedNotes),
+      ChatAttachment(_notes,
+          file: File('/home/ada/Downloads/Telepathy/$_notes')),
     ],
   ));
   // Starting the call activates the chat, which rebuilds the message list.
@@ -100,13 +103,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
 
-    final Finder messages = find.textContaining('the view from the pier');
-    expect(messages.hitTestable(), findsOneWidget,
+    expect(tester.getSize(find.byType(ListView).last).height, greaterThan(200),
         reason: 'the conversation keeps some of the panel');
     expect(find.bySemanticsLabel('Send message').hitTestable(), findsOneWidget);
 
     final Finder last = find.bySemanticsLabel(
-        RegExp('Remove attachment Hafenrundfahrt Hamburg, Speicherstadt 50-'));
+        'Remove attachment Hafenrundfahrt Hamburg, Speicherstadt 50.jpg');
     await tester.ensureVisible(last);
     await tester.pumpAndSettle();
     await tester.tap(last);
@@ -121,7 +123,7 @@ void main() {
 
     // The menu opens on press, before the button is released.
     final TestGesture gesture = await tester.startGesture(
-        tester.getCenter(find.text('Attachment: $_notes')),
+        tester.getCenter(find.text(_notes)),
         kind: PointerDeviceKind.mouse,
         buttons: kSecondaryMouseButton);
     await tester.pumpAndSettle();
@@ -141,38 +143,28 @@ void main() {
     expect(find.text('Copy'), findsOneWidget);
     expect(find.bySemanticsLabel('Attachment preview'), findsNothing,
         reason: 'a right-click opens the menu, not the preview');
-  });
+  }, variant: TargetPlatformVariant.desktop());
 
-  testWidgets(
-      'an attachment held only in memory offers no copy or folder action',
+  testWidgets('a pasted picture that was sent has no menu',
       (WidgetTester tester) async {
-    await _pumpChat(tester);
-    expect(
-        tester
-            .getSemantics(find.text('Attachment: $_notes'))
-            .getSemanticsData()
-            .flagsCollection
-            .isButton,
-        isFalse,
-        reason: 'a press does nothing');
-
-    await tester.tap(find.text('Attachment: $_notes'),
-        buttons: kSecondaryMouseButton);
+    final ChatStateController chat = await _pumpChat(tester);
+    chat.messageSent(FakeChatMessage(text: 'Look', time: '18:43'),
+        sentText: 'Look',
+        sentAttachments: <DraftAttachment>[('image.png', _png, file: null)]);
     await tester.pumpAndSettle();
 
-    expect(tester.widget<TpMenuItem>(_menuRow('Copy')).onPressed, isNull);
-    expect(find.text('View in Folder'), findsNothing);
-    expect(find.byType(TpMenuDivider), findsNothing);
-  });
+    await tester.tap(find.text('image.png'), buttons: kSecondaryMouseButton);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(TpMenuItem), findsNothing);
+  }, variant: TargetPlatformVariant.desktop());
 
   testWidgets(
       'a saved attachment can be copied or shown in its folder, and Copy '
       'hands the file to the clipboard', (WidgetTester tester) async {
-    await _pumpChat(tester,
-        savedNotes: File('/home/ada/Downloads/Telepathy/$_notes'));
+    await _pumpChat(tester);
 
-    await tester.tap(find.text('Attachment: $_notes'),
-        buttons: kSecondaryMouseButton);
+    await tester.tap(find.text(_notes), buttons: kSecondaryMouseButton);
     await tester.pumpAndSettle();
     expect(tester.widget<TpMenuItem>(_menuRow('Copy')).onPressed, isNotNull);
     expect(tester.widget<TpMenuItem>(_menuRow('View in Folder')).onPressed,
@@ -192,7 +184,7 @@ void main() {
             .map((Log log) => log.message)
             .where((String m) => m.startsWith('Copying attachment')),
         hasLength(1));
-  });
+  }, variant: TargetPlatformVariant.desktop());
 
   testWidgets('typing a message and pressing Enter sends it to the contact',
       (WidgetTester tester) async {
@@ -249,5 +241,65 @@ void main() {
             isButton: true,
             isEnabled: true,
             hasEnabledState: true));
+  });
+
+  testWidgets('a picked file can be removed from the composer by touch',
+      (WidgetTester tester) async {
+    final ChatStateController chat = await _pumpChat(tester);
+    await chat.addAttachment(
+        'contract.pdf', () => Stream.value(utf8.encode('signed')),
+        generation: chat.callGeneration);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.bySemanticsLabel('Remove attachment contract.pdf'));
+    await tester.pumpAndSettle();
+    expect(chat.attachments, isEmpty);
+    expect(find.text('contract.pdf'), findsNothing);
+  });
+
+  testWidgets(
+      'the chat follows new messages, but not while the user reads old ones',
+      (WidgetTester tester) async {
+    final ChatStateController chat = await _pumpChat(tester);
+    Future<void> receive(String text) async {
+      chat.messageReceived(receivedChat(text: text, peerId: 'ada-lovelace'));
+      await tester.pumpAndSettle();
+    }
+
+    for (int i = 0; i < 30; i++) {
+      await receive('message $i');
+    }
+    expect(find.text('message 29'), findsOneWidget);
+
+    // A trackpad scrolls by a few pixels at a time.
+    final ScrollPosition position = tester
+        .state<ScrollableState>(find
+            .descendant(
+                of: find.byType(ListView).last,
+                matching: find.byType(Scrollable))
+            .first)
+        .position;
+    final double newest = position.pixels;
+    expect(newest, position.maxScrollExtent);
+    final TestPointer trackpad = TestPointer(1, PointerDeviceKind.mouse)
+      ..hover(tester.getCenter(find.byType(ListView).last));
+    for (int i = 0; i < 10; i++) {
+      await tester.sendEventToBinding(trackpad.scroll(const Offset(0, -3)));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(position.pixels, newest - 30);
+
+    await tester.drag(find.byType(ListView).last, const Offset(0, 600));
+    await tester.pumpAndSettle();
+    final double reading = position.pixels;
+    await receive('message 30');
+    expect(position.pixels, reading);
+    expect(position.extentAfter, greaterThan(500));
+
+    // Back at the newest message, the chat follows again.
+    position.jumpTo(position.maxScrollExtent);
+    await receive('message 31');
+    expect(position.extentAfter, 0);
   });
 }

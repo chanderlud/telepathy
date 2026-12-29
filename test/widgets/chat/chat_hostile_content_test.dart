@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/chat_controller.dart';
 import 'package:telepathy/ui/ui.dart';
+import 'package:telepathy/widgets/chat/file_row.dart';
 
 import '../../support/control_finders.dart';
 import '../../support/downloads_directory.dart';
@@ -53,8 +54,8 @@ void main() {
           listen: false);
 
       for (final MapEntry(key: what, value: text) in texts.entries) {
-        await tester.runAsync(() => chat.messageReceived(
-            receivedChat(text: text, callId: harness.stateController.callId!)));
+        chat.messageReceived(
+            receivedChat(text: text, callId: harness.stateController.callId!));
         await tester.pump();
         expect(tester.takeException(), isNull, reason: what);
       }
@@ -104,21 +105,28 @@ void main() {
         '.',
       ];
 
-      // Received files are saved, and their rows show the saved names.
-      await tester.runAsync(() => chat.messageReceived(receivedChat(
-            text: '',
-            callId: harness.stateController.callId!,
-            attachments: <(String, Uint8List)>[
-              for (final String name in names) (name, Uint8List(3)),
-            ],
-          )));
+      chat.messageReceived(receivedChat(
+        text: '',
+        callId: harness.stateController.callId!,
+        attachments: <(String, Uint8List)>[
+          for (final String name in names) (name, Uint8List(3)),
+        ],
+      ));
       await tester.pump();
+      expect(tester.takeException(), isNull);
+      // Rows of saved files show the names they were saved under.
+      await tester
+          .runAsync(() => Future.wait(chat.waitingFiles.map(chat.saveFile)));
+      await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       expect(downloads.savedNames, hasLength(names.length));
       for (final String saved in downloads.savedNames) {
         expect(saved, isNot(contains('/')));
         expect(saved, isNot(contains('\u202E')));
-        expect(find.text('Attachment: $saved'), findsOneWidget);
+        expect(
+            find.byWidgetPredicate(
+                (Widget row) => row is FileRow && row.name == saved),
+            findsOneWidget);
       }
 
       // Files in the draft keep the names the user gave them.

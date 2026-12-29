@@ -12,6 +12,8 @@ up. Every peer uses the same Compose relay and DNS server as the system tests
 | `test_native_cli_calls_browser` | `telepathy-cli` calls the browser | the browser answers through the accept dialog, its microphone audio reaches the CLI, chat from the CLI, hang-up reaches the browser |
 | `test_a_call_whose_prompt_fails_to_open_is_declined` | the CLI calls a browser that cannot load its ringing sound | the CLI hears a decline, and the browser can still call back |
 | `test_browser_calls_browser` | two browser profiles | the call connects in both pages, chat in both directions, hang-up ends both |
+| `test_two_tabs_of_one_browser_call_each_other` | two tabs of one browser, each on its own profile | the call connects, chat and hang-up reach the other tab, and neither tab receives the other's events |
+| `test_a_file_is_attached_sent_and_saved` | two browser profiles | a picked file is sent, and the other browser downloads the same bytes once its user saves it |
 | `test_declined_call_releases_the_microphone` | browser calls the CLI, which declines | the microphone track the call opened ends |
 | `test_hanging_up_while_ringing_releases_the_microphone` | browser calls the CLI and hangs up first | the track ends |
 | `test_caller_leaving_during_setup_releases_the_microphone` | the CLI stops its session while the browser opens its microphone | the track ends |

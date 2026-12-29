@@ -30,6 +30,8 @@ class SettingsMenu extends StatelessWidget {
         const SizedBox(height: 12),
         _buildItem(context, SettingsSection.networking, 'Networking'),
         const SizedBox(height: 12),
+        _buildItem(context, SettingsSection.receivedFiles, 'Received Files'),
+        const SizedBox(height: 12),
         _buildItem(context, SettingsSection.logs, 'View Log'),
         if (showOverlayItem) ...[
           const SizedBox(height: 12),

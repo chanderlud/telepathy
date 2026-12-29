@@ -536,11 +536,11 @@ void main() {
         final Rect box = tester.getRect(find.byType(TpButton));
         final Rect icon = tester.getRect(find.byType(TpIcon));
         final Rect label = tester.getRect(find.text('Paste'));
+        final bool ghost = variant == TpButtonVariant.ghost ||
+            variant == TpButtonVariant.dangerGhost;
         expect(label.left - icon.right, 8);
-        expect(
-            icon.left - box.left, variant == TpButtonVariant.ghost ? 12 : 16);
-        expect(box.right - label.right,
-            variant == TpButtonVariant.ghost ? 16 : 24);
+        expect(icon.left - box.left, ghost ? 12 : 16);
+        expect(box.right - label.right, ghost ? 16 : 24);
       }
     }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
