@@ -43,6 +43,8 @@ Both peers dial each other at the same time, producing two connections. Resoluti
 ### Deferred Candidate
 When an existing session is kept over an incoming replacement connection, the replacement parks as a candidate until the predecessor session finishes, then promotes. While parked, it may establish transport and retain one received protocol message, but it must not negotiate that message until promotion.
 
+A candidate challenges the session it waits behind. A peer dials only while it has no session, so a candidate behind a connection that stays silent comes from a peer that has lost that connection, for example because its app was killed and started again. When the peer has been silent on the session's connection for eight seconds, counted from its last datagram, the connection is closed and the candidate takes over. A datagram after the challenge answers it for good, as after two dials that crossed.
+
 Candidate cancellation must interrupt every parked network wait so manager reset and shutdown can complete even if the replacement peer never finishes stream bootstrap.
 
 ## Call Lifecycle
