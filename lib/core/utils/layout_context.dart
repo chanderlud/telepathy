@@ -15,7 +15,7 @@ extension LayoutContext on BuildContext {
   /// would change under the text field it is for.
   bool get isShortWide {
     final Size window = MediaQuery.sizeOf(this);
-    return window.width >= AppConstants.wideLayoutBreakpoint &&
+    return window.width >= AppConstants.sideBySideMinWidth &&
         window.height < AppConstants.shortHeightBreakpoint;
   }
 

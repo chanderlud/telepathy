@@ -15,12 +15,14 @@ import '../../support/fake_contact.dart';
 import '../chat/support/received_chat.dart';
 import 'support/layout_harness.dart';
 
-/// Phones in landscape, with the height their keyboard takes.
+/// Phones in landscape and a tablet that is as low, with the height their
+/// keyboard takes.
 const List<({Size window, double keyboard})> _phones =
     <({Size window, double keyboard})>[
   (window: Size(915, 411), keyboard: 261),
   (window: Size(844, 390), keyboard: 220),
   (window: Size(640, 360), keyboard: 200),
+  (window: Size(1024, 580), keyboard: 300),
 ];
 
 void main() {
@@ -105,10 +107,23 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Contact'));
       await tester.pumpAndSettle();
+      await tester.tap(textFieldLabelled('Peer ID'));
+      await tester.pumpAndSettle();
       await openKeyboard(tester, keyboard);
 
       expect(tester.getRect(find.byType(ContactsList)), contacts,
           reason: 'the page behind the dialog stays as it was');
+      final Rect focused = tester.getRect(find.descendant(
+          of: textFieldLabelled('Peer ID'),
+          matching: find.byType(EditableText),
+          matchRoot: true));
+      final Rect dialog = tester.getRect(find
+          .descendant(
+              of: find.byType(TpDialog), matching: find.byType(TpSurface))
+          .first);
+      expect(dialog.bottom, lessThanOrEqualTo(window.height - keyboard));
+      expect(focused.bottom, lessThanOrEqualTo(dialog.bottom),
+          reason: 'the field that had the focus follows the keyboard');
       for (final String label in <String>['Nickname', 'Peer ID']) {
         final Finder field = textFieldLabelled(label);
         await tester.showKeyboard(field);
@@ -146,6 +161,33 @@ void main() {
           reason: 'the time of the call is cut off');
     }, variant: onAPhone);
   }
+
+  testWidgets('the smallest phone scrolls the sliders and types above them',
+      (WidgetTester tester) async {
+    harness.startCallWith(alice);
+    await pumpPhone(tester, const Size(533, 320));
+    expect(find.byType(TpSlider).hitTestable(), findsAtLeastNWidgets(2));
+    expect(find.bySemanticsLabel('Settings').hitTestable(), findsOneWidget);
+
+    await tester.tap(find.bySemanticsLabel('Chat'));
+    await tester.pumpAndSettle();
+    await openKeyboard(tester, 170);
+    expect(messageField.hitTestable(), findsOneWidget);
+  }, variant: onAPhone);
+
+  testWidgets('the session manager gives its name up before the heading is cut',
+      (WidgetTester tester) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    harness.stateController.setSessionManager(ManagerState.active);
+    await pumpPhone(tester, const Size(915, 411));
+
+    final RenderParagraph heading = tester.renderObject(find.text('Contacts'));
+    expect(heading.didExceedMaxLines, isFalse);
+    expect(heading.size.width,
+        greaterThanOrEqualTo(heading.getMaxIntrinsicWidth(double.infinity)));
+    expect(find.text('Session Manager'), findsNothing);
+  }, variant: onAPhone);
 
   testWidgets('the contacts fill their column with rows of the usual height',
       (WidgetTester tester) async {

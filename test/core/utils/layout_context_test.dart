@@ -60,9 +60,9 @@ void main() {
       return short;
     }
 
-    expect(await isShortWide(const Size(600, 539.5)), isTrue);
-    expect(await isShortWide(const Size(600, 540)), isFalse);
-    expect(await isShortWide(const Size(599.5, 360)), isFalse);
+    expect(await isShortWide(const Size(520, 599.5)), isTrue);
+    expect(await isShortWide(const Size(520, 600)), isFalse);
+    expect(await isShortWide(const Size(519.5, 360)), isFalse);
     expect(await isShortWide(const Size(1280, 800), keyboard: 400), isFalse,
         reason: 'a tablet keeps its layout under the keyboard');
   });
