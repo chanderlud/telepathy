@@ -62,6 +62,26 @@ void main() {
     expect(await second.readAsString(), 'received');
   });
 
+  test('the saved files are listed newest first, without folder metadata',
+      () async {
+    expect(await listSavedFiles(), isEmpty,
+        reason: 'nothing was saved, so there is no folder yet');
+
+    final File? older = await saveToDownloads(received, 'minutes.pdf');
+    await saveToDownloads(received, 'pier.png');
+    await older!.setLastModified(DateTime(2026, 12, 1));
+    await File(p.join(downloads.telepathy.path, '.DS_Store')).create();
+    await Directory(p.join(downloads.telepathy.path, 'Old')).create();
+
+    expect([
+      for (final (:File file, :int size, savedAt: _) in await listSavedFiles())
+        (p.basename(file.path), size),
+    ], [
+      ('pier.png', received.length),
+      ('minutes.pdf', received.length)
+    ]);
+  });
+
   test('a name too long for the file system is shortened and saved', () async {
     final File? saved =
         await saveToDownloads(received, '${'budget-' * 600}.pdf');

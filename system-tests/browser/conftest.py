@@ -187,15 +187,19 @@ async def open_app(
     web_url: str,
     discovery: Discovery,
     artifact_dir: Callable[[], Path],
-) -> AsyncIterator[Callable[[str], Awaitable[WebApp]]]:
-    """Opens the app in a fresh browser profile (its own storage and identity)."""
+) -> AsyncIterator[Callable[..., Awaitable[WebApp]]]:
+    """Opens the app in a fresh browser profile (its own storage and identity), or in
+    another tab of the profile that `beside` runs in."""
     apps: list[WebApp] = []
 
-    async def open_one(name: str) -> WebApp:
-        context = await browser.new_context(
-            permissions=ALL_PERMISSIONS,
-            viewport={"width": 1280, "height": 800},
-        )
+    async def open_one(name: str, beside: WebApp | None = None) -> WebApp:
+        if beside is None:
+            context = await browser.new_context(
+                permissions=ALL_PERMISSIONS,
+                viewport={"width": 1280, "height": 800},
+            )
+        else:
+            context = beside.context
         try:
             app = await WebApp.launch(
                 name,
@@ -204,7 +208,7 @@ async def open_app(
                 network_settings(discovery.relay_url, discovery.pkarr_relay),
             )
         except BaseException:
-            page = context.pages[0] if context.pages else None
+            page = context.pages[-1] if context.pages else None
             if page is not None:
                 await _save_page(artifact_dir(), name, page, [])
             await context.close()

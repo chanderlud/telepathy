@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 
-from playwright.async_api import BrowserContext, Page, expect
+from playwright.async_api import BrowserContext, Download, Page, expect
 
 APP_START_TIMEOUT_MS = 90_000
 NETWORK_TIMEOUT_MS = 60_000
@@ -97,11 +98,11 @@ class WebApp:
         )
 
     async def own_peer_id(self) -> str:
-        """Copies the active profile's peer ID from settings, as a user would."""
+        """Copies the newest profile's peer ID from settings, as a user would."""
         page = self.page
         await page.get_by_role("button", name="Settings").click()
         await page.get_by_role("button", name="Profiles").click()
-        await page.get_by_role("button", name="Copy Peer ID").first.click()
+        await page.get_by_role("button", name="Copy Peer ID").last.click()
         peer_id = ""
         for _ in range(50):
             peer_id = (await page.evaluate("navigator.clipboard.readText()")).strip()
@@ -112,6 +113,21 @@ class WebApp:
         if not re.fullmatch(r"[0-9a-f]{64}", peer_id):
             raise AssertionError(f"{self.name}: unexpected peer ID on the clipboard: {peer_id!r}")
         return peer_id
+
+    async def switch_to_new_profile(self, name: str) -> None:
+        page = self.page
+        await page.get_by_role("button", name="Settings").click()
+        await page.get_by_role("button", name="Profiles").click()
+        await page.get_by_role("button", name="Create Profile").click()
+        await self._type_into(page.get_by_role("textbox", name="Name"), name)
+        await page.get_by_role("button", name="Create", exact=True).click()
+        await page.get_by_role("button", name="Set Active").click()
+        # The new profile is listed last, so its button turns once it is active.
+        await expect(
+            page.get_by_role("button", name=re.compile("^(Set )?Active$")).last
+        ).to_have_accessible_name("Active", timeout=NETWORK_TIMEOUT_MS)
+        await page.get_by_role("button", name="Close Settings").click()
+        await self.wait_for_manager_active()
 
     async def add_contact(self, nickname: str, peer_id: str) -> None:
         page = self.page
@@ -164,6 +180,8 @@ class WebApp:
         Flutter overwrites keystrokes that land before it attaches its editing state.
         Nothing in the DOM marks that moment, so retype until the text is there.
         """
+        # Flutter drops text typed into a tab behind another one.
+        await self.page.bring_to_front()
         await field.click()
         await expect(field).to_be_focused(timeout=UI_TIMEOUT_MS)
         for _ in range(3):
@@ -224,6 +242,21 @@ class WebApp:
     async def send_chat(self, text: str) -> None:
         await self._type_into(self.chat_box(), text)
         await self.page.get_by_role("button", name="Send message").click()
+
+    async def attach_file(self, path: Path) -> None:
+        async with self.page.expect_file_chooser() as chooser:
+            await self.page.get_by_role("button", name="Attach file").click()
+        await (await chooser.value).set_files(path)
+        remove = self.page.get_by_role("button", name=f"Remove attachment {path.name}")
+        await expect(remove).to_be_visible(timeout=UI_TIMEOUT_MS)
+
+    async def save_file(self, stem: str) -> Download:
+        """Accepts the received file whose name starts with `stem`."""
+        save = self.page.get_by_role("button", name=re.compile(f"^Save {re.escape(stem)}"))
+        await expect(save).to_be_visible(timeout=NETWORK_TIMEOUT_MS)
+        async with self.page.expect_download() as download:
+            await save.click()
+        return await download.value
 
     async def expect_chat(self, text: str) -> None:
         await expect(self.page.get_by_text(text)).to_be_visible(timeout=NETWORK_TIMEOUT_MS)

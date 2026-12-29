@@ -105,8 +105,7 @@ class HomePage extends StatelessWidget {
                           const Flexible(
                               fit: FlexFit.loose,
                               child: TpSurface(
-                                  padding: EdgeInsets.only(
-                                      left: 10, right: 10, top: 5, bottom: 10),
+                                  padding: EdgeInsets.only(top: 5, bottom: 10),
                                   child: ChatWidget()))
                         ])),
                   ],
@@ -140,8 +139,7 @@ class HomePage extends StatelessWidget {
                     HomeTab(
                       tab: TpTab(icon: TpIcons.chat, label: 'Chat'),
                       child: Padding(
-                          padding: EdgeInsets.only(
-                              left: 10, right: 10, top: 5, bottom: 10),
+                          padding: EdgeInsets.only(top: 5, bottom: 10),
                           child: ChatWidget()),
                     ),
                   ])

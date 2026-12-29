@@ -3,17 +3,15 @@
 @TestOn('chrome')
 library;
 
-import 'dart:async';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 import 'dart:typed_data';
 
-import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/controllers/chat_controller.dart';
 import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/models/index.dart';
-import 'package:telepathy/widgets/chat/attachment_menu.dart';
+import 'package:telepathy/widgets/chat/message_item.dart';
 import 'package:web/web.dart' as web;
 
 import '../../support/fake_contact.dart';
@@ -44,39 +42,44 @@ void main() {
     calls.handleConnectedEvent();
   });
 
+  /// Receives a file and accepts it, which hands it to the browser.
   Future<ChatAttachment> receive(WidgetTester tester, String name) async {
-    await chat.messageReceived(receivedChat(
+    chat.messageReceived(receivedChat(
       text: 'The notes',
       time: '09:41',
       attachments: [
         (name, Uint8List.fromList(const [1, 2, 3]))
       ],
     ));
-    return chat.messages.last.attachments.single;
+    final ChatAttachment attachment = chat.messages.last.attachments.single;
+    await chat.saveFile(attachment);
+    return attachment;
   }
 
-  Future<void> openMenu(WidgetTester tester, ChatAttachment attachment) async {
-    await pumpPageInShell(tester, const SizedBox.expand());
-    unawaited(showChatAttachmentMenu(
-      tester.element(find.byType(TestPage)),
-      globalPosition: const Offset(240, 180),
-      file: attachment.file,
-    ));
-    await tester.pumpAndSettle();
-  }
-
-  final Finder downloaded = find.textContaining('downloaded');
-
-  testWidgets('a download the browser took is called downloaded',
+  testWidgets(
+      'a download the browser took is called downloaded, without a menu',
       (WidgetTester tester) async {
     final ChatAttachment attachment = await receive(tester, 'notes.txt');
 
-    expect(attachment.notSaved, isFalse);
-    await openMenu(tester, attachment);
-    expect(downloaded, findsOneWidget);
+    expect(attachment.state, AttachmentState.ready);
+    expect(chat.downloadedFiles,
+        [(name: 'notes.txt', size: 3, senderId: 'peer-ada')]);
+    await pumpPageInShell(
+      tester,
+      MessageItem(
+        entry: chat.messages.last,
+        isSender: false,
+        onShowAttachmentMenu: (_, __) => fail('the browser keeps the file'),
+        onShowImagePreview: (_) {},
+        onSaveFile: (_) {},
+        onDiscardFile: (_) {},
+      ),
+    );
+    expect(find.textContaining('Downloaded'), findsOneWidget);
+    await tester.tap(find.text('notes.txt'), warnIfMissed: false);
   });
 
-  testWidgets('a download the browser refused is not saved',
+  testWidgets('a download the browser refused waits for another try',
       (WidgetTester tester) async {
     final JSObject urls = web.window['URL'];
     final JSAny? createObjectURL = urls['createObjectURL'];
@@ -86,9 +89,8 @@ void main() {
 
     final ChatAttachment attachment = await receive(tester, 'notes.txt');
 
-    expect(attachment.notSaved, isTrue);
-    await openMenu(tester, attachment);
-    expect(find.text('Copy'), findsOneWidget);
-    expect(downloaded, findsNothing);
+    expect(attachment.state, AttachmentState.waiting);
+    expect(chat.downloadedFiles, isEmpty);
+    expect(attachment.file, isNull);
   });
 }

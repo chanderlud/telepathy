@@ -54,11 +54,12 @@ Nothing limited how much one contact could have saved.
   is taken. Checking first and writing later would let two saves pick one name.
 - A failed write deletes the partial file. The log holds the system error, because the path
   contains the peer's name.
-- Each contact can have 200 files and 512 MiB saved while the app runs. The amount is reserved
-  before the first `await`, since messages overlap, and it outlasts the call. A save that fails returns
-  its share to the contact it was for, which may no longer be the one on screen.
+- Nothing is written until the user saves the file. Until then it waits in memory, and each contact
+  can have 200 files and 128 MiB waiting. Waiting files outlast the call, so a contact cannot call
+  again to start over, and a file is not lost when the other side hangs up. A save that fails leaves
+  the file waiting for another try.
 - On the web `saveToDownloads` returns a file that only names the download, so a failed one is told apart
-  and shown as "Not saved".
+  and keeps waiting.
 - Previews are limited to 50 and 64 MiB. Each keeps the whole image file it was decoded from.
 
 ## Tests

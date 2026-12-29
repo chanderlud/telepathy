@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/core/utils/io_shim.dart';
@@ -22,9 +23,30 @@ class ChatEntry {
   final List<ChatAttachment> attachments;
 }
 
+enum AttachmentState {
+  /// Sent from this device, or received and saved on it.
+  ready,
+
+  /// Received and held in memory until the user saves or discards it.
+  waiting,
+  saving,
+
+  /// Not kept, because too much from its sender was waiting already.
+  refused,
+  discarded,
+  deleted,
+}
+
 /// A file attached to a message, as its row shows it.
 class ChatAttachment {
-  ChatAttachment(this.name, {this.file, this.notSaved = false});
+  ChatAttachment(
+    this.name, {
+    this.file,
+    this.size,
+    this.data,
+    this.senderId,
+    this.state = AttachmentState.ready,
+  });
 
   /// The name the file has on this device, or would have.
   String name;
@@ -33,8 +55,16 @@ class ChatAttachment {
   /// the download that the browser took.
   File? file;
 
-  /// Whether the app received the file but kept no copy of it.
-  bool notSaved;
+  /// In bytes, when known.
+  final int? size;
+
+  /// The content of a file that is not saved yet.
+  Uint8List? data;
+
+  /// The peer ID of the contact who sent a waiting file.
+  final String? senderId;
+
+  AttachmentState state;
 
   /// The picture shown in place of the name.
   Image? preview;

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from pathlib import Path
 
 from playwright.async_api import expect
 
@@ -114,6 +115,21 @@ async def test_a_call_whose_prompt_fails_to_open_is_declined(
 async def test_browser_calls_browser(open_app, discovery) -> None:
     ingrid = await open_app("ingrid-browser")
     kenji = await open_app("kenji-browser")
+    await _connect_call(ingrid, kenji, discovery)
+
+    question = "Kenji, can you hear the beep? 🔔"
+    await ingrid.send_chat(question)
+    await kenji.expect_chat(question)
+    answer = "はい、聞こえます"
+    await kenji.send_chat(answer)
+    await ingrid.expect_chat(answer)
+
+    await kenji.end_call()
+    await ingrid.wait_for_call_ended()
+    await kenji.wait_for_call_ended()
+
+
+async def _connect_call(ingrid: WebApp, kenji: WebApp, discovery: Discovery) -> None:
     ingrid_peer_id = await ingrid.own_peer_id()
     kenji_peer_id = await kenji.own_peer_id()
     assert ingrid_peer_id != kenji_peer_id
@@ -132,16 +148,32 @@ async def test_browser_calls_browser(open_app, discovery) -> None:
     await ingrid.wait_for_active_call()
     await kenji.wait_for_active_call()
 
-    question = "Kenji, can you hear the beep? 🔔"
-    await ingrid.send_chat(question)
-    await kenji.expect_chat(question)
-    answer = "はい、聞こえます"
-    await kenji.send_chat(answer)
-    await ingrid.expect_chat(answer)
 
-    await kenji.end_call()
-    await ingrid.wait_for_call_ended()
-    await kenji.wait_for_call_ended()
+async def test_two_tabs_of_one_browser_call_each_other(open_app, discovery) -> None:
+    first = await open_app("first-tab")
+    second = await open_app("second-tab", beside=first)
+    await second.switch_to_new_profile("Second tab")
+    await _connect_call(first, second, discovery)
+
+    await first.send_chat("Can you read this in the other tab?")
+    await second.expect_chat("Can you read this in the other tab?")
+    await second.end_call()
+    await first.wait_for_call_ended()
+
+
+async def test_a_file_is_attached_sent_and_saved(open_app, discovery, tmp_path) -> None:
+    budget = tmp_path / "budget-ü.pdf"
+    budget.write_bytes(b"%PDF-1.7\n" + bytes(range(256)) * 1024)
+    ingrid = await open_app("ingrid-browser")
+    kenji = await open_app("kenji-browser")
+    await _connect_call(ingrid, kenji, discovery)
+
+    await ingrid.attach_file(budget)
+    await ingrid.send_chat("The budget")
+    await kenji.expect_chat("The budget")
+    saved = await kenji.save_file("budget-ü")
+    assert saved.suggested_filename.endswith(".pdf")
+    assert Path(await saved.path()).read_bytes() == budget.read_bytes()
 
 
 async def test_declined_call_releases_the_microphone(open_app, start_cli, discovery) -> None:

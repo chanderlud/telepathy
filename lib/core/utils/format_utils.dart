@@ -22,6 +22,22 @@ String formatBandwidth(int? bytes) {
   }
 }
 
+String formatFileSize(int bytes) => switch (bytes) {
+      < 1000 => '$bytes bytes',
+      < 1000000 => '${(bytes / 1000).round()} KB',
+      < 1000000000 => '${(bytes / 1000000).toStringAsFixed(1)} MB',
+      _ => '${(bytes / 1000000000).toStringAsFixed(1)} GB',
+    };
+
+const List<String> _months = <String>[
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', //
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+
+/// Such as "28 Dec 2026".
+String formatDate(DateTime date) =>
+    '${date.day} ${_months[date.month - 1]} ${date.year}';
+
 String roundToTotalDigits(double number) {
   int integerDigits = number.abs().toInt().toString().length;
 
