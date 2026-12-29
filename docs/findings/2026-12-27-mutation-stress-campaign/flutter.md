@@ -1293,9 +1293,9 @@ Found on an Android 16 emulator on 2026-12-29. No phone was used.
 
 **Reproduction.** With two contacts connected, the home button and 90 seconds. The peer saw its session end after 39 s. Four minutes after the return both contacts were still offline.
 
-**Fix.** A phone app that resumes dials the contacts whose session is inactive. On the emulator both peers were connected again 1.6 s after the return, with no tap.
+**Fix.** A phone app that resumes dials every contact whose session is inactive, also one that was offline before, which may be there by now. The core joins a dial to one that is under way. On the emulator both peers were connected again 1.6 s after the return, with no tap.
 
-**Test.** `a phone app that returns to the front dials the sessions it lost` in `app_window_test.dart`.
+**Test.** `a phone app that returns to the front dials the contacts that are offline` in `app_window_test.dart`.
 
 **Left open.** The same happens when the network is away for more than about 30 seconds while the app is in front. With Wi-Fi and mobile data off for 85 seconds, and with airplane mode, the contacts were still offline 60 seconds after the network was back. The frontend gets no signal for that. A fix needs one from the core or a connectivity plugin.
 

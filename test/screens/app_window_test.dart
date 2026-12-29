@@ -650,7 +650,7 @@ void main() {
   });
 
   testWidgets(
-      'a phone app that returns to the front dials the sessions it lost',
+      'a phone app that returns to the front dials the contacts that are offline',
       (WidgetTester tester) async {
     final FakeContact ines =
         FakeContact(id: 'ines', contactNickname: 'Ines', peerId: 'peer-ines');

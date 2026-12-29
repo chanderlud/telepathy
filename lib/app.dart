@@ -118,7 +118,7 @@ class _TelepathyAppState extends State<TelepathyApp>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (tpIsDesktop(defaultTargetPlatform)) return;
     if (state == AppLifecycleState.resumed) {
-      _dialLostSessions();
+      _dialOfflineContacts();
       return;
     }
     context.read<ProfilesController>().saveNow();
@@ -129,8 +129,9 @@ class _TelepathyAppState extends State<TelepathyApp>
   }
 
   /// A phone cuts the network of an app that is not in front, which ends its
-  /// sessions, and nothing else dials them again.
-  void _dialLostSessions() {
+  /// sessions, and nothing else dials them again. Contacts that were offline
+  /// before are tried too.
+  void _dialOfflineContacts() {
     final Telepathy telepathy = context.read<Telepathy>();
     final StateController state = context.read<StateController>();
     for (final Contact contact
