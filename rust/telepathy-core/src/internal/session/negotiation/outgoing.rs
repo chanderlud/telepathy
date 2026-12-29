@@ -21,6 +21,7 @@ use crate::internal::session::idle::{
 };
 use crate::internal::{HELLO_TIMEOUT, OFFER_ANSWER_MARGIN};
 use crate::types::Contact;
+use iroh::PublicKey;
 use std::time::Duration;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
@@ -82,23 +83,18 @@ where
                 {
                     let peer = args.contact.peer_id;
                     info!(event = "hello_ack_held_for_winning_dial", peer.id = %peer);
-                    let hung_up = select! {
-                        _ = self.wait_for_winning_dial(io.directory, peer) => false,
-                        _ = io.state.stop_session.cancelled() => false,
-                        _ = self.call_slot.wait_until_over(call) => true,
-                    };
-                    let replaced = io.state.stop_session.is_cancelled()
-                        || !io.directory.is_current(peer, io.state.id).await;
-                    if replaced {
+                    select! {
+                        _ = self.wait_for_winning_dial(io.directory, peer) => {}
+                        _ = io.state.stop_session.cancelled() => {}
+                        // The handshake below tells the peer, which is in the call.
+                        _ = self.call_slot.wait_until_over(call) => {}
+                    }
+                    if io
+                        .leaves_call_to_another_session(&self.call_slot, peer, call)
+                        .await
+                    {
                         _ = io.send.enqueue(&session_stopped_goodbye(io.state));
                         return Ok(HelloResponse::SessionStopped);
-                    }
-                    if hung_up {
-                        _ = io.send.enqueue(&ProtocolMessage::goodbye());
-                        io.directory
-                            .withdrawn()
-                            .mark_sent(peer, offer.offer_id, io.state.id);
-                        return Ok(HelloResponse::EndedSilently);
                     }
                 }
 
@@ -356,6 +352,28 @@ where
         }
     }
 
+    /// Tells the callee what becomes of an offer that this session stops waiting on. A
+    /// session that a dial of the app's own replaced says so, and the callee keeps its
+    /// prompt for the replacement. Otherwise an offer whose call is over is withdrawn,
+    /// because the callee may ring for it or have answered it by now.
+    fn leave_offer(
+        &self,
+        io: &mut SessionIo<'_>,
+        peer: PublicKey,
+        offer_id: u64,
+        call: Option<CallId>,
+    ) -> Result<()> {
+        if io.state.was_replaced_by_outbound() {
+            _ = io.send.enqueue(&session_stopped_goodbye(io.state));
+        } else if call.is_some_and(|call| !self.call_slot.is_current(call)) {
+            io.directory
+                .withdrawn()
+                .mark_sent(peer, offer_id, io.state.id);
+            io.send.enqueue(&ProtocolMessage::Withdraw { offer_id })?;
+        }
+        Ok(())
+    }
+
     /// Sends the offer and waits until it is answered or over. The caller ends a `call` that
     /// never became active.
     async fn offer_call(
@@ -438,11 +456,8 @@ where
             select! {
                 _ = io.state.stop_session.cancelled() => {
                     info!(event = "session_stopped_waiting_hello_ack");
-                    // Send the same replacement goodbye as the end_call branch so the callee
-                    // keeps its prompt.
-                    if io.state.was_replaced_by_outbound() {
-                        _ = io.send.enqueue(&session_stopped_goodbye(io.state));
-                    }
+                    // A block or a removed contact ends the call and stops the session.
+                    self.leave_offer(io, peer, offer_id, call)?;
                     return Ok(HelloResponse::SessionStopped);
                 }
                 _ = reached(room_goodbye_grace_deadline) => {
@@ -463,16 +478,7 @@ where
                 }
                 _ = self.call_over(call) => {
                     info!(event = "end_call_notified_waiting_hello_ack");
-                    // When our own collision winner replaced this session, tell the callee
-                    // so it keeps its prompt for the call re-driven on the replacement.
-                    if io.state.was_replaced_by_outbound() {
-                        _ = io.send.enqueue(&session_stopped_goodbye(io.state));
-                    } else {
-                        io.directory
-                            .withdrawn()
-                            .mark_sent(peer, offer_id, io.state.id);
-                        io.send.enqueue(&ProtocolMessage::Withdraw { offer_id })?;
-                    }
+                    self.leave_offer(io, peer, offer_id, call)?;
                     return Ok(HelloResponse::EndedSilently);
                 }
                 _ = io.send.written(hello_end), if hello_deadline.is_none() => {

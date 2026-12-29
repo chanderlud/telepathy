@@ -906,6 +906,276 @@ async fn a_hang_up_while_the_answer_is_held_for_the_apps_dial_tells_the_peer() {
     assert!(!connected, "the call the user left never starts");
 }
 
+/// Everything the app still says on a session it ends, without the keepalives.
+async fn last_words(recv: &mut ScriptedRecv) -> Vec<ScriptedControl> {
+    let reading = async {
+        let mut said = Vec::new();
+        while let Some(Ok(frame)) = recv.next().await {
+            let message = ScriptedControl::read_from_buffer(&frame[..]).expect("a control message");
+            if message != ScriptedControl::KeepAlive {
+                said.push(message);
+            }
+        }
+        said
+    };
+    tokio::time::timeout(Duration::from_secs(5), reading)
+        .await
+        .expect("the app ends its session")
+}
+
+/// The peer answered and is in the call while the app holds the answer for its own dial.
+/// The user then blocks the peer or removes the contact, which ends the call and the
+/// session together. A goodbye for a stopped session would keep the peer waiting for the
+/// call to come again. Returns the end of the call that the user heard.
+async fn the_end_of_a_peer_whose_answer_is_held_hangs_up_on_it(
+    block: bool,
+) -> Option<(String, bool)> {
+    /// `GoodbyeReason::None`.
+    const HUNG_UP: u32 = 3;
+    init_test_tracing();
+    let ParkedWinningDial {
+        callee: app,
+        states,
+        caller: peer,
+        endpoint,
+        connection: _connection,
+        mut send,
+        mut recv,
+        ..
+    } = ParkedWinningDial::new().await;
+    app.telepathy.start_call(&peer).await.unwrap();
+    let offer_id = next_offer(&mut recv).await;
+    send_scripted_control(&mut send, ScriptedControl::hello_ack(offer_id)).await;
+    wait_for_log_line(
+        &[
+            "hello_ack_held_for_winning_dial",
+            &peer.get_peer_id().to_string(),
+        ],
+        "the app holds the answer",
+    )
+    .await;
+
+    if block {
+        app.telepathy.block_peer(peer.get_peer_id()).await;
+    } else {
+        app.telepathy.stop_session(&peer).await;
+    }
+
+    let said = last_words(&mut recv).await;
+    let end = call_ended(&states);
+    app.session_status_probe.release_connecting();
+    app.telepathy.shutdown().await;
+    endpoint.close().await;
+
+    assert_eq!(said, [ScriptedControl::Goodbye { reason: HUNG_UP }]);
+    end
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_24_blocking_a_peer_whose_answer_is_held_hangs_up_on_it() {
+    let end = the_end_of_a_peer_whose_answer_is_held_hangs_up_on_it(true).await;
+    assert_eq!(end, None, "a block ends the call without an event");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_24_removing_a_contact_whose_answer_is_held_hangs_up_on_it() {
+    the_end_of_a_peer_whose_answer_is_held_hangs_up_on_it(false).await;
+}
+
+/// The user accepted the peer's offer, and the app holds its answer for its own dial when
+/// the user blocks the peer. The caller hears that its offer is declined, as after a
+/// hang-up.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_24_blocking_a_caller_whose_answer_is_held_declines_its_offer() {
+    init_test_tracing();
+    let ParkedWinningDial {
+        callee: app,
+        accept_probe,
+        caller: peer,
+        endpoint,
+        connection: _connection,
+        mut send,
+        mut recv,
+        ..
+    } = ParkedWinningDial::new().await;
+    let offer_id = 0x0ff3_5c0d_e000_0024;
+    send_scripted_control(&mut send, ScriptedControl::hello(offer_id)).await;
+    accept_probe.wait_opened().await;
+    accept_probe.accept();
+    wait_for_log_line(
+        &[
+            "hello_ack_held_for_winning_dial",
+            &peer.get_peer_id().to_string(),
+        ],
+        "the app holds its answer",
+    )
+    .await;
+
+    app.telepathy.block_peer(peer.get_peer_id()).await;
+
+    let said = last_words(&mut recv).await;
+    app.session_status_probe.release_connecting();
+    app.telepathy.shutdown().await;
+    endpoint.close().await;
+
+    let declined = ScriptedControl::Reject {
+        offer_id,
+        reason: ScriptedRejectReason::Declined,
+    };
+    assert_eq!(said, [declined]);
+}
+
+/// The block and the peer's answer cross. The app reads the answer before the block, after
+/// it or never, and the peer is in the call from its answer on. So it has to hear the end
+/// every time: the offer withdrawn, or a hang-up. Each round blocks another contact a
+/// little later after its answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_24_a_block_that_crosses_the_peers_answer_ends_the_peers_call() {
+    /// `GoodbyeReason::None`.
+    const HUNG_UP: u32 = 3;
+    init_test_tracing();
+    let relay_map = shared_relay_map();
+    let app_key = SecretKey::generate();
+    let app_id = app_key.public();
+    let app = build_client(
+        relay_map,
+        app_key,
+        Vec::new(),
+        &CodecConfig::new(true, true, 5.0),
+        mock_host(),
+        Arc::new(Mutex::new(Vec::new())),
+    )
+    .await;
+    let mut left_in_the_call = Vec::new();
+    for round in 0..24 {
+        let peer_key = SecretKey::generate();
+        let peer_id = peer_key.public();
+        let peer = Contact::new(format!("Ngozi Adeyemi {round}"), peer_id.to_string()).unwrap();
+        app.telepathy.update_contact(&peer);
+        let endpoint = bind_scripted_peer(relay_map, peer_key).await;
+        let (_connection, mut send, mut recv) = open_scripted_session(&endpoint, app_id).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while app.telepathy.session_id(&peer_id).await.is_none() {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the app admits its contact's session");
+        app.telepathy.start_call(&peer).await.unwrap();
+        let offer_id = next_offer(&mut recv).await;
+        send_scripted_control(&mut send, ScriptedControl::hello_ack(offer_id)).await;
+        // The answer takes a few hundred microseconds to arrive, less than a timer measures.
+        let block_at = std::time::Instant::now() + Duration::from_micros(40 * round);
+        while std::time::Instant::now() < block_at {
+            std::hint::spin_loop();
+        }
+
+        app.telepathy.block_peer(peer_id).await;
+
+        let said = last_words(&mut recv).await;
+        let withdrawn = [ScriptedControl::Withdraw { offer_id }];
+        let hung_up = [ScriptedControl::Goodbye { reason: HUNG_UP }];
+        if said != withdrawn && said != hung_up {
+            left_in_the_call.push((round, said));
+        }
+        endpoint.close().await;
+    }
+    app.telepathy.shutdown().await;
+
+    assert!(
+        left_in_the_call.is_empty(),
+        "rounds in which the peer did not hear the end of its call: {left_in_the_call:?}"
+    );
+}
+
+/// The callee's dial replaces the session that carries the user's offer, and the app sends
+/// the offer again on the new one. The call goes on, so the replaced session must not
+/// withdraw the offer, which would close the callee's prompt for good.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_24_an_offer_on_a_session_the_callees_dial_replaced_is_not_withdrawn() {
+    init_test_tracing();
+    let relay_map = shared_relay_map();
+    // The dial of the lower key wins, so the peer's second connection replaces its first.
+    let (peer_key, app_key) = ordered_keys();
+    let app_id = app_key.public();
+    let peer = Contact::new("Whetu Tāwhiri".into(), peer_key.public().to_string()).unwrap();
+    let app = build_client(
+        relay_map,
+        app_key,
+        vec![peer.clone()],
+        &CodecConfig::new(true, true, 5.0),
+        mock_host(),
+        Arc::new(Mutex::new(Vec::new())),
+    )
+    .await;
+    let endpoint = bind_scripted_peer(relay_map, peer_key).await;
+    let (_replaced, _replaced_send, mut replaced_recv) =
+        open_scripted_session(&endpoint, app_id).await;
+    wait_connected_to(&app, &peer.get_peer_id()).await;
+    app.telepathy.start_call(&peer).await.unwrap();
+    let offer_id = next_offer(&mut replaced_recv).await;
+
+    let (_winner, _winner_send, mut winner_recv) = open_scripted_session(&endpoint, app_id).await;
+
+    let said_on_the_replaced_session = last_words(&mut replaced_recv).await;
+    let offered_again = next_offer(&mut winner_recv).await;
+    app.telepathy.end_call().await;
+    app.telepathy.shutdown().await;
+    endpoint.close().await;
+
+    assert_eq!(said_on_the_replaced_session, []);
+    assert_eq!(offered_again, offer_id);
+}
+
+/// The user hangs up while the app holds the peer's answer, and the peer, which is in the
+/// call, hangs up in the same moment. Its goodbye arrives during the user's next call.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_24_a_goodbye_that_crosses_the_hang_up_on_a_held_answer_leaves_the_next_call() {
+    /// `GoodbyeReason::None`.
+    const HUNG_UP: u32 = 3;
+    init_test_tracing();
+    let ParkedWinningDial {
+        callee: app,
+        states,
+        caller: peer,
+        endpoint,
+        connection: _connection,
+        mut send,
+        mut recv,
+        ..
+    } = ParkedWinningDial::new().await;
+    let held = [
+        "hello_ack_held_for_winning_dial",
+        &peer.get_peer_id().to_string(),
+    ];
+    app.telepathy.start_call(&peer).await.unwrap();
+    let offer_id = next_offer(&mut recv).await;
+    send_scripted_control(&mut send, ScriptedControl::hello_ack(offer_id)).await;
+    wait_for_log_line(&held, "the app holds the answer").await;
+    app.telepathy.end_call().await;
+
+    app.telepathy.start_call(&peer).await.unwrap();
+    let next_offer_id = next_offer(&mut recv).await;
+    send_scripted_control(&mut send, ScriptedControl::Goodbye { reason: HUNG_UP }).await;
+    send_scripted_control(&mut send, ScriptedControl::hello_ack(next_offer_id)).await;
+
+    // The app holds this answer too, which shows that it read it as one.
+    let answered = holds_within(
+        || log_lines_containing(&held).len() == 2,
+        Duration::from_secs(5),
+    )
+    .await;
+    let end = call_ended(&states);
+    app.session_status_probe.release_connecting();
+    app.telepathy.shutdown().await;
+    endpoint.close().await;
+
+    assert!(
+        answered,
+        "the goodbye for the call the user left ended the next one: {end:?}"
+    );
+}
+
 /// A dial of the app's own replaces the session that carries the user's offer. The callee
 /// hears that the offer comes again. With `answered` it has accepted the offer by then,
 /// and the app holds that answer for its dial.

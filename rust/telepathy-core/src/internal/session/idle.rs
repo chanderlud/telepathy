@@ -4,6 +4,7 @@ use super::bootstrap::SessionTransport;
 use super::negotiation::{
     IncomingCallArgs, OutgoingCallArgs, OutgoingLeg, PENDING_OUTGOING_REPLACEMENT_GRACE, VoidOffers,
 };
+use crate::internal::call::slot::{CallId, CallSlot};
 use crate::internal::directory::{DirectoryHandle, Rearm};
 use crate::internal::error::peer_goodbye_reason_message;
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
@@ -423,6 +424,22 @@ pub(crate) struct SessionIo<'a> {
     pub(super) void_offers: VoidOffers,
     /// The directory of the iteration this session belongs to.
     pub(crate) directory: &'a DirectoryHandle,
+}
+
+impl SessionIo<'_> {
+    /// Whether this session has stopped or was replaced while `call` goes on, so that the
+    /// peer may wait for another session to carry it. The session is looked at first,
+    /// because a block or a removed contact ends the call before it stops the session.
+    pub(crate) async fn leaves_call_to_another_session(
+        &self,
+        call_slot: &CallSlot,
+        peer: PublicKey,
+        call: CallId,
+    ) -> bool {
+        let stopped = self.state.stop_session.is_cancelled()
+            || !self.directory.is_current(peer, self.state.id).await;
+        stopped && call_slot.is_current(call)
+    }
 }
 
 /// Tells the peer about every offer the user hung up on that this session has not mentioned.

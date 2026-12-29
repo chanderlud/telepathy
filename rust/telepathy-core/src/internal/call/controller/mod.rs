@@ -114,8 +114,9 @@ where
             return Ok(CallClose::OfferWithdrawn);
         }
         if activation == Activation::CallOver {
-            if state.stop_session.is_cancelled()
-                || !io.directory.is_current(call_state.peer, state.id).await
+            if io
+                .leaves_call_to_another_session(call_slot, call_state.peer, call)
+                .await
             {
                 info!(
                     event = "call_handshake_slot_released_session_stopped",

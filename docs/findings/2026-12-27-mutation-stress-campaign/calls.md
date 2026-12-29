@@ -13,7 +13,7 @@ Base `a485f97b`, branch `codex/msc-calls`. Scope: every file in
 `internal/error.rs`, with their unit tests and the `call/`, `session/`, `chat.rs`,
 `contact_removal.rs` and `scripted_peer.rs` parts of `tests/core_integration_test/`.
 
-Eight production bugs were reproduced and fixed. Each has a test that failed on the code it was
+Nine production bugs were reproduced and fixed. Each has a test that failed on the code it was
 written against. The other commits add tests for behavior that no test failed on. Three flaky
 tests are explained: the rooms area fixed one on its branch, and the other two are fixed here.
 
@@ -42,6 +42,7 @@ tests are explained: the rooms area fixed one on its branch, and the other two a
 | [MS-CALLS-21](#ms-calls-21) | flaky test | low | `race_call_negotiation_crashed_accept_prompt_leaks_pending_incoming_slot` counted the call's end as older than the call | fixed, `59e9e5c9` |
 | [MS-CALLS-22](#ms-calls-22) | bug | low | A goodbye with a reason for the previous call ends the user's next call | fixed, `9cf5578d`, `511481a3`, `06e1fe0d` |
 | [MS-CALLS-23](#ms-calls-23) | missing test | low | Lines that no test ran, and `select!` bodies without a mutant | fixed, `718e5ce1` |
+| [MS-CALLS-24](#ms-calls-24) | bug | medium | A block or a removed contact tells a peer that is in the call that its session stopped, and the peer holds the call for up to ten seconds | fixed, `b57a1d1d` |
 | [MS-ROOMS-19](#ms-rooms-19) | flaky test | low | `a_start_is_refused_while_the_contacts_only_session_finishes` took a log line for the end of a session | fixed, `d1e17dbd` |
 
 Solutions: [waiting offer](../../solutions/runtime-errors/waiting-offer-misreads-what-the-callee-writes-2026-12-27.md)
@@ -49,9 +50,11 @@ for MS-CALLS-01, 02 and 04,
 [open prompt](../../solutions/runtime-errors/open-prompt-drops-an-offer-and-misses-the-answer-2026-12-27.md)
 for MS-CALLS-03 and 05,
 [unexpected message](../../solutions/runtime-errors/unexpected-message-ends-a-call-or-prompt-and-tells-nobody-2026-12-28.md)
-for MS-CALLS-13 and 14, and
+for MS-CALLS-13 and 14,
 [goodbye with a reason](../../solutions/runtime-errors/goodbye-with-a-reason-for-the-previous-call-ends-the-next-one-2026-12-28.md)
-for MS-CALLS-22.
+for MS-CALLS-22, and
+[block during a held answer](../../solutions/runtime-errors/block-during-a-held-answer-leaves-the-peer-holding-the-call-2026-12-29.md)
+for MS-CALLS-24.
 
 ## Baseline
 
@@ -820,6 +823,140 @@ and the four of `video/call/mod.rs`. Two of them showed weak tests:
   caller half a second for the next session where `SessionReplaced` gives it the offer's whole
   deadline. The test now reads the reason.
 
+### MS-CALLS-24
+
+**A block or a removed contact tells a peer that is in the call that its session stopped, and the
+peer holds the call for up to ten seconds.** Bug, medium. Fixed in `b57a1d1d`. Found by the
+review of the merge of the block list into the campaign, where it is Finding 2.
+
+- **Where.** `handle_outgoing_hello_response` and `offer_call` in
+  `session/negotiation/outgoing.rs`, `answer_accepted_offer` in
+  `session/negotiation/incoming.rs`, and `call_handshake` in `call/controller/mod.rs`.
+- **Mechanism.** `TelepathyHandle::block_peer` refuses the peer in the runtime, hangs up and
+  removes the peer's session from the directory, one after the other and without a wait.
+  `stop_session` for a removed contact has no hang-up, and the directory ends the call in the
+  turn that removes the session. A negotiation that found its session stopped or gone from the
+  directory wrote `Goodbye(SessionStopped)` and never asked whether the call still existed. That
+  goodbye is for a session that was replaced while its call goes on, and a peer that has
+  answered then keeps the call for the next session. Three places wrote it. They are the caller
+  that holds the callee's answer for a dial of its own, the callee that holds its own answer for
+  such a dial, and the start of a call whose answer is read after the call has ended. A fourth
+  place said nothing. A caller whose session stopped while its offer waited withdrew the offer
+  only when the hang-up won the `select!` over the stop.
+- **Why the block cannot wait for the call slot.** A hang-up frees the slot of a call that nobody
+  answered at once, before the negotiation has written anything. The review moved
+  `await_release` ahead of the disconnect, then retired the peer's scope after it, and read
+  `Goodbye(SessionStopped)` both times.
+- **Trigger.** The user calls a contact and the contact answers. In the first case the app holds
+  the answer, because its own dial to the contact is still connecting and would replace the
+  session. It holds it for up to five seconds (`WINNING_DIAL_WAIT`), and the user blocks or
+  removes the contact in that time. In the second case no dial is involved. The block comes so
+  soon after the answer that the app reads the answer when the call is over. On loopback that is
+  0.1 to 0.5 ms after the answer was sent, and over a network it is the time the answer travels.
+- **What the peer does.** Probes with a scripted peer, at `50337030` and on a copy of the tag
+  v2.11.0 with the same probe tests added. `call/slot.rs`, which decides the hold, is the same
+  in both.
+
+  | The peer | reads | and then |
+  |---|---|---|
+  | has answered, this code | `Goodbye(SessionStopped)`, then the stream ends | holds the call in `AwaitingRedrive`, without audio and with `Busy` for other callers, until ten seconds after its user accepted, and ends it with "The session was stopped". Idle 10,002 ms after the goodbye |
+  | has answered, v2.11.0 | the same | the same, idle after 10,004 ms |
+  | has answered, both | `Goodbye(None)`, then the stream ends | ends the call as a hang-up, idle after 11 ms |
+  | waits for its answer, both | `Goodbye(SessionStopped)`, then the stream ends | waits half a second for another session and ends with "… did not accept the call because the session was stopped", after 518 and 515 ms |
+  | rings, both | nothing, the connection closes | closes its prompt within a millisecond |
+
+  The app holds an answer for five seconds at most, so a peer that is blocked there waits five to
+  ten seconds. With two apps of this code the blocked callee stayed in `AwaitingRedrive` for
+  9,975 ms.
+- **Reproduction.** Six tests in `call/offer_protocol.rs` and one in `blocking.rs`. At
+  `50337030` all but the control failed.
+
+  | Test | Failure before the fix |
+  |---|---|
+  | `ms_calls_24_blocking_a_peer_whose_answer_is_held_hangs_up_on_it` | the peer read `[Goodbye { reason: 0 }]` where the test expects `[Goodbye { reason: 3 }]` |
+  | `ms_calls_24_removing_a_contact_whose_answer_is_held_hangs_up_on_it` | the same |
+  | `ms_calls_24_blocking_a_caller_whose_answer_is_held_declines_its_offer` | `[Goodbye { reason: 0 }]` where the test expects `Reject` with `Declined` |
+  | `ms_calls_24_a_block_that_crosses_the_peers_answer_ends_the_peers_call`, which blocks 24 contacts of one app between 0 and 920 µs after their answers | "rounds in which the peer did not hear the end of its call: [(4, [Goodbye { reason: 0 }]), (7, …), (9, …)]". It failed in 20 of 20 runs, with rounds 3 to 10 the most frequent |
+  | `blocking::ms_calls_24_blocking_a_callee_whose_answer_is_held_ends_its_call_at_once`, with two apps | "bob waits for a call that cannot come again", the slot at `AwaitingRedrive` |
+  | `ms_calls_24_a_goodbye_that_crosses_the_hang_up_on_a_held_answer_leaves_the_next_call` | the second bug below |
+  | `ms_calls_24_an_offer_on_a_session_the_callees_dial_replaced_is_not_withdrawn` | none, it is the control for a call that goes on |
+
+- **The other moments of a call.** What a scripted peer read after a block, 40 runs for each
+  moment before the fix and 40 after it, and 300 each for the block that crosses the answer.
+
+  | The block comes while | Before | After |
+  |---|---|---|
+  | the peer's offer rings | `Reject(Declined)`, 40 | the same |
+  | the user's offer is not answered | `Withdraw` 39, nothing 1 | `Withdraw`, 40 |
+  | the offer wait holds a goodbye (MS-CALLS-22) | `Withdraw`, 40 | the same |
+  | the call is active | `Goodbye(None)`, 40 | the same |
+  | the app holds the peer's answer for its dial | `Goodbye(SessionStopped)`, 40 | `Goodbye(None)`, 40 |
+  | the app holds its own answer for its dial | `Goodbye(SessionStopped)`, 40 | `Reject(Declined)`, 40 |
+  | the peer's answer is 0 to 0.6 ms old | `Goodbye(SessionStopped)` 133, `Withdraw` 93, `Goodbye(None)` 73, nothing 1 | `Goodbye(None)` 192, `Withdraw` 108 |
+  | the prompt is parked for the replacement of a session | nothing, 40 | the same |
+  | the accepted call is held for the caller's next session | nothing, 40 | the same |
+  | the peer is in a room leg | `Goodbye(None)`, 1 | the same, 40 |
+
+  In every run the stream ended after the message and the connection closed within 31 ms. In
+  the two rows with nothing, no session of the peer carries the call, and the peer learns of the
+  end from its closed connection.
+- **Fix.** `SessionIo::leaves_call_to_another_session` in `session/idle.rs` is true when the
+  session has stopped or was replaced and the call still holds the slot. The three places ask it,
+  and only then write `SessionStopped` or `SessionReplaced`. A call that is over takes the path
+  of a hang-up, which `call_handshake` already had. The caller says `Goodbye(None)` and the
+  callee answers `Reject(Declined)`. The helper looks at the session first. A block and a
+  removed contact end the call before they stop the session, so a negotiation that sees the stop
+  also sees the end of the call. `offer_call` leaves its wait through the new `leave_offer`
+  after a stop and after a hang-up, and withdraws an offer whose call is over in both cases.
+- **A second bug in the same lines.** The caller's held answer had a hang-up branch of its own.
+  It said goodbye without `expect_crossing_goodbye`, so the goodbye of a peer that hung up in the
+  same moment ended the user's next call with "… did not accept the call", as in MS-CALLS-13.
+  The branch is gone. The held answer goes on to `call_handshake`, which sets the mark.
+  `ms_calls_24_a_goodbye_that_crosses_the_hang_up_on_a_held_answer_leaves_the_next_call` failed
+  before with "the goodbye for the call the user left ended the next one".
+- **What the block waits for.** Nothing new, `block_peer` is unchanged. It returned after 0.1
+  to 3.1 ms in the 1,360 probe runs, and after 0.3 to 0.5 ms on average, before and after the
+  fix. Connections, dials and starts find the peer blocked from its first line on. The session's
+  writer task sends the goodbye. A scripted peer that answered and then read nothing, with room
+  for four more bytes, lost its connection 1.00 s after the block in 40 of 40 runs, which is
+  `FINISH_TIMEOUT`.
+- **Shutdown and restart.** The drain of a manager iteration stops the sessions and ends the
+  user's unanswered call in one directory turn, so the same code decides what the peer reads. In
+  100 shutdowns before the fix a peer whose answer was held read `Goodbye(SessionStopped)` every
+  time, and a peer that still rang read nothing 59 times and `Withdraw` 41 times. After the fix
+  they read `Goodbye(None)` and `Withdraw`, 100 of 100 each.
+- **Mutants.** Sixteen by hand, against the offer, blocking and contact removal tests, and the
+  four that passed those against the whole core integration suite. Fourteen are caught. The
+  helper without the look at the call, with that look inverted, true for every live call, and
+  never true. `leave_offer` without the `Withdraw`, without the mark that it was sent,
+  without the goodbye of a replaced session, and with the look at the call inverted. Each of the
+  three places with its old condition, and both held answers with none. The one for the user's
+  own answer is caught by `accepted_prompt_on_stale_session_aborts_before_hello_ack` in
+  `call/lifecycle.rs` alone. `leave_offer` that withdraws a call that goes on passed every test
+  at first, and `ms_calls_24_an_offer_on_a_session_the_callees_dial_replaced_is_not_withdrawn`
+  catches it now. Two are left.
+  - A stopped session that leaves its offer only when the app's dial replaced it, which is the
+    old stop branch. A block reaches that branch only when the stop wins the `select!` over the
+    hang-up, once in 40 and once in 300 runs before the fix. The shutdown probe above reaches it
+    in about half of its runs and shows the difference, 59 of 100 before and none after. It is
+    no test, because the drain stops a session a moment before it ends the call.
+  - The helper with `&&` for the `||` between the stop and the lost place in the directory. It
+    differs only for a session that was replaced and not torn down yet, see
+    [Not covered](#not-covered).
+- **What stays.**
+  - The two looks of the helper have to keep their order, and no test can hold a block between
+    them.
+  - The drain can still say `SessionStopped` for a call that it ends, when a negotiation is
+    polled between the stop of its session and the end of the call. By reading only. It did not
+    happen in the 200 shutdowns above. Ending the calls before the sessions in
+    `DirectoryState::drain` would close it and is the rooms area's file.
+  - Suspected, by reading only. The user blocks a contact in the moment a dial of the app's own
+    has replaced the session that carries the offer. The replaced session says
+    `SessionReplaced`, the block removes the new session, and `stop_peer` forgets the peer's
+    withdrawals before that session can send one. The callee's parked prompt would then ring
+    until its own deadline, ten seconds at most. Not reproduced, because the block has to fall
+    between the replacement and the first step of the new session.
+
 ### MS-ROOMS-19
 
 **`a_start_is_refused_while_the_contacts_only_session_finishes` took a log line for the end of a
@@ -881,6 +1018,11 @@ All with `--retries 0`, on a machine that five other agents loaded at the same t
 | The checks again after MS-CALLS-23, at `718e5ce1` | fmt and Clippy clean. Main suite 698 run, 698 passed, 2 skipped. Core integration suite 409 run, 409 passed (2 slow), 191 s |
 | The 23 tests that MS-CALLS-23 added or changed, unit and integration, `--stress-count 10` at `718e5ce1` | 10 of 10 iterations |
 | Line coverage of the main and the core integration suite at `718e5ce1`, with `cargo llvm-cov nextest` | 698 and 409 tests passed. The counts are in MS-CALLS-23 |
+| Probes for MS-CALLS-24 with a scripted peer, at `50337030` and with the fix: a block at ten moments of a call 40 times each, a block 0 to 0.6 ms after the peer's answer 300 times, a shutdown with a held answer and with an unanswered offer 100 times each | every run passed, and the counts of what the peer read are in MS-CALLS-24 |
+| The checks after MS-CALLS-24, at `b57a1d1d` | fmt and Clippy clean. Main suite 744 run, 744 passed, 2 skipped. Core integration suite 432 run, 432 passed (2 slow), 196 s |
+| `--stress-count 10` for `call::`, `session::` and `blocking::` at `b57a1d1d` | 10 of 10 iterations (250 tests each), 1,282 s |
+| The seven `ms_calls_24` tests, `--stress-count 20` at `b57a1d1d` | 20 of 20 iterations. At `50337030` the test of a block that crosses the answer failed in 20 of 20 |
+| `system-tests/tests/test_blocking.py` through `run-in-user-namespace.sh` as the normal user, two workers, at `b57a1d1d` | 5 passed in 29 s. The other system tests were not run |
 
 ## Handed over
 
@@ -907,7 +1049,8 @@ All with `--retries 0`, on a machine that five other agents loaded at the same t
   there. The directory admits the replacement, and the worker that admitted it stops the replaced
   session in its next step. Each of these conditions is checked a few awaits after another check
   of the same, so a test would have to hold the worker between its two steps, and the code has no
-  place to do that without a hook: the `||` of `call_handshake` for a call that is over, the guard
+  place to do that without a hook: the `||` that `call_handshake` asks for a call that is over, since
+  MS-CALLS-24 in `SessionIo::leaves_call_to_another_session`, the guard
   for `SessionStopped` in `perform_call_handshake_dispatch`, the refusal of a crossing offer in
   `step_offering` and the two conditions of `session_outer` for an unreadable frame that arrives
   between the user's start of a call and the session's pick-up of it.
