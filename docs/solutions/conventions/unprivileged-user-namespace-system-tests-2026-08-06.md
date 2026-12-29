@@ -36,7 +36,7 @@ unshare --user --map-root-user --net --mount
 ```
 
 It then waits for the child to report that UID mapping completed before attaching
-`slirp4netns`. Slirp's host gateway, `192.0.2.2`, exposes host-network Compose
+`slirp4netns`. Slirp's host gateway, `192.168.254.2`, exposes host-network Compose
 services to tests. Nested client traffic from `100.80.0.0/12` is masqueraded through
 `tp-slirp0`.
 

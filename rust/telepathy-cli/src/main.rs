@@ -72,8 +72,6 @@ fn parse_args(args: Vec<String>) -> Result<CliArgs> {
         })
         .unwrap_or_default();
     let mut relay_url = std::env::var("TELEPATHY_RELAY_URL").ok();
-    let mut dns_endpoint = std::env::var("TELEPATHY_DNS_ENDPOINT").ok();
-    let mut dns_origin_domain = std::env::var("TELEPATHY_DNS_ORIGIN_DOMAIN").ok();
     let mut pkarr_relay = std::env::var("TELEPATHY_PKARR_RELAY").ok();
     let mut system_test_audio = false;
     let mut capture_audio_frame_indices = false;
@@ -113,22 +111,6 @@ fn parse_args(args: Vec<String>) -> Result<CliArgs> {
                         .ok_or_else(|| startup_failure("missing value for --relay-url"))?,
                 );
             }
-            "--dns-endpoint" => {
-                idx += 1;
-                dns_endpoint = Some(
-                    args.get(idx)
-                        .cloned()
-                        .ok_or_else(|| startup_failure("missing value for --dns-endpoint"))?,
-                );
-            }
-            "--dns-origin-domain" => {
-                idx += 1;
-                dns_origin_domain = Some(
-                    args.get(idx)
-                        .cloned()
-                        .ok_or_else(|| startup_failure("missing value for --dns-origin-domain"))?,
-                );
-            }
             "--pkarr-relay" => {
                 idx += 1;
                 pkarr_relay = Some(
@@ -154,8 +136,6 @@ fn parse_args(args: Vec<String>) -> Result<CliArgs> {
             listen_port,
             bind_addresses,
             relay_url,
-            dns_endpoint,
-            dns_origin_domain,
             pkarr_relay,
             system_test_audio,
             capture_audio_frame_indices,
@@ -444,19 +424,12 @@ mod tests {
     fn discovery_flags_and_env_apply_with_flag_precedence() {
         let _discovery = EnvVarGuard::with_vars(&[
             ("TELEPATHY_RELAY_URL", Some("http://10.0.0.1:3340")),
-            ("TELEPATHY_DNS_ENDPOINT", Some("10.0.0.1:5300")),
-            ("TELEPATHY_DNS_ORIGIN_DOMAIN", Some("dns.iroh.test.")),
             ("TELEPATHY_PKARR_RELAY", Some("http://10.0.0.1:8080/pkarr")),
         ]);
         let from_env = parse_args(base_args()).expect("discovery env vars should succeed");
         assert_eq!(
             from_env.run.relay_url.as_deref(),
             Some("http://10.0.0.1:3340")
-        );
-        assert_eq!(from_env.run.dns_endpoint.as_deref(), Some("10.0.0.1:5300"));
-        assert_eq!(
-            from_env.run.dns_origin_domain.as_deref(),
-            Some("dns.iroh.test.")
         );
         assert_eq!(
             from_env.run.pkarr_relay.as_deref(),
@@ -467,10 +440,6 @@ mod tests {
             "telepathy-cli".to_string(),
             "--relay-url".to_string(),
             "http://10.0.10.1:3340".to_string(),
-            "--dns-endpoint".to_string(),
-            "10.0.10.1:5300".to_string(),
-            "--dns-origin-domain".to_string(),
-            "dns.iroh.test.".to_string(),
             "--pkarr-relay".to_string(),
             "http://10.0.10.1:8080/pkarr".to_string(),
         ])
@@ -478,14 +447,6 @@ mod tests {
         assert_eq!(
             from_flags.run.relay_url.as_deref(),
             Some("http://10.0.10.1:3340")
-        );
-        assert_eq!(
-            from_flags.run.dns_endpoint.as_deref(),
-            Some("10.0.10.1:5300")
-        );
-        assert_eq!(
-            from_flags.run.dns_origin_domain.as_deref(),
-            Some("dns.iroh.test.")
         );
         assert_eq!(
             from_flags.run.pkarr_relay.as_deref(),

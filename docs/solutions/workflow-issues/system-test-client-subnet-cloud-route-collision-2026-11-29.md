@@ -44,7 +44,7 @@ or rerunning cannot help: the route lasts for the whole job.
 
 - Keep test client subnets out of `10.0.0.0/8` and other ranges that runner
   infrastructure may use. Clients now come from `CLIENT_NETWORK =
-  100.80.0.0/12`, beside the relay alias `100.64.0.1`. The local runner
+  100.80.0.0/12`, with the relay alias `192.168.253.1`. The local runner
   masquerades the same constant through Slirp.
 - `TopologyManager.setup` runs `ip route get` for every client address before
   the forwarding ping and fails with the conflicting route when one is not

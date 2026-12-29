@@ -260,10 +260,8 @@ def _serialize_topology(topology: TopologyManager) -> dict[str, Any]:
     discovery: dict[str, dict[str, str]] = {}
     for namespace in topology.client_namespaces:
         discovery[namespace] = {
-            "relay_url": topology.relay_url(namespace),
-            "dns_endpoint": topology.dns_endpoint(namespace),
-            "dns_origin_domain": topology.dns_origin_domain(namespace),
-            "pkarr_relay": topology.pkarr_relay(namespace),
+            "relay_url": topology.relay_url,
+            "pkarr_relay": topology.pkarr_relay,
         }
     return {
         "client_namespaces": list(topology.client_namespaces),

@@ -1,4 +1,4 @@
-"""The test relay and DNS server, and the native CLI peer the browser calls."""
+"""The test relay and PKARR server, and the native CLI peer the browser calls."""
 
 from __future__ import annotations
 
@@ -17,12 +17,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from harness.process import CliProcess
 
 PKARR_PUBLISH_TIMEOUT = 30.0
-DNS_ORIGIN_DOMAIN = "dns.iroh.test."
 
 
 @dataclass(frozen=True)
 class Discovery:
-    """The Compose relay and DNS server as both the browser and the CLI reach them."""
+    """The Compose relay and PKARR server as both the browser and the CLI reach them."""
 
     host: str
 
@@ -33,10 +32,6 @@ class Discovery:
     @property
     def pkarr_relay(self) -> str:
         return f"http://{self.host}:8080/pkarr"
-
-    @property
-    def dns_endpoint(self) -> str:
-        return f"{self.host}:5300"
 
     def connect_sources(self) -> list[str]:
         """Origins the page must be allowed to reach: the relay's WebSocket and

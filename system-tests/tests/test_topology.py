@@ -53,12 +53,11 @@ class RecordingTopology(TopologyManager):
 
     def _connected_route(self, address: str) -> str:
         # Mirrors `ip route get` when only the veth's connected /30 covers the client.
-        for index, namespace in enumerate(self.client_namespaces):
-            gateway_ip = self._gateway_ips.get(namespace)
-            if gateway_ip is None:
-                continue
-            if ipaddress.ip_address(address) in ipaddress.ip_interface(f"{gateway_ip}/30").network:
-                return f"{address} dev {self._root_ifaces[index]} src {gateway_ip} uid 0 \n    cache \n"
+        for command in self.commands:
+            if command[:3] == ("ip", "addr", "add"):
+                gateway = ipaddress.ip_interface(command[3])
+                if ipaddress.ip_address(address) in gateway.network:
+                    return f"{address} dev {command[5]} src {gateway.ip} uid 0 \n    cache \n"
         raise AssertionError(f"no recorded veth subnet covers {address}")
 
     async def _delete_namespace_if_exists(self, namespace: str) -> None:
@@ -104,7 +103,7 @@ class FailingSetupCommandTopology(RecordingTopology):
 
     async def _run(self, *args: str) -> str:
         output = await super()._run(*args)
-        if args == ("ip", "addr", "replace", "100.64.0.1/32", "dev", "lo"):
+        if args == ("ip", "addr", "replace", "192.168.253.1/32", "dev", "lo"):
             raise self.error
         return output
 
@@ -151,7 +150,7 @@ def test_room_twenty_addresses_are_valid_private_30s() -> None:
 def test_parallel_topologies_do_not_collide_or_leave_client_network() -> None:
     interfaces: set[str] = set()
     networks: set[ipaddress.IPv4Network | ipaddress.IPv6Network] = set()
-    relay_ip = ipaddress.ip_address(TopologyManager._CANONICAL_RELAY_IP)
+    relay_ip = ipaddress.ip_address(TopologyManager._HOST_ALIAS)
 
     # The default worker count, with the pair fixture and every room fixture size.
     for room_size in (2, 3, 4, 20):
@@ -304,7 +303,7 @@ def test_given_non_ping_setup_failure_when_setup_raises_then_it_does_not_retry(
 
     assert failure.value is setup_error
     assert topology.commands == [
-        ("ip", "addr", "replace", "100.64.0.1/32", "dev", "lo")
+        ("ip", "addr", "replace", "192.168.253.1/32", "dev", "lo")
     ]
     assert sleep_delays == []
 
@@ -312,25 +311,21 @@ def test_given_non_ping_setup_failure_when_setup_raises_then_it_does_not_retry(
 def test_discovery_host_override_uses_slirp_gateway_for_all_services(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("TELEPATHY_DISCOVERY_HOST", "192.0.2.2")
+    monkeypatch.setenv("TELEPATHY_DISCOVERY_HOST", "192.168.254.2")
     topology = TopologyManager()
-    topology._gateway_ips["ns-0-cli-0"] = "100.80.0.1"
 
-    assert topology.relay_url("ns-0-cli-0") == "http://192.0.2.2:3340"
-    assert topology.dns_endpoint("ns-0-cli-0") == "192.0.2.2:5300"
-    assert topology.pkarr_relay("ns-0-cli-0") == "http://192.0.2.2:8080/pkarr"
+    assert topology.relay_url == "http://192.168.254.2:3340"
+    assert topology.pkarr_relay == "http://192.168.254.2:8080/pkarr"
 
 
-def test_without_discovery_host_override_privileged_topology_uses_host_gateways(
+def test_without_discovery_host_override_privileged_topology_uses_host_alias(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("TELEPATHY_DISCOVERY_HOST", raising=False)
     topology = TopologyManager()
-    topology._gateway_ips["ns-0-cli-0"] = "100.80.0.1"
 
-    assert topology.relay_url("ns-0-cli-0") == "http://100.64.0.1:3340"
-    assert topology.dns_endpoint("ns-0-cli-0") == "100.80.0.1:5300"
-    assert topology.pkarr_relay("ns-0-cli-0") == "http://100.80.0.1:8080/pkarr"
+    assert topology.relay_url == "http://192.168.253.1:3340"
+    assert topology.pkarr_relay == "http://192.168.253.1:8080/pkarr"
 
 
 def test_given_forwarding_probe_failure_when_setup_raises_then_live_state_remains_for_capture(

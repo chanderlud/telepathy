@@ -293,9 +293,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CodecConfig dco_decode_box_autoadd_codec_config(dynamic raw);
 
   @protected
-  DnsSettings dco_decode_box_autoadd_dns_settings(dynamic raw);
-
-  @protected
   IncomingCall dco_decode_box_autoadd_incoming_call(dynamic raw);
 
   @protected
@@ -347,9 +344,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DartError dco_decode_dart_error(dynamic raw);
-
-  @protected
-  DnsSettings dco_decode_dns_settings(dynamic raw);
 
   @protected
   double dco_decode_f_32(dynamic raw);
@@ -409,9 +403,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RecordingConfig?
       dco_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerRecordingConfig(
           dynamic raw);
-
-  @protected
-  DnsSettings? dco_decode_opt_box_autoadd_dns_settings(dynamic raw);
 
   @protected
   NetworkSettingsField? dco_decode_opt_box_autoadd_network_settings_field(
@@ -724,9 +715,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CodecConfig sse_decode_box_autoadd_codec_config(SseDeserializer deserializer);
 
   @protected
-  DnsSettings sse_decode_box_autoadd_dns_settings(SseDeserializer deserializer);
-
-  @protected
   IncomingCall sse_decode_box_autoadd_incoming_call(
       SseDeserializer deserializer);
 
@@ -788,9 +776,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DartError sse_decode_dart_error(SseDeserializer deserializer);
 
   @protected
-  DnsSettings sse_decode_dns_settings(SseDeserializer deserializer);
-
-  @protected
   double sse_decode_f_32(SseDeserializer deserializer);
 
   @protected
@@ -850,10 +835,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RecordingConfig?
       sse_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerRecordingConfig(
           SseDeserializer deserializer);
-
-  @protected
-  DnsSettings? sse_decode_opt_box_autoadd_dns_settings(
-      SseDeserializer deserializer);
 
   @protected
   NetworkSettingsField? sse_decode_opt_box_autoadd_network_settings_field(
@@ -1178,10 +1159,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       CodecConfig self, SseSerializer serializer);
 
   @protected
-  void sse_encode_box_autoadd_dns_settings(
-      DnsSettings self, SseSerializer serializer);
-
-  @protected
   void sse_encode_box_autoadd_incoming_call(
       IncomingCall self, SseSerializer serializer);
 
@@ -1242,9 +1219,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_dart_error(DartError self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_dns_settings(DnsSettings self, SseSerializer serializer);
 
   @protected
   void sse_encode_f_32(double self, SseSerializer serializer);
@@ -1310,10 +1284,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void
       sse_encode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerRecordingConfig(
           RecordingConfig? self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_opt_box_autoadd_dns_settings(
-      DnsSettings? self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_box_autoadd_network_settings_field(

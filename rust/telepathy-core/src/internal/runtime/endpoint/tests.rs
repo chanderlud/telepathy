@@ -2,6 +2,9 @@
 use super::{ONLINE_TIMEOUT, wait_online};
 use crate::internal::runtime::RuntimeIntent;
 use crate::types::{NetworkConfig, NetworkSettings};
+use futures_util::StreamExt;
+use iroh::address_lookup::EndpointInfo;
+use iroh::dns::DnsResolver;
 use iroh::tls::CaTlsConfig;
 use iroh::{Endpoint, RelayConfig, RelayMap, RelayUrl, SecretKey, Watcher};
 use iroh_relay::server::{
@@ -9,8 +12,12 @@ use iroh_relay::server::{
     testing::self_signed_tls_certs_and_config,
 };
 use std::net::{Ipv4Addr, TcpListener};
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UdpSocket;
 use tokio::time::timeout;
+use tokio_rustls::TlsAcceptor;
 
 /// Runs a relay. One that does not know its URL offers only the older
 /// handshakes, as every relay before version 1.6 does.
@@ -41,7 +48,9 @@ async fn bind_endpoint(relays: RelayMap) -> Endpoint {
         ..NetworkSettings::default()
     })
     .expect("build the network settings");
-    config.set_relay_map(Some(relays));
+    config
+        .set_relay_map(Some(relays))
+        .expect("use the test relay");
     // The relay's certificate is self-signed.
     config.set_tls_config(Some(CaTlsConfig::insecure_skip_verify()));
     RuntimeIntent::new(&config)
@@ -50,6 +59,136 @@ async fn bind_endpoint(relays: RelayMap) -> Endpoint {
         .bind()
         .await
         .expect("bind the endpoint")
+}
+
+#[tokio::test]
+async fn default_discovery_requests_an_https_tunnel_and_stops_if_it_fails() {
+    let proxy = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let dns = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let config = NetworkConfig::default();
+    config.set_relay_map(Some(RelayMap::empty())).unwrap();
+    let endpoint = RuntimeIntent::new(&config)
+        .endpoint_builder(&SecretKey::generate())
+        .unwrap()
+        .proxy_url(
+            format!("http://{}", proxy.local_addr().unwrap())
+                .parse()
+                .unwrap(),
+        )
+        .dns_resolver(DnsResolver::with_nameserver(dns.local_addr().unwrap()))
+        .bind()
+        .await
+        .unwrap();
+    let discovery = endpoint.address_lookup().unwrap();
+    let mut results = discovery.resolve(SecretKey::generate().public());
+    let mut tunnels = 0;
+    let proxy_requests = async {
+        loop {
+            let (socket, _) = proxy.accept().await.unwrap();
+            let mut request = String::new();
+            BufReader::new(socket)
+                .read_line(&mut request)
+                .await
+                .unwrap();
+            assert!(
+                request.starts_with("CONNECT dns.iroh.link:443 ")
+                    || request.starts_with("CONNECT staging-dns.iroh.link:443 "),
+                "{request}"
+            );
+            tunnels += 1;
+        }
+    };
+    let failure = async {
+        assert!(results.next().await.unwrap().unwrap().is_err());
+        assert!(results.next().await.unwrap().is_err());
+    };
+    let mut query = [0; 512];
+    tokio::select! {
+        biased;
+        result = dns.recv(&mut query) => panic!("unexpected DNS request: {result:?}"),
+        _ = proxy_requests => unreachable!(),
+        result = timeout(Duration::from_secs(10), failure) => result.unwrap(),
+    }
+    assert!(tunnels > 0);
+    endpoint.close().await;
+}
+
+#[tokio::test]
+async fn https_discovery_reads_existing_pkarr_records_and_never_falls_back_to_dns() {
+    let peer = SecretKey::generate();
+    let info = EndpointInfo::new(peer.public())
+        .with_relay_url("https://relay.example.org".parse().unwrap());
+    let payload = info
+        .to_pkarr_signed_packet(&peer, 30)
+        .unwrap()
+        .to_relay_payload();
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let (certs, tls) = self_signed_tls_certs_and_config();
+    let server = TlsAcceptor::from(Arc::new(tls));
+    let config = NetworkConfig::new(NetworkSettings {
+        bind_addresses: vec![Ipv4Addr::LOCALHOST.to_string()],
+        pkarr_relay: Some(format!("https://{}/pkarr", listener.local_addr().unwrap())),
+        ..NetworkSettings::default()
+    })
+    .unwrap();
+    config.set_relay_map(Some(RelayMap::empty())).unwrap();
+    config.set_tls_config(Some(CaTlsConfig::custom_roots(certs)));
+    let dns = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let endpoint = RuntimeIntent::new(&config)
+        .endpoint_builder(&SecretKey::generate())
+        .unwrap()
+        .dns_resolver(DnsResolver::with_nameserver(dns.local_addr().unwrap()))
+        .bind()
+        .await
+        .unwrap();
+    let discovery = endpoint.address_lookup().unwrap();
+    let serve = async move {
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(server.accept(socket).await.unwrap());
+            let mut request = String::new();
+            stream.read_line(&mut request).await.unwrap();
+            if request.starts_with("PUT ") {
+                continue;
+            }
+            assert_eq!(
+                request,
+                format!("GET /pkarr/{} HTTP/1.1\r\n", peer.public().to_z32())
+            );
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                payload.len()
+            );
+            stream.write_all(header.as_bytes()).await.unwrap();
+            stream.write_all(&payload).await.unwrap();
+            stream.shutdown().await.unwrap();
+            break;
+        }
+    };
+    let resolve = async {
+        let mut results = discovery.resolve(info.endpoint_id);
+        let item = results.next().await.unwrap().unwrap().unwrap();
+        assert_eq!(item.endpoint_info(), &info);
+        assert!(results.next().await.is_none());
+    };
+    let exercise = async {
+        tokio::join!(serve, resolve);
+        // The server has closed. A fresh lookup must fail without consulting DNS.
+        let mut failed = discovery.resolve(SecretKey::generate().public());
+        assert!(failed.next().await.unwrap().unwrap().is_err());
+        assert!(failed.next().await.unwrap().is_err());
+    };
+    let mut query = [0; 512];
+    tokio::select! {
+        biased;
+        result = dns.recv(&mut query) => panic!("unexpected DNS request: {result:?}"),
+        result = timeout(Duration::from_secs(10), exercise) => result.unwrap(),
+    }
+    endpoint.close().await;
 }
 
 #[tokio::test]
