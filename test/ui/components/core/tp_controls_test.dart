@@ -44,6 +44,30 @@ void main() {
       expect(presses, 3);
     });
 
+    testWidgets('a fixed label box grows for a label that large text wraps',
+        (WidgetTester tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 2.0;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpWidget(tpTestApp(
+        home: Center(
+          child: TpButton(
+              label: 'Revert primary color to default',
+              width: 200,
+              height: 25,
+              onPressed: () {}),
+        ),
+      ));
+
+      final RenderParagraph label = tester.renderObject<RenderParagraph>(
+          find.text('Revert primary color to default'));
+      expect(label.size.width, 200);
+      expect(label.size.height,
+          greaterThanOrEqualTo(label.getMaxIntrinsicHeight(200) - 0.01),
+          reason: 'the label is cut off below its first line');
+      expect(tester.getSize(find.byType(TpButton)).height,
+          greaterThanOrEqualTo(label.size.height));
+    });
+
     testWidgets('disabled ignores input and reports it to assistive tech',
         (WidgetTester tester) async {
       final SemanticsHandle handle = tester.ensureSemantics();
