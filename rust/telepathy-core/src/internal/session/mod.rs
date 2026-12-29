@@ -4,18 +4,20 @@ mod control_reader;
 mod control_writer;
 mod idle;
 mod negotiation;
+mod peer_silence;
 mod room_handshake;
 mod unexpected_messages;
 
 pub(crate) use control_reader::ControlReader;
 pub(crate) use control_writer::{ControlWriter, control_codec};
 pub(crate) use idle::SessionIo;
+use peer_silence::{Challenge, PeerSilence};
 use unexpected_messages::UnexpectedMessages;
 
 use crate::internal::call::DirectCalls;
 use crate::internal::call::port::{CallInbox, CallPort};
 use crate::internal::call::slot::{CallId, CallSlot};
-use crate::internal::directory::DirectoryHandle;
+use crate::internal::directory::{DirectoryHandle, Replacement};
 use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::media::AudioControls;
 use crate::internal::messages::ProtocolMessage;
@@ -25,7 +27,7 @@ use crate::internal::video::VideoSessions;
 use crate::internal::{Result, error::ErrorKind};
 use crate::types::{Contact, SessionStatus, VideoTerminalReason};
 use futures_util::StreamExt;
-use iroh::endpoint::{Connection, Path, RecvStream};
+use iroh::endpoint::{Connection, Path, RecvStream, VarInt};
 use iroh::{PublicKey, TransportAddr};
 use speedy::Readable;
 use std::sync::Arc;
@@ -39,7 +41,7 @@ use tokio::sync::{Mutex, Notify};
 use tokio::time::interval;
 use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::interval;
@@ -154,6 +156,9 @@ pub struct SessionState {
     reconcile_room_generation: AtomicU64,
 
     deferred_room_predecessor: Mutex<Option<Arc<SessionState>>>,
+
+    /// Signals that a newer connection of the peer waits behind this session.
+    newer_connection: Notify,
 }
 
 impl SessionState {
@@ -177,6 +182,7 @@ impl SessionState {
             room_admission: AtomicU64::new(0),
             reconcile_room_generation: AtomicU64::new(0),
             deferred_room_predecessor: Default::default(),
+            newer_connection: Notify::new(),
         }
     }
 
@@ -353,8 +359,15 @@ impl SessionState {
         self.video.stop_all(VideoTerminalReason::Teardown).await;
     }
 
+    /// A newer connection of the peer waits behind this session. The session gives way to
+    /// it if its own connection turns out to be dead, see [`PeerSilence`].
+    pub(crate) fn challenge_for_newer_connection(&self) {
+        self.newer_connection.notify_one();
+    }
+
     /// Samples the connection every second, and tells the frontend where it runs when
-    /// that changed or the frontend has not heard it.
+    /// that changed or the frontend has not heard it. Closes a connection that stays
+    /// silent while a newer one of the peer waits.
     pub(crate) async fn connection_monitor(
         &self,
         connection: &Connection,
@@ -368,17 +381,41 @@ impl SessionState {
         // while the session is not the peer's current one, and marks it unreported when
         // it becomes current again.
         let mut offered: Option<PrimaryPath> = None;
+        let mut silence = PeerSilence::new(connection.stats().udp_rx.datagrams);
 
         loop {
             select! {
                 _ = self.stop_session.cancelled() => break,
+                _ = self.newer_connection.notified() => {
+                    silence.challenge(connection.stats().udp_rx.datagrams);
+                }
                 _ = interval.tick() => {
                     if connection.close_reason().is_some() {
                         break;
                     }
 
-                    self.upload_bandwidth.store(connection.stats().udp_tx.bytes as usize, Relaxed);
-                    self.download_bandwidth.store(connection.stats().udp_rx.bytes as usize, Relaxed);
+                    let stats = connection.stats();
+                    self.upload_bandwidth.store(stats.udp_tx.bytes as usize, Relaxed);
+                    self.download_bandwidth.store(stats.udp_rx.bytes as usize, Relaxed);
+
+                    match silence.observe(stats.udp_rx.datagrams) {
+                        Some(Challenge::Answered) => {
+                            info!(event = "session_heard_beside_newer_connection", peer.id = %peer, session.id = %self.id);
+                        }
+                        // The session ends as on a connection that timed out, which this
+                        // one would have done later.
+                        Some(Challenge::Unanswered)
+                            if matches!(
+                                directory.replacement_for(peer, self.id, false).await,
+                                Some(Replacement::Candidate)
+                            ) =>
+                        {
+                            warn!(event = "session_silent_beside_newer_connection", peer.id = %peer, session.id = %self.id);
+                            connection.close(VarInt::from_u32(0), b"silent beside a newer connection");
+                            break;
+                        }
+                        _ => {}
+                    }
 
                     match self.sample_primary_path(connection) {
                         Some(path) if self.status_unreported() || offered.as_ref() != Some(&path) => {
