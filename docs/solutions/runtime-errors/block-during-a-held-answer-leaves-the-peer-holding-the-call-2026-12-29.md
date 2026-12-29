@@ -58,8 +58,8 @@ a hang-up. The caller says `Goodbye(None)` to a callee that answered, and the ca
 caller that waits with `Reject(Declined)`.
 
 `offer_call` leaves its wait through `leave_offer`, whether the session stopped or the user
-hung up. An offer whose call is over is withdrawn in both cases, and a session that the app's own
-dial replaced still says so.
+hung up. An offer whose call is over is withdrawn in both cases, also on a session that the
+app's own dial replaced. Only for a call that goes on does such a session say so.
 
 The caller's held answer no longer writes a goodbye of its own after a hang-up. It goes on to
 `call_handshake`, which finds the call over, says goodbye and expects the peer's goodbye to

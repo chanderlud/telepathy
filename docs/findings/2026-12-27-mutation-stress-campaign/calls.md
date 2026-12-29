@@ -42,7 +42,7 @@ tests are explained: the rooms area fixed one on its branch, and the other two a
 | [MS-CALLS-21](#ms-calls-21) | flaky test | low | `race_call_negotiation_crashed_accept_prompt_leaks_pending_incoming_slot` counted the call's end as older than the call | fixed, `59e9e5c9` |
 | [MS-CALLS-22](#ms-calls-22) | bug | low | A goodbye with a reason for the previous call ends the user's next call | fixed, `9cf5578d`, `511481a3`, `06e1fe0d` |
 | [MS-CALLS-23](#ms-calls-23) | missing test | low | Lines that no test ran, and `select!` bodies without a mutant | fixed, `718e5ce1` |
-| [MS-CALLS-24](#ms-calls-24) | bug | medium | A block or a removed contact tells a peer that is in the call that its session stopped, and the peer holds the call for up to ten seconds | fixed, `b57a1d1d` |
+| [MS-CALLS-24](#ms-calls-24) | bug | medium | A block or a removed contact tells a peer that is in the call that its session stopped, and the peer holds the call for up to ten seconds | fixed, `b57a1d1d`, `c80b51af`, `e9eb4fb7` |
 | [MS-ROOMS-19](#ms-rooms-19) | flaky test | low | `a_start_is_refused_while_the_contacts_only_session_finishes` took a log line for the end of a session | fixed, `d1e17dbd` |
 
 Solutions: [waiting offer](../../solutions/runtime-errors/waiting-offer-misreads-what-the-callee-writes-2026-12-27.md)
@@ -949,12 +949,19 @@ review of the merge of the block list into the campaign, where it is Finding 2.
 - **What stays.**
   - The two looks of the helper have to keep their order, and no test can hold a block between
     them.
-  - Suspected, by reading only. The user blocks a contact in the moment a dial of the app's own
-    has replaced the session that carries the offer. The replaced session says
-    `SessionReplaced`, the block removes the new session, and `stop_peer` forgets the peer's
+  - By reading only. A dial of the app's own replaces the session that carries the offer, that
+    session says `SessionReplaced`, and the user blocks the contact before the new session has
+    taken its first step. The block removes the new session, and `stop_peer` forgets the peer's
     withdrawals before that session can send one. The callee's parked prompt would then ring
-    until its own deadline, ten seconds at most. Not reproduced, because the block has to fall
-    between the replacement and the first step of the new session.
+    until its own deadline, ten seconds at most. The review tried it in 120 live rounds without a
+    hit.
+- **Review.** Kimi ran its reproduction again, took the fix out to see the six tests fail, and
+  found one case that was left. When the user hung up or blocked the contact after the
+  replacement and before the old session had told the callee, `leave_offer` still said
+  `SessionReplaced` for a call that nobody would offer again. `e9eb4fb7` looks at the call first
+  and withdraws the offer. `a_replaced_session_withdraws_its_offer_once_the_call_is_over` in
+  `session/negotiation/outgoing.rs` failed before. The order of the drain changed in
+  `c80b51af`. The review found no difference between the two orders in 280 transitions.
 
 ### MS-ROOMS-19
 
