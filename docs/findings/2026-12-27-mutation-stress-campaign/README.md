@@ -4,15 +4,15 @@ The campaign tested the code at `a485f97b` by changing it in small ways and chec
 
 ## Result
 
-It found 145 bugs, of which 144 are fixed. [MS-AUDIO-14](audio.md) waits for a release of `cpal`. The numbers include unbounded growth that a peer can cause, two findings marked as security, and bugs in the test harness and scripts. One bug has an ID in two areas, MS-AUDIO-16 and MS-TOOLING-29.
+It found 147 bugs, of which 146 are fixed. [MS-AUDIO-14](audio.md) waits for a release of `cpal`. The numbers include unbounded growth that a peer can cause, three findings marked as security, and bugs in the test harness and scripts. One bug has an ID in two areas, MS-AUDIO-16 and MS-TOOLING-29.
 
 | Area | Components | High | Medium | Low | Missing or weak tests | Record |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
-| calls | `telepathy-core`: `call/`, `session/`, `messages.rs`, `error.rs` | 0 | 4 | 4 | 13 | [calls.md](calls.md) |
+| calls | `telepathy-core`: `call/`, `session/`, `messages.rs`, `error.rs` | 0 | 5 | 4 | 13 | [calls.md](calls.md) |
 | rooms | `telepathy-core`: `room/`, `directory/`, `runtime/`, `internal.rs`, `frontend_events.rs`, `callbacks.rs` | 2 | 8 | 8 | 3 | [rooms.md](rooms.md) |
 | audio | `telepathy-audio`, and `media/` in `telepathy-core` | 2 | 5 | 11 | 1 | [audio.md](audio.md) |
 | video | `telepathy-core`: `video/`, `overlay`, `flutter`, `types.rs`, `lib.rs` | 1 | 3 | 7 | 2 | [video.md](video.md) |
-| flutter | `lib/` and `test/` | 0 | 21 | 34 | 18 | [flutter.md](flutter.md) |
+| flutter | `lib/` and `test/` | 0 | 22 | 34 | 18 | [flutter.md](flutter.md) |
 | tooling | `telepathy-cli`, `system-tests/`, `.github/scripts/`, `scripts/`, `web/`, `rust_builder/` and the platform runners | 1 | 11 | 23 | 19 | [tooling.md](tooling.md) |
 
 Eight flaky tests were found as well. Seven are fixed, and MS-VIDEO-11 is explained in its record.
@@ -27,6 +27,8 @@ The high ones:
 | MS-ROOMS-02 | A room member who came online more than about a minute after the other was never dialed |
 | MS-VIDEO-05 | The Windows overlay leaked about 100 KiB for every frame it drew |
 | MS-TOOLING-36 | `run-in-user-namespace.sh` started as root unmounted `/dev` and `/sys` of the machine |
+
+`master` was merged on 2026-12-28 at `ca0716c6`, which brought the block list. The review of the merge found two more bugs, both in blocking a peer. A block waited behind an earlier save while the peer stayed connected (MS-FLUTTER-74), and a peer that had just answered held the call for up to ten seconds after it was blocked or its contact was removed (MS-CALLS-24).
 
 What a peer could do to an app that does not answer events, for example a phone app in the background, is bounded now. MS-ROOMS-14, 20, 21 and 22 and MS-VIDEO-02 cover it, and the table under MS-ROOMS-20 lists every event with its bound.
 
@@ -46,20 +48,20 @@ The runs were made at the commit each record names. Later fixes were checked wit
 
 ## Tests
 
-Run on Linux with retries and reruns turned off. The last column is the merged code at `a2bf2e91`. After it only documents and one comment in a generated file changed.
+Run on Linux with retries and reruns turned off. The last column is the code at `e9eb4fb7`, with `master` merged. After it only documents changed. The coverage was measured at `a2bf2e91`, before that merge.
 
 | Suite | At `a485f97b` | At the end |
 | --- | --- | --- |
-| Rust main suite | 474 passed, 2 skipped | 744 passed, 2 skipped |
-| Core integration suite | 345 passed | 418 passed, in each of 10 rounds |
-| Flutter tests | 611 passed, 2 skipped | 1,130 passed |
+| Rust main suite | 474 passed, 2 skipped | 745 passed, 2 skipped |
+| Core integration suite | 345 passed | 432 passed, in each of 10 rounds |
+| Flutter tests | 611 passed, 2 skipped | 1,145 passed |
 | Line coverage of `lib/` | 90.0% | 96.5% |
 | Line coverage of the Rust production code | not measured | 96.9% |
-| System tests | 124 passed, 3 skipped | 306 passed, 46 skipped |
+| System tests | 124 passed, 3 skipped | 306 passed, 51 skipped |
 | Browser tests | 24 passed | 64 passed |
 | Script tests | 19 passed | 43 passed |
 
-The baselines of the system and browser tests were taken after the first fixes of the CLI, before the harness changed. `cargo fmt`, Clippy for the three packages with all targets and features, `dart format` and `flutter analyze` are clean, apart from seven older Clippy warnings in the tests and an example of `telepathy-audio`. The generated bindings match the code.
+The system tests ran as a normal user through `run-in-user-namespace.sh`. The 51 that are skipped there test the launchers themselves or make namespaces of their own, and they passed outside it. The baselines of the system and browser tests were taken after the first fixes of the CLI, before the harness changed. `cargo fmt`, Clippy for the three packages with all targets and features, `dart format` and `flutter analyze` are clean, apart from seven older Clippy warnings in the tests and an example of `telepathy-audio`. The generated bindings match the code.
 
 The Rust coverage counts the main and the core integration suite and leaves out the test modules. Most of the 502 lines that are left cannot run on Linux, only print, or belong to the CLI, which the system tests run in a process of its own. The records give the reasons.
 
