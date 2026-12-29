@@ -10,5 +10,14 @@ extension LayoutContext on BuildContext {
 
   bool get isCompactWide => isWideLayout && isCompactControls;
 
+  /// Whether the window has room beside the contacts and too little below them, as
+  /// on a phone in landscape. The on-screen keyboard does not count, or the layout
+  /// would change under the text field it is for.
+  bool get isShortWide {
+    final Size window = MediaQuery.sizeOf(this);
+    return window.width >= AppConstants.wideLayoutBreakpoint &&
+        window.height < AppConstants.shortHeightBreakpoint;
+  }
+
   bool get isCompactContacts => isCompactControls && !isWideLayout;
 }

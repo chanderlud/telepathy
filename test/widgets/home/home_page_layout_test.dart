@@ -51,7 +51,7 @@ void main() {
     harness
         .addContact(FakeContact(id: 'c1', contactNickname: 'Default Profile'));
 
-    setCanvasSize(tester, const Size(620, 400));
+    setCanvasSize(tester, const Size(620, 600));
     await pumpApp(tester, harness);
 
     expect(tester.getRect(find.byType(ContactsList)).height, 170,

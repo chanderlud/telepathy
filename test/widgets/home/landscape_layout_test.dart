@@ -1,0 +1,182 @@
+import 'package:flutter/rendering.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:telepathy/controllers/chat_controller.dart';
+import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/ui/ui.dart';
+import 'package:telepathy/widgets/call/call_controls.dart';
+import 'package:telepathy/widgets/chat/chat_widget.dart';
+import 'package:telepathy/widgets/contacts/contact_widget.dart';
+import 'package:telepathy/widgets/contacts/contacts_list.dart';
+
+import '../../support/control_finders.dart';
+import '../../support/fake_contact.dart';
+import '../chat/support/received_chat.dart';
+import 'support/layout_harness.dart';
+
+/// Phones in landscape, with the height their keyboard takes.
+const List<({Size window, double keyboard})> _phones =
+    <({Size window, double keyboard})>[
+  (window: Size(915, 411), keyboard: 261),
+  (window: Size(844, 390), keyboard: 220),
+  (window: Size(640, 360), keyboard: 200),
+];
+
+void main() {
+  setUpAll(Harness.loadAppFont);
+
+  final TestVariant<TargetPlatform> onAPhone =
+      TargetPlatformVariant.only(TargetPlatform.android);
+  final Finder messageField = find.descendant(
+      of: find.byType(ChatWidget), matching: find.byType(EditableText));
+  late Harness harness;
+  final FakeContact alice =
+      FakeContact(id: 'peer-alice', contactNickname: 'Alice');
+
+  Future<void> pumpPhone(WidgetTester tester, Size window) async {
+    setCanvasSize(tester, window);
+    tester.view.padding = const FakeViewPadding(top: 24);
+    await pumpApp(tester, harness);
+  }
+
+  Future<void> openKeyboard(WidgetTester tester, double height) async {
+    tester.view.viewInsets = FakeViewPadding(bottom: height);
+    await tester.pumpAndSettle();
+  }
+
+  setUp(() async {
+    harness = await Harness.create();
+    harness.addContact(alice);
+    for (int i = 1; i <= 6; i++) {
+      harness.addContact(
+          FakeContact(id: 'peer-$i', contactNickname: 'Contact $i'));
+    }
+  });
+
+  for (final (:Size window, :double keyboard) in _phones) {
+    final String size = '${window.width.toInt()}x${window.height.toInt()}';
+
+    testWidgets('every slider and button of a call is in view at $size',
+        (WidgetTester tester) async {
+      harness.startCallWith(alice);
+      await pumpPhone(tester, window);
+
+      final ScrollableState sliders = tester.state(find.descendant(
+          of: find.byType(CallControls), matching: find.byType(Scrollable)));
+      expect(sliders.position.maxScrollExtent, 0);
+      expect(find.byType(TpSlider).hitTestable(), findsNWidgets(3));
+      expect(find.bySemanticsLabel('Settings').hitTestable(), findsOneWidget);
+      expect(tester.getRect(find.byType(ContactsList)).right,
+          lessThan(tester.getRect(find.byType(CallControls)).left),
+          reason: 'the contacts are beside the controls');
+    }, variant: onAPhone);
+
+    testWidgets('the chat can be read and written above the keyboard at $size',
+        (WidgetTester tester) async {
+      harness.startCallWith(alice);
+      await pumpPhone(tester, window);
+      await tester.tap(find.bySemanticsLabel('Chat'));
+      await tester.pumpAndSettle();
+      final ChatStateController chat =
+          tester.element(find.byType(ChatWidget)).read<ChatStateController>();
+      chat.messageReceived(receivedChat(text: 'Are you on the train?'));
+      await openKeyboard(tester, keyboard);
+
+      expect(find.text('Are you on the train?').hitTestable(), findsOneWidget);
+      expect(messageField.hitTestable(), findsOneWidget);
+      expect(tester.getRect(messageField).bottom,
+          lessThanOrEqualTo(window.height - keyboard));
+
+      await chat.addAttachment(
+          'minutes.pdf', () => Stream<List<int>>.value(<int>[1]),
+          generation: chat.callGeneration);
+      await tester.pumpAndSettle();
+      expect(
+          find.bySemanticsLabel('Remove attachment minutes.pdf').hitTestable(),
+          findsOneWidget);
+    }, variant: onAPhone);
+
+    testWidgets('a contact can be added above the keyboard at $size',
+        (WidgetTester tester) async {
+      await pumpPhone(tester, window);
+      final Rect contacts = tester.getRect(find.byType(ContactsList));
+      await tester.tap(find.bySemanticsLabel('Add contact or room'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Contact'));
+      await tester.pumpAndSettle();
+      await openKeyboard(tester, keyboard);
+
+      expect(tester.getRect(find.byType(ContactsList)), contacts,
+          reason: 'the page behind the dialog stays as it was');
+      for (final String label in <String>['Nickname', 'Peer ID']) {
+        final Finder field = textFieldLabelled(label);
+        await tester.showKeyboard(field);
+        await tester.pumpAndSettle();
+        final Rect caretLine = tester.getRect(find.descendant(
+            of: field, matching: find.byType(EditableText), matchRoot: true));
+        expect(caretLine.bottom, lessThanOrEqualTo(window.height - keyboard),
+            reason: label);
+      }
+      final Finder add = buttonOf(find.text('Add Contact').last);
+      await tester.ensureVisible(add);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(add).bottom,
+          lessThanOrEqualTo(window.height - keyboard));
+    }, variant: onAPhone);
+
+    testWidgets('twice the text size fits at $size',
+        (WidgetTester tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      harness.stateController
+        ..setSessionManager(ManagerState.failed)
+        ..updateSession((
+          alice.peerId(),
+          const SessionStatus.connected(
+              relayed: true, remoteAddress: 'usw1-1.relay.example')
+        ));
+      harness.startCallWith(alice);
+      await pumpPhone(tester, window);
+
+      final RenderParagraph timer =
+          tester.renderObject(find.textContaining('00:00:0'));
+      expect(timer.size.height,
+          greaterThanOrEqualTo(timer.getMaxIntrinsicHeight(double.infinity)),
+          reason: 'the time of the call is cut off');
+    }, variant: onAPhone);
+  }
+
+  testWidgets('the contacts fill their column with rows of the usual height',
+      (WidgetTester tester) async {
+    await pumpPhone(tester, const Size(915, 411));
+
+    final Iterable<double> heights = tester
+        .renderObjectList<RenderBox>(find.byType(ContactWidget).hitTestable())
+        .map((RenderBox row) => row.size.height);
+    expect(heights, hasLength(5));
+    expect(heights, everyElement(inInclusiveRange(minRowHeight, 70)));
+  }, variant: onAPhone);
+
+  testWidgets('turning the phone keeps the chat open',
+      (WidgetTester tester) async {
+    harness.startCallWith(alice);
+    await pumpPhone(tester, const Size(411, 915));
+    await tester.tap(find.bySemanticsLabel('Chat'));
+    await tester.pumpAndSettle();
+    expect(messageField.hitTestable(), findsOneWidget);
+
+    tester.view.physicalSize = const Size(915, 411);
+    await tester.pumpAndSettle();
+
+    expect(messageField.hitTestable(), findsOneWidget);
+  }, variant: onAPhone);
+
+  testWidgets('a low desktop window has room for the sliders too',
+      (WidgetTester tester) async {
+    setCanvasSize(tester, const Size(1280, 500));
+    await pumpApp(tester, harness);
+
+    expect(find.byType(TpSlider).hitTestable(), findsNWidgets(3));
+  });
+}

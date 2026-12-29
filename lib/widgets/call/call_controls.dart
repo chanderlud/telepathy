@@ -205,9 +205,9 @@ class _CallControlsState extends State<CallControls> {
                 style: const TextStyle(fontSize: 20));
           }
 
-          return SizedBox(
-            height: isCompact ? 30 : 40,
-            child: Center(child: body),
+          return ConstrainedBox(
+            constraints: BoxConstraints(minHeight: isCompact ? 30 : 40),
+            child: Center(heightFactor: 1, child: body),
           );
         }),
         // The sliders fit without scrolling at every regular window size. In a

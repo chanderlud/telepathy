@@ -289,18 +289,12 @@ class ContactWidgetState extends State<ContactWidget> {
                 // Tight, because a loose slot leaves the call button floating
                 // mid-row.
                 Expanded(
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(connectedStatus.relayed ? 'relayed' : 'direct'),
-                      const SizedBox(width: 5),
-                      Flexible(
-                        fit: FlexFit.loose,
-                        child: Text(connectedStatus.remoteAddress,
-                            overflow: TextOverflow.ellipsis, maxLines: 1),
-                      ),
-                    ],
+                  child: Text(
+                    '${connectedStatus.relayed ? 'relayed' : 'direct'} '
+                    '${connectedStatus.remoteAddress}',
+                    textAlign: TextAlign.end,
+                    overflow: TextOverflow.ellipsis,
+                    maxLines: 1,
                   ),
                 ),
               if (active || pending)

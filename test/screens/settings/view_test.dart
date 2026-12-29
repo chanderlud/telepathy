@@ -51,6 +51,20 @@ void main() {
     expect(find.byType(SettingsMenu), findsNothing);
   });
 
+  testWidgets('every section can be reached on a phone in landscape',
+      (WidgetTester tester) async {
+    await _pumpSettingsPage(tester,
+        maxWidth: 640, window: const Size(640, 360));
+
+    await tester.scrollUntilVisible(find.text('View Log'), 50,
+        scrollable: find.descendant(
+            of: find.byType(SettingsMenu), matching: find.byType(Scrollable)));
+    await tester.tap(find.text('View Log'));
+    await tester.pump();
+
+    expect(find.byType(LogsSettings), findsOneWidget);
+  });
+
   testWidgets('narrow menu dismisses when focus leaves it',
       (WidgetTester tester) async {
     final outsideFocusNode = FocusNode();
@@ -305,6 +319,7 @@ Future<void> _pumpSettingsPage(
   required double maxWidth,
   FocusNode? outsideFocusNode,
   ValueListenable<double>? resizedTo,
+  Size window = const Size(900, 900),
 }) async {
   final options = SharedPreferencesAsync();
   final audioSettingsController = AudioSettingsController(options: options);
@@ -344,7 +359,7 @@ Future<void> _pumpSettingsPage(
   await pumpInShell(
     tester,
     home,
-    size: const Size(900, 900),
+    size: window,
     providers: [
       ChangeNotifierProvider<StateController>.value(value: StateController()),
       ChangeNotifierProvider<AudioSettingsController>.value(

@@ -44,4 +44,26 @@ void main() {
     expect(await layoutOf(tester, const Size(600, 679.5)),
         (false, true, false, true));
   });
+
+  testWidgets('a window too low for the controls under the contacts is short',
+      (WidgetTester tester) async {
+    Future<bool> isShortWide(Size size, {double keyboard = 0}) async {
+      late bool short;
+      await tester.pumpWidget(MediaQuery(
+        data: MediaQueryData(
+            size: size, viewInsets: EdgeInsets.only(bottom: keyboard)),
+        child: Builder(builder: (BuildContext context) {
+          short = context.isShortWide;
+          return const SizedBox.shrink();
+        }),
+      ));
+      return short;
+    }
+
+    expect(await isShortWide(const Size(600, 539.5)), isTrue);
+    expect(await isShortWide(const Size(600, 540)), isFalse);
+    expect(await isShortWide(const Size(599.5, 360)), isFalse);
+    expect(await isShortWide(const Size(1280, 800), keyboard: 400), isFalse,
+        reason: 'a tablet keeps its layout under the keyboard');
+  });
 }

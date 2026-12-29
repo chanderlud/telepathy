@@ -16,8 +16,10 @@ class SettingsMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      mainAxisAlignment: MainAxisAlignment.start,
+    // A phone in landscape is too short for every item.
+    return SizedBox.expand(
+        child: SingleChildScrollView(
+            child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _buildItem(context, SettingsSection.general, 'General'),
@@ -38,7 +40,7 @@ class SettingsMenu extends StatelessWidget {
           _buildItem(context, SettingsSection.overlay, 'Overlay'),
         ],
       ],
-    );
+    )));
   }
 
   Widget _buildItem(

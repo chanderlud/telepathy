@@ -24,6 +24,7 @@ class TpTabs extends StatefulWidget {
     this.headerDecoration,
     this.headerPadding = EdgeInsets.zero,
     this.headerHeight = defaultHeaderHeight,
+    this.showHeader = true,
   });
 
   final List<TpTab> tabs;
@@ -37,6 +38,9 @@ class TpTabs extends StatefulWidget {
   /// Height of the tab row, excluding [headerPadding]. The indicator sits
   /// at its bottom edge.
   final double headerHeight;
+
+  /// Whether the tab row is there. Pages can be swiped without it.
+  final bool showHeader;
 
   static const double defaultHeaderHeight = 48;
 
@@ -181,7 +185,7 @@ class _TpTabsState extends State<TpTabs> {
 
     return Column(
       children: <Widget>[
-        header,
+        Visibility(visible: widget.showHeader, child: header),
         Flexible(
           child: PageView(
             controller: _pages,

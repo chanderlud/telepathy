@@ -5,6 +5,9 @@ class AppConstants {
   static const double cardRadius = 10.0;
   static const double wideLayoutBreakpoint = 600.0;
   static const double compactHeightBreakpoint = 680.0;
+
+  /// Below this height the call controls no longer fit under the contacts.
+  static const double shortHeightBreakpoint = 540.0;
   static const double topSectionMaxHeightWide = 275.0;
 
   /// Must fit the compact call details, which are the title, both levels and

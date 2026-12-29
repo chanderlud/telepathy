@@ -231,11 +231,10 @@ void main() {
       await session(const SessionStatus.connected(
           relayed: true, remoteAddress: 'relay.example'));
       expect(shown(tester), <String>{'Call icon'});
-      expect(find.text('relayed'), findsOneWidget);
-      expect(find.text('relay.example'), findsOneWidget);
+      expect(find.text('relayed relay.example'), findsOneWidget);
       await session(const SessionStatus.connected(
           relayed: false, remoteAddress: '203.0.113.7:41000'));
-      expect(find.text('direct'), findsOneWidget);
+      expect(find.text('direct 203.0.113.7:41000'), findsOneWidget);
 
       harness.stateController.setPendingContact(ada);
       await tester.pump();

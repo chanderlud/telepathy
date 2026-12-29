@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
@@ -16,8 +18,7 @@ const double contactsHeaderHeight = 36;
 const double addButtonSize = 36;
 const double addIconSize = 28;
 
-/// Viewport height at which three rows fit. Below it the list shows two.
-const double minThreeItemListHeight = 160;
+const double minRowHeight = 53;
 
 class ContactsList extends StatelessWidget {
   final List<Contact> contacts;
@@ -52,14 +53,16 @@ class ContactsList extends StatelessWidget {
           LayoutBuilder(builder: (context, headerConstraints) {
             // A narrow card drops the "Session Manager" label and keeps the
             // icons, because the whole row would overflow.
-            const double contactsTitleWidth = 126;
+            final double textScale =
+                MediaQuery.textScalerOf(context).scale(16) / 16;
+            final double contactsTitleWidth = 80 * textScale + 46;
             const double statusIconWidth = 44; // gap + icon + chip padding
             const double restartButtonWidth = 38;
             final double labelBudget = headerConstraints.maxWidth -
                 contactsTitleWidth -
                 statusIconWidth -
                 (managerState == ManagerState.failed ? restartButtonWidth : 0);
-            final bool showManagerLabel = labelBudget >= 110;
+            final bool showManagerLabel = labelBudget >= 110 * textScale;
 
             return Padding(
                 padding: EdgeInsets.symmetric(
@@ -67,21 +70,24 @@ class ContactsList extends StatelessWidget {
                   vertical: isCompact ? 0 : 7,
                 ),
                 child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    ConstrainedBox(
+                    Expanded(
+                        child: ConstrainedBox(
                       // A minimum, so the heading keeps its height with
                       // enlarged text.
                       constraints: const BoxConstraints(
                         minHeight: contactsHeaderHeight,
                       ),
                       child: Row(
-                        mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
-                          Text(
-                            'Contacts',
-                            style: context.tp.type.heading,
+                          Flexible(
+                            child: Text(
+                              'Contacts',
+                              style: context.tp.type.heading,
+                              overflow: TextOverflow.ellipsis,
+                              maxLines: 1,
+                            ),
                           ),
                           const SizedBox(width: 10),
                           SizedBox.square(
@@ -100,62 +106,54 @@ class ContactsList extends StatelessWidget {
                           ),
                         ],
                       ),
-                    ),
-                    Flexible(
-                      fit: FlexFit.loose,
-                      child: Transform.translate(
-                        offset: Offset(0, isCompact ? 0 : 1.5),
-                        child: Container(
-                          height: 34,
-                          decoration: BoxDecoration(
-                            color: context.tp.colors.bgRaised,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                                color: context.tp.colors.borderDefault),
-                          ),
-                          padding: EdgeInsets.only(
-                              left: showManagerLabel ? 8 : 3, right: 3),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              if (showManagerLabel)
-                                Flexible(
-                                  fit: FlexFit.loose,
-                                  child: Text(
-                                    'Session Manager',
-                                    style: context.tp.type.strong,
-                                    overflow: TextOverflow.ellipsis,
-                                    maxLines: 1,
+                    )),
+                    Transform.translate(
+                      offset: Offset(0, isCompact ? 0 : 1.5),
+                      child: Container(
+                        constraints: const BoxConstraints(minHeight: 34),
+                        decoration: BoxDecoration(
+                          color: context.tp.colors.bgRaised,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                              color: context.tp.colors.borderDefault),
+                        ),
+                        padding: EdgeInsets.only(
+                            left: showManagerLabel ? 8 : 3, right: 3),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            if (showManagerLabel)
+                              Text(
+                                'Session Manager',
+                                style: context.tp.type.strong,
+                              ),
+                            if (showManagerLabel) const SizedBox(width: 5),
+                            managerStatusIcon(context, managerState),
+                            if (managerState == ManagerState.failed) ...[
+                              const SizedBox(width: 10),
+                              SizedBox.square(
+                                dimension: 28,
+                                child: TpIconButton(
+                                  onPressed: () => reportBackendError(
+                                    context,
+                                    'Session manager restart failed',
+                                    telepathy.restartManager,
+                                  ),
+                                  constraints: const BoxConstraints.tightFor(
+                                    width: 28,
+                                    height: 28,
+                                  ),
+                                  padding: EdgeInsets.zero,
+                                  icon: TpIcon(
+                                    TpIcons.restart,
+                                    color: context.tp.colors.danger,
+                                    semanticLabel: 'Restart session manager',
                                   ),
                                 ),
-                              if (showManagerLabel) const SizedBox(width: 5),
-                              managerStatusIcon(context, managerState),
-                              if (managerState == ManagerState.failed) ...[
-                                const SizedBox(width: 10),
-                                SizedBox.square(
-                                  dimension: 28,
-                                  child: TpIconButton(
-                                    onPressed: () => reportBackendError(
-                                      context,
-                                      'Session manager restart failed',
-                                      telepathy.restartManager,
-                                    ),
-                                    constraints: const BoxConstraints.tightFor(
-                                      width: 28,
-                                      height: 28,
-                                    ),
-                                    padding: EdgeInsets.zero,
-                                    icon: TpIcon(
-                                      TpIcons.restart,
-                                      color: context.tp.colors.danger,
-                                      semanticLabel: 'Restart session manager',
-                                    ),
-                                  ),
-                                ),
-                              ],
+                              ),
                             ],
-                          ),
+                          ],
                         ),
                       ),
                     )
@@ -169,11 +167,10 @@ class ContactsList extends StatelessWidget {
               tone: TpSurfaceTone.sunken,
               padding: const EdgeInsets.symmetric(vertical: 3),
               child: LayoutBuilder(builder: (context, constraints) {
-                // The viewport always fits a whole number of rows. The measured
-                // height decides, because the wide compact layout still fits
-                // three.
-                final itemHeight = constraints.maxHeight /
-                    (constraints.maxHeight >= minThreeItemListHeight ? 3 : 2);
+                // The viewport always fits a whole number of rows.
+                final int rowsInView =
+                    math.max(1, constraints.maxHeight ~/ minRowHeight);
+                final double itemHeight = constraints.maxHeight / rowsInView;
 
                 return ListView.builder(
                   itemCount: items.length,

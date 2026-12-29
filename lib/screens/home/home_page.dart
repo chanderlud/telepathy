@@ -22,27 +22,38 @@ class HomePage extends StatelessWidget {
   }
 
   Widget _buildPage(BuildContext context) {
-    // Keeps the page above the on-screen keyboard.
-    final double keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+    // Keeps the page above the on-screen keyboard. One that belongs to a dialog
+    // leaves the page behind it alone.
+    final double keyboardInset = ModalRoute.isCurrentOf(context) ?? true
+        ? MediaQuery.viewInsetsOf(context).bottom
+        : 0;
     return ColoredBox(
       color: context.tp.colors.bgApp,
       child: Padding(
         padding: EdgeInsets.only(bottom: keyboardInset),
-        child: _buildBody(context),
+        child: _buildBody(context, isTyping: keyboardInset > 0),
       ),
     );
   }
 
-  Widget _buildBody(BuildContext context) {
+  Widget _buildBody(BuildContext context, {required bool isTyping}) {
+    final bool isShortWide = context.isShortWide;
+    // A keyboard leaves a short window little more than the chat's text field.
+    final bool isTight = isShortWide && isTyping;
     return Padding(
-        padding: const EdgeInsets.all(20.0),
+        padding: isTight
+            ? const EdgeInsets.fromLTRB(20, 0, 20, 4)
+            : isShortWide
+                ? const EdgeInsets.fromLTRB(20, 8, 20, 16)
+                : const EdgeInsets.all(20.0),
         child: SafeArea(
             bottom: false,
             child: LayoutBuilder(
                 builder: (BuildContext context, BoxConstraints constraints) {
               const Widget contactsList = SortedContactsList();
 
-              if (constraints.maxWidth > AppConstants.wideLayoutBreakpoint) {
+              if (constraints.maxWidth > AppConstants.wideLayoutBreakpoint &&
+                  !isShortWide) {
                 final bool isCompactWide = context.isCompactWide;
                 return Column(
                   children: [
@@ -115,35 +126,46 @@ class HomePage extends StatelessWidget {
                 // unpadded window width, which still counts as wide between 600
                 // and 640 px.
                 final bool isCompact = context.isCompactControls;
-                return Column(children: [
-                  Container(
-                    constraints: BoxConstraints(
-                      maxHeight: isCompact
-                          ? AppConstants.topSectionMaxHeightNarrowCompact
-                          : AppConstants.topSectionMaxHeightNarrow,
-                    ),
-                    child: context.watch<StateController>().activeRoom != null
-                        ? SizedBox(
-                            height: isCompact
-                                ? AppConstants.topSectionMaxHeightNarrowCompact
-                                : AppConstants.topSectionMaxHeightNarrow,
-                            child: const RoomDetailsWidget())
-                        : contactsList,
-                  ),
-                  SizedBox(height: isCompact ? 10 : 20),
-                  const HomeTabView(tabs: [
-                    HomeTab(
-                      tab: TpTab(icon: TpIcons.phone, label: 'Call'),
-                      child: CallControls(),
-                    ),
-                    HomeTab(
-                      tab: TpTab(icon: TpIcons.chat, label: 'Chat'),
-                      child: Padding(
-                          padding: EdgeInsets.only(top: 5, bottom: 10),
-                          child: ChatWidget()),
-                    ),
-                  ])
-                ]);
+                final bool inRoom =
+                    context.watch<StateController>().activeRoom != null;
+                final double topHeight = isCompact
+                    ? AppConstants.topSectionMaxHeightNarrowCompact
+                    : AppConstants.topSectionMaxHeightNarrow;
+                // One Flex for both directions, so that turning a phone keeps the
+                // selected tab.
+                return Flex(
+                    direction: isShortWide ? Axis.horizontal : Axis.vertical,
+                    children: [
+                      if (isShortWide)
+                        Expanded(
+                            child: inRoom
+                                ? const RoomDetailsWidget()
+                                : contactsList)
+                      else
+                        Container(
+                          constraints: BoxConstraints(maxHeight: topHeight),
+                          child: inRoom
+                              ? SizedBox(
+                                  height: topHeight,
+                                  child: const RoomDetailsWidget())
+                              : contactsList,
+                        ),
+                      SizedBox.square(dimension: isCompact ? 10 : 20),
+                      HomeTabView(showHeader: !isTight, tabs: [
+                        const HomeTab(
+                          tab: TpTab(icon: TpIcons.phone, label: 'Call'),
+                          child: CallControls(),
+                        ),
+                        HomeTab(
+                          tab: const TpTab(icon: TpIcons.chat, label: 'Chat'),
+                          child: Padding(
+                              padding: isTight
+                                  ? EdgeInsets.zero
+                                  : const EdgeInsets.only(top: 5, bottom: 10),
+                              child: const ChatWidget()),
+                        ),
+                      ])
+                    ]);
               }
             })));
   }

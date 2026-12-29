@@ -4,7 +4,10 @@ import 'package:telepathy/ui/theme/tp_theme.dart';
 
 /// A dialog surface with an optional [title], scrollable [content], and
 /// right-aligned [actions]. Show it with [showTpDialog].
-class TpDialog extends StatelessWidget {
+///
+/// In a window as short as a phone in landscape the title and the actions scroll
+/// with the content, because the on-screen keyboard leaves them no room.
+class TpDialog extends StatefulWidget {
   const TpDialog({
     super.key,
     this.title,
@@ -45,34 +48,71 @@ class TpDialog extends StatelessWidget {
   /// dialogs keep their width on phones and narrow desktop windows.
   static const double narrowWindowWidth = 480;
 
+  /// Windows shorter than this scroll the whole dialog. The keyboard does not
+  /// count, or the dialog would change under the text field it is for.
+  static const double shortWindowHeight = 480;
+
+  @override
+  State<TpDialog> createState() => _TpDialogState();
+}
+
+class _TpDialogState extends State<TpDialog> {
+  /// Keeps the content's state when the phone is turned.
+  final GlobalKey _contentKey = GlobalKey();
+
   @override
   Widget build(BuildContext context) {
     final theme = context.tp;
+    final Widget? title = widget.title;
+    final double? width = widget.width;
+    final Size window =
+        MediaQuery.maybeSizeOf(context) ?? const Size.square(double.infinity);
+    final bool scrollsWhole =
+        widget.scrollable && window.height < TpDialog.shortWindowHeight;
     final String? label =
-        semanticLabel ?? (title is Text ? (title! as Text).data : null);
+        widget.semanticLabel ?? (title is Text ? title.data : null);
+    final Widget? content = widget.content == null
+        ? null
+        : KeyedSubtree(key: _contentKey, child: widget.content!);
 
     final List<Widget> children = <Widget>[
       if (title != null)
         DefaultTextStyle.merge(
           style: theme.type.heading,
-          child: Semantics(header: true, child: title!),
+          child: Semantics(header: true, child: title),
         ),
       if (title != null && content != null) SizedBox(height: theme.space.xl),
       if (content != null)
-        Flexible(
-          child: scrollable ? SingleChildScrollView(child: content!) : content!,
-        ),
-      if (actions.isNotEmpty) ...<Widget>[
+        if (scrollsWhole)
+          content
+        else
+          Flexible(
+            child: widget.scrollable
+                ? SingleChildScrollView(child: content)
+                : content,
+          ),
+      if (widget.actions.isNotEmpty) ...<Widget>[
         SizedBox(height: theme.space.xxl),
         OverflowBar(
           alignment: MainAxisAlignment.end,
           overflowAlignment: OverflowBarAlignment.end,
           spacing: theme.space.md,
           overflowSpacing: theme.space.md,
-          children: actions,
+          children: widget.actions,
         ),
       ],
     ];
+
+    Widget body = Padding(
+      padding: widget.contentPadding ??
+          EdgeInsets.all(scrollsWhole ? theme.space.xl : theme.space.xxl),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: children,
+      ),
+    );
+    if (scrollsWhole) body = SingleChildScrollView(child: body);
 
     Widget surface = DecoratedBox(
       decoration: BoxDecoration(
@@ -85,31 +125,20 @@ class TpDialog extends StatelessWidget {
           ),
         ],
       ),
-      child: TpSurface(
-        child: Padding(
-          padding: contentPadding ?? EdgeInsets.all(theme.space.xxl),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: children,
-          ),
-        ),
-      ),
+      child: TpSurface(child: body),
     );
 
     surface = width != null
         ? SizedBox(width: width, child: surface)
         : ConstrainedBox(
-            constraints:
-                const BoxConstraints(minWidth: minWidth, maxWidth: maxWidth),
+            constraints: const BoxConstraints(
+                minWidth: TpDialog.minWidth, maxWidth: TpDialog.maxWidth),
             // Sizes in 56 px steps, because content measured by intrinsic
             // width, such as a Wrap, would otherwise wrap early.
             child: IntrinsicWidth(stepWidth: 56, child: surface),
           );
 
-    final bool narrow =
-        (MediaQuery.maybeSizeOf(context)?.width ?? double.infinity) <
-            narrowWindowWidth;
+    final bool narrow = window.width < TpDialog.narrowWindowWidth;
     return Semantics(
       scopesRoute: true,
       namesRoute: true,
@@ -117,9 +146,14 @@ class TpDialog extends StatelessWidget {
       label: label,
       child: AnimatedPadding(
         padding: MediaQuery.viewInsetsOf(context) +
-            EdgeInsets.symmetric(horizontal: narrow ? 16 : 40, vertical: 24),
-        duration: theme.motion.scaled(theme.motion.fast,
-            disableAnimations: MediaQuery.disableAnimationsOf(context)),
+            EdgeInsets.symmetric(
+                horizontal: narrow ? 16 : 40, vertical: scrollsWhole ? 8 : 24),
+        // A text field scrolls into view when the keyboard has moved, and would
+        // miss the rest of an animation.
+        duration: scrollsWhole
+            ? Duration.zero
+            : theme.motion.scaled(theme.motion.fast,
+                disableAnimations: MediaQuery.disableAnimationsOf(context)),
         curve: Curves.decelerate,
         child: MediaQuery.removeViewInsets(
           context: context,

@@ -389,4 +389,69 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.getRect(action), originalAction);
   });
+
+  group('in a window as low as a phone in landscape', () {
+    Future<void> open(WidgetTester tester, Size window) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = window;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(tpTestApp(
+        home: _Opener(
+          builder: (BuildContext context) => TpDialog(
+            title: const Text('Rename Room'),
+            content: const _Counter(),
+            actions: <Widget>[
+              TpButton(
+                  label: 'Save',
+                  onPressed: () => Navigator.of(context).pop('saved')),
+            ],
+          ),
+        ),
+      ));
+      await tester.tap(find.text('Remove contact'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('the actions can be reached above the keyboard',
+        (WidgetTester tester) async {
+      await open(tester, const Size(844, 390));
+      tester.view.viewInsets = const FakeViewPadding(bottom: 270);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(find.text('Save')).bottom, lessThan(390 - 270));
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(_opener(tester).result, 'saved');
+    });
+
+    testWidgets('turning the phone keeps what the content holds',
+        (WidgetTester tester) async {
+      await open(tester, const Size(390, 844));
+      await tester.tap(find.text('0'));
+      await tester.pump();
+
+      tester.view.physicalSize = const Size(844, 390);
+      await tester.pumpAndSettle();
+
+      expect(find.text('1'), findsOneWidget);
+    });
+  });
+}
+
+/// Counts the presses on it.
+class _Counter extends StatefulWidget {
+  const _Counter();
+
+  @override
+  State<_Counter> createState() => _CounterState();
+}
+
+class _CounterState extends State<_Counter> {
+  int _presses = 0;
+
+  @override
+  Widget build(BuildContext context) => TpPressable(
+      onPressed: () => setState(() => _presses++), child: Text('$_presses'));
 }
