@@ -43,7 +43,7 @@ tests are explained: the rooms area fixed one on its branch, and the other two a
 | [MS-CALLS-22](#ms-calls-22) | bug | low | A goodbye with a reason for the previous call ends the user's next call | fixed, `9cf5578d`, `511481a3`, `06e1fe0d` |
 | [MS-CALLS-23](#ms-calls-23) | missing test | low | Lines that no test ran, and `select!` bodies without a mutant | fixed, `718e5ce1` |
 | [MS-CALLS-24](#ms-calls-24) | bug | medium | A block or a removed contact tells a peer that is in the call that its session stopped, and the peer holds the call for up to ten seconds | fixed, `b57a1d1d`, `c80b51af`, `e9eb4fb7` |
-| [MS-CALLS-25](#ms-calls-25) | bug | medium | A peer that was killed and started again cannot call a contact with the lower key until the contact's transport has given up the old session, about half a minute | fixed, `6dbb8b32` |
+| [MS-CALLS-25](#ms-calls-25) | bug | medium | A peer that was killed and started again cannot call a contact with the lower key until the contact's transport has given up the old session, about half a minute | fixed, `6dbb8b32`, `b5986591` |
 | [MS-ROOMS-19](#ms-rooms-19) | flaky test | low | `a_start_is_refused_while_the_contacts_only_session_finishes` took a log line for the end of a session | fixed, `d1e17dbd` |
 
 Solutions: [waiting offer](../../solutions/runtime-errors/waiting-offer-misreads-what-the-callee-writes-2026-12-27.md)
@@ -992,8 +992,9 @@ session.** Flaky test, low. Found by the rooms area, fixed here in `d1e17dbd`.
 ### MS-CALLS-25
 
 **A peer that was killed and started again cannot call a contact until the contact's transport has
-given up the old session.** Bug, medium. Fixed in `6dbb8b32`. Seen once on an Android 16 emulator on
-2026-12-29, with a CLI as the contact, and reproduced on Linux in the core integration suite.
+given up the old session.** Bug, medium. Fixed in `6dbb8b32` and, after a review, `b5986591`. Seen
+once on an Android 16 emulator on 2026-12-29, with a CLI as the contact, and reproduced on Linux in
+the core integration suite.
 
 - **What was seen on the emulator.** The app was ended with `am force-stop` and started again about
   four seconds later, at 12:34:20. The contact still held the session of the old process. It logged
@@ -1029,28 +1030,57 @@ given up the old session.** Bug, medium. Fixed in `6dbb8b32`. Seen once on an An
   a peer dials only while it has no session. The fix uses it. A newer connection behind a
   connection that stays silent comes from a peer that has lost the older one.
 - **Fix.** A connection that has to wait challenges the session ahead of it
-  (`SessionState::challenge_for_newer_connection`). The session's connection monitor, which samples
-  the connection once a second, then watches the count of received datagrams (`PeerSilence` in
-  `session/peer_silence.rs`):
-  - When the peer has sent nothing for eight seconds, counted from the last datagram and so
-    including the time before the challenge, and the newer connection still waits, the monitor
-    closes the connection. The session ends as on a connection that timed out, and the parked
-    connection is promoted with the offer it buffered.
+  (`SessionState::challenge_for_newer_connection`) and leaves it a weak handle to itself. The
+  session's connection monitor, which samples once a second, then watches the count of received
+  datagrams of both connections (`PeerSilence` in `session/peer_silence.rs`):
+  - The monitor closes the session's connection when three things hold. The peer has sent nothing
+    on it for eight seconds, counted from the last datagram and so including the time before the
+    challenge. The peer was heard on the newer connection later than 5.5 s into that silence. The
+    newer connection still waits. The transport pings after five seconds of silence, so a peer
+    that is heard elsewhere after that has had the ping and has not answered it. The session ends
+    as on a connection that timed out, and the parked connection is promoted with the offer it
+    buffered.
+  - A peer that is silent on both connections is away, as when its device sleeps or its network
+    is down, and its session waits. When the newer connection was silent for eight seconds itself
+    and is heard again, the silence of the session's connection counts from that moment, so the
+    peer has eight seconds to answer there as well.
   - A datagram after the challenge answers it for good. After two dials that crossed, the session
     is heard within seconds, and a later gap in the network does not move it.
   - Nothing new goes over the wire. The close has code 0, like every other close of a session.
+- **Review of `6dbb8b32`.** That commit closed the connection after eight seconds of silence
+  whenever a newer connection still waited, and did not look at the newer one. A reviewer held up
+  a scripted peer for ten seconds with a second connection of the same peer parked. The session
+  was replaced, and with a call the user read "The call ended unexpectedly", although the peer
+  answered again after the ten seconds. `b5986591` adds the newer connection's count to the rule.
+  Two tests have both connections of the peer on runtimes that the test holds up for 9 to 12 s:
+  `a_session_whose_peer_is_away_from_both_connections_waits_for_it`, where the peer comes back on
+  the newer connection three seconds before the older one, and
+  `a_call_with_a_peer_that_is_away_from_both_connections_goes_on`. At `4ea8a6fe` the first failed
+  with another session id and the second with `[("The call ended unexpectedly", false)]`. The
+  reviewer also saw that two tests failed without the fix by a missing log line alone. No test
+  waits for that line now. `a_session_heard_beside_a_newer_connection_survives_a_later_silence`
+  holds the session's path for 12 s while the peer is heard on the parked connection, and fails by
+  the session id when an answer is not kept.
 - **Why the test is passive.** iroh 1.6 gives a connection no ping (`noq::Path::ping` is not
   reachable through `iroh::endpoint::Connection`), and a `KeepAlive` on the control stream is out of
   protocol during a prompt. The transport of each side pings after five seconds without a datagram,
   so a peer that is there is heard at least that often. Measured with the monitor at 100 ms for
   50 s each: the longest gap was 5.0 s with a scripted peer on a direct path, between two apps on a
   direct path, and with a scripted peer through the test relay. Eight seconds leave three for the
-  answer to arrive.
+  answer to arrive. The 5.5 s are between five and six samples. Two counts that changed six
+  samples apart changed more than five seconds apart.
 - **Measured with the fix.** In three runs of the first test the contact closed the old connection
   7.7, 8.7 and 7.7 s after the new connection had arrived, which was 9 to 10 s after the kill, and
   showed the prompt in the same instant. The eight seconds grow by up to two, because the monitor
   sees a datagram up to a second late and looks once a second. With the emulator's times the old
   session would have gone by 12:34:26, when the offer arrived.
+- **Measured at `b5986591`.** The test now starts the second run two seconds after the kill. In ten
+  runs the contact closed the old connection 6.7 to 6.8 s after the new connection had arrived,
+  about ten seconds after the kill. In `a_call_with_a_peer_that_was_killed_ends_when_the_peer_is_back`
+  the second run connects about 0.3 s after the last audio packet of the first. Its first ping is
+  answered less than 5.5 s into the silence and proves nothing, and the contact closed the old
+  connection at its second ping, 10.6 to 10.7 s after the new connection had arrived, in 30 of 30
+  runs. `6dbb8b32` took 7.7 to 8.7 s there.
 - **A call on the dead session.** `a_call_with_a_peer_that_was_killed_ends_when_the_peer_is_back`
   kills the peer during a call. The contact's call ends with "The call ended unexpectedly", the
   same end as at the transport's timeout with the fix switched off, and the next call of the peer
@@ -1059,30 +1089,55 @@ given up the old session.** Bug, medium. Fixed in `6dbb8b32`. Seen once on an An
   transport answers nothing for a while, with a second connection of the same peer parked:
   `a_session_whose_peer_answers_late_keeps_its_place_before_a_newer_connection` (5 s of silence,
   then heard), `a_session_heard_beside_a_newer_connection_survives_a_later_silence` (heard, then
-  10 s of silence) and `a_silent_session_keeps_its_place_once_the_newer_connection_is_gone` (10 s of
+  12 s of silence) and `a_silent_session_keeps_its_place_once_the_newer_connection_is_gone` (10 s of
   silence after the second connection has closed). Each then sends an offer on the old session and
-  waits for its prompt. Six unit tests of `PeerSilence` pin the limit to the millisecond.
+  waits for its prompt. Thirteen unit tests of `PeerSilence` pin the limit, the 5.5 s and the
+  return of the newer connection to the millisecond.
 - **A peer on v2.11.0, and a slow path.** The change is on the side that holds the old session and
   sends nothing new, so it works for a peer of any version that was started again. A contact on
   v2.11.0 keeps the half minute. v2.11.0 uses iroh 1.6.0 too, with the same five seconds. On a slow
   path a peer that is there is heard after five seconds and one round trip. A session is closed
-  wrongly only if two dials cross and the kept connection then hears nothing for the limit in its
-  first seconds, on a path that just carried the other handshake. Both sides hold the parked
+  wrongly only if two dials cross, the kept connection then hears nothing for the limit in its
+  first seconds, and the peer is heard on the parked connection later than 5.5 s into that
+  silence. That takes a path that loses the kept connection's ping and its repeats for three
+  seconds and carries the parked connection in the same seconds. Both sides hold the parked
   connection in that case, and the session moves to it.
-- **Mutants.** Twelve by hand, all caught: the challenge not sent, not taken up or not acted on, a
-  limit of 4 s and of 12 s, an exclusive limit, a challenge that is never answered, an answer that
-  is reported again every second, silence counted from the challenge, a last datagram whose time
-  is not kept, a close without a waiting connection, and a stop of the session in place of the
-  close, which the call test catches by the end message. The limit of 4 s fails the unit tests
+- **Mutants.** Twelve by hand at `6dbb8b32`, all caught. Twenty-six by hand at `b5986591`, 25 caught:
+  the challenge not sent, not taken up or not acted on, the newer connection's count not read or
+  frozen, a newer connection that counts as heard every second, a rule that does not ask for the
+  newer connection, no new time to answer after the peer was away, new time at every datagram
+  and an exclusive bound for it, 0 s, 4.5 s, 6.5 s and an exclusive bound in place of the 5.5 s,
+  a limit of 4 s and of 12 s, an exclusive limit and no limit, an arrival that does not count as
+  heard, a newer datagram whose time is not kept, a challenge that is never answered, an answer
+  that is reported again every second, silence counted from the challenge, a last datagram whose
+  time is not kept, a connection that is not closed, and a stop of the session in place of the
+  close, which the call test catches by the end message. Most of the bounds fail the unit tests
   alone, because the integration tests cannot place a silence to the second.
+  - **Not caught: a close without a waiting connection.** At `6dbb8b32`
+    `a_silent_session_keeps_its_place_once_the_newer_connection_is_gone` caught it. Its second
+    connection now leaves before it can show that the peer ignored a ping, so the session stays
+    without the check. The check decides only when a connection that was heard later than 5.5 s
+    into the silence leaves before the eighth second. A test of that would hang on the timing
+    within those 2.5 s and was not written.
 - **What stays.**
-  - The contact can be reached eight to ten seconds after it last heard the peer. A call placed
-    at once rings that long before it is shown.
+  - The contact can be reached eight to ten seconds after it last heard the peer, when the
+    peer's next run connects more than a second after that. A call placed at once rings that
+    long before it is shown.
+  - A next run that connects within a second of the last datagram is told from a peer that is
+    away at its second ping, 10.6 s after it connected. An offer sent in its first second waits
+    longer than its ten seconds and is not shown. This follows from the rule and the measured
+    time of the call test, and was not run with an offer. No app starts that fast. A test does,
+    so the two tests with an offer wait two seconds before the second run.
+  - A session can still end wrongly when the network loses the ping of its connection and the
+    repeats of that ping for three seconds or longer, and the peer is heard on the newer
+    connection later than 5.5 s into the silence. A gap of the newer connection under eight
+    seconds is not taken for the peer being away, because its pings are five seconds apart.
   - While the contact still shows a call with the process that is gone, the parked connection
     answers an offer of the peer's next run with `Busy` at once, as before. That window is now ten
-    seconds, where it was thirty. This is from reading the code and was not run.
+    to eleven seconds, where it was thirty. This is from reading the code and was not run.
   - The emulator run was not repeated with the fix, and no phone was used. The relay in the tests
-    is in the same process, so a path with real latency was not measured.
+    is in the same process, so a path with real latency or loss was not measured. A device that
+    sleeps was played by a runtime that the test holds up.
 
 ## The read-only review's candidates
 
@@ -1131,6 +1186,10 @@ All with `--retries 0`, on a machine that five other agents loaded at the same t
 | The six tests of `session/restarted_peer.rs` and the six unit tests of `PeerSilence`, `--stress-count 10` at `6dbb8b32` | 10 of 10 iterations, 124 s |
 | `--stress-count 10` for `session::`, `call::` and `room::` at `6dbb8b32` | 10 of 10 iterations (310 tests each), 1,658 s |
 | Gaps between datagrams on an idle session, with the monitor at 100 ms, 50 s each: a scripted peer on a direct path, two apps on a direct path, a scripted peer through the test relay | the longest gap was 5.0 s in each |
+| The checks after the review of MS-CALLS-25, at `b5986591` | fmt and Clippy clean. Main suite 758 run, 758 passed, 2 skipped. Core integration suite 440 run, 440 passed (2 slow), 208 s. `cargo check` for `wasm32-unknown-unknown` exits 0 |
+| The eight tests of `session/restarted_peer.rs` and the thirteen unit tests of `PeerSilence`, `--stress-count 10` at `b5986591` | 10 of 10 iterations, 183 s |
+| `--stress-count 10` for `session::` at `b5986591` | 10 of 10 iterations (53 tests each), 427 s |
+| The three tests with a peer that was killed, `--stress-count 20` on the code of `b5986591` with the second run started at once | 20 of 20 iterations. The contact closed the old connection 7.7 to 8.8 s after the new one had arrived in the test with an offer, and 10.6 to 10.7 s in the test with a call |
 
 ## Handed over
 
