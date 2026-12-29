@@ -38,6 +38,10 @@ class _WindowTelepathy extends MockAppTelepathy {
   Completer<void>? shuttingDown;
 
   @override
+  Future<void> startSession({required Contact contact}) async =>
+      calls.add('dial ${contact.nickname()}');
+
+  @override
   void pauseStatistics() => calls.add('pause');
 
   @override
@@ -643,6 +647,116 @@ void main() {
     await windowEvent(tester, 'minimize');
     await windowEvent(tester, 'maximize');
     expect(telepathy.calls, <String>['pause', 'resume', 'pause', 'resume']);
+  });
+
+  testWidgets(
+      'a phone app that returns to the front dials the sessions it lost',
+      (WidgetTester tester) async {
+    final FakeContact ines =
+        FakeContact(id: 'ines', contactNickname: 'Ines', peerId: 'peer-ines');
+    final FakeContact omar =
+        FakeContact(id: 'omar', contactNickname: 'Omar', peerId: 'peer-omar');
+    late final StateController state;
+    await startApp(tester, settings: (MockApp app) async {
+      state = app.state;
+      final ProfilesController profiles =
+          _PresetProfiles(app.options, sessionOnly: false);
+      profiles.contacts[ines.id()] = ines;
+      profiles.contacts[omar.id()] = omar;
+      return <SingleChildWidget>[
+        ChangeNotifierProvider<ProfilesController>.value(value: profiles),
+      ];
+    });
+    state
+      ..updateSession((ines.peerId(), const SessionStatus.inactive()))
+      ..updateSession((
+        omar.peerId(),
+        const SessionStatus.connected(relayed: true, remoteAddress: 'euc1-1')
+      ));
+
+    for (final AppLifecycleState state in <AppLifecycleState>[
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+    expect(telepathy.calls, isEmpty);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+
+    expect(telepathy.calls, <String>['dial Ines']);
+  },
+      variant: const TargetPlatformVariant(
+          <TargetPlatform>{TargetPlatform.android, TargetPlatform.iOS}));
+
+  group('the service that keeps a call alive behind another app', () {
+    const MethodChannel channel = MethodChannel('telepathy/call');
+    final FakeContact ines =
+        FakeContact(id: 'ines', contactNickname: 'Ines', peerId: 'peer-ines');
+    late List<String> service;
+    late StateController state;
+
+    /// The pause after a call, in which the app starts no other.
+    const Duration pauseAfterCall = Duration(seconds: 1);
+
+    Future<void> start(WidgetTester tester) async {
+      service = <String>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel,
+          (MethodCall call) async {
+        service.add(call.method);
+        return null;
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null));
+      await startApp(tester, settings: (MockApp app) async {
+        state = app.state;
+        return <SingleChildWidget>[];
+      });
+    }
+
+    testWidgets('runs on Android from the start of a call until its end',
+        (WidgetTester tester) async {
+      await start(tester);
+      expect(service, isEmpty);
+
+      state.setPendingContact(ines);
+      state.promotePendingCall();
+      state.setStatus('Active');
+      expect(service, <String>['start']);
+
+      state.endOfCall();
+      expect(service, <String>['start', 'stop']);
+      await tester.pump(pauseAfterCall);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+    testWidgets('runs for a room too', (WidgetTester tester) async {
+      await start(tester);
+
+      state.setPendingRoom(Room(
+          id: 'retro',
+          nickname: 'Friday Retro',
+          peerIds: <String>['peer-ada']));
+      expect(service, <String>['start']);
+
+      state.endOfCall();
+      expect(service, <String>['start', 'stop']);
+      await tester.pump(pauseAfterCall);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+    testWidgets('is not asked for where there is none',
+        (WidgetTester tester) async {
+      await start(tester);
+
+      state.setPendingContact(ines);
+      state.endOfCall();
+      await tester.pump(pauseAfterCall);
+
+      expect(service, isEmpty);
+    },
+        variant: const TargetPlatformVariant(
+            <TargetPlatform>{TargetPlatform.iOS, TargetPlatform.linux}));
   });
 
   testWidgets('window events after the app is gone are ignored',

@@ -38,6 +38,30 @@ class MainActivity: FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "telepathy/call")
+            .setMethodCallHandler { call, result ->
+                val service = Intent(this, CallService::class.java)
+                when (call.method) {
+                    "start" -> try {
+                        startService(service)
+                        result.success(null)
+                    } catch (error: IllegalStateException) {
+                        // Android starts no service for an app that is not in front.
+                        result.error("background", error.message, null)
+                    }
+                    "stop" -> {
+                        stopService(service)
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    override fun onDestroy() {
+        // The call ends with the engine, and the service must not outlive it.
+        stopService(Intent(this, CallService::class.java))
+        super.onDestroy()
     }
 
     private fun open(uri: Uri, type: String): Boolean {

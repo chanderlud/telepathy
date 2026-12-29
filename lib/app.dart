@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' hide Overlay;
 import 'package:provider/provider.dart';
 import 'package:telepathy/core/utils/index.dart';
@@ -8,6 +9,7 @@ import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/screens/home/home_page.dart';
 
 import 'package:telepathy/core/rust/flutter.dart';
+import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/ui/ui.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -25,9 +27,14 @@ class _TelepathyAppState extends State<TelepathyApp>
   /// How long the closing window waits for settings to be saved.
   static const Duration _maxSaveTime = Duration(seconds: 3);
 
+  /// MainActivity runs a foreground service between "start" and "stop".
+  static const MethodChannel _callService = MethodChannel('telepathy/call');
+
   bool _isClosing = false;
   late final ChatStateController _chat;
   late bool _chatActive;
+  late final StateController _state;
+  bool _callServiceRunning = false;
 
   @override
   void initState() {
@@ -36,6 +43,8 @@ class _TelepathyAppState extends State<TelepathyApp>
     _chat = context.read<ChatStateController>();
     _chatActive = _chat.active;
     _chat.addListener(_remindOfWaitingFiles);
+    _state = context.read<StateController>();
+    _state.addListener(_keepLiveCallInBackground);
     if (isDesktopPlatform) {
       windowManager.addListener(this);
       unawaited(_initWindow());
@@ -115,8 +124,9 @@ class _TelepathyAppState extends State<TelepathyApp>
   /// closing window waits for them.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed ||
-        tpIsDesktop(defaultTargetPlatform)) {
+    if (tpIsDesktop(defaultTargetPlatform)) return;
+    if (state == AppLifecycleState.resumed) {
+      _dialLostSessions();
       return;
     }
     context.read<ProfilesController>().saveNow();
@@ -124,6 +134,34 @@ class _TelepathyAppState extends State<TelepathyApp>
     context.read<NetworkSettingsController>().saveNow();
     context.read<PreferencesController>().saveNow();
     context.read<InterfaceController>().saveNow();
+  }
+
+  /// A phone cuts the network of an app that is not in front, which ends its
+  /// sessions, and nothing else dials them again.
+  void _dialLostSessions() {
+    final Telepathy telepathy = context.read<Telepathy>();
+    for (final contact in context.read<ProfilesController>().contacts.values) {
+      if (_state.sessionStatus(contact) is! SessionStatus_Inactive) continue;
+      unawaited(telepathy.startSession(contact: contact).catchError(
+          (Object error) =>
+              DebugConsole.warn('session not dialed: ${errorText(error)}')));
+    }
+  }
+
+  /// Android leaves a call its network and microphone behind another app only
+  /// while a foreground service runs.
+  void _keepLiveCallInBackground() {
+    final bool live = _state.hasLiveCall;
+    if (kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android ||
+        live == _callServiceRunning) {
+      return;
+    }
+    _callServiceRunning = live;
+    unawaited(_callService
+        .invokeMethod<void>(live ? 'start' : 'stop')
+        .catchError(
+            (Object error) => DebugConsole.warn('call service: $error')));
   }
 
   /// The end of a call clears the chat, and with it the way to save its files.
@@ -147,6 +185,7 @@ class _TelepathyAppState extends State<TelepathyApp>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _chat.removeListener(_remindOfWaitingFiles);
+    _state.removeListener(_keepLiveCallInBackground);
     if (isDesktopPlatform) {
       windowManager.removeListener(this);
     }
