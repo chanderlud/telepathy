@@ -80,11 +80,10 @@ that reads nothing keeps its connection for `FINISH_TIMEOUT`, one second, as bef
   end of the call. Read the other way round, the call can end between the two looks. No test can
   hold a block there.
 - A shutdown and a manager restart stop the sessions and end the user's unanswered call in one
-  directory turn, the sessions first. A negotiation that is polled inside that turn finds a
-  stopped session with a live call and answers as it did before the fix. That did not happen in
-  200 shutdowns after the fix, where the peer read a hang-up or a withdrawal every time. Before
-  it, a peer that had answered read `SessionStopped` 100 times of 100, and a peer that still
-  rang read nothing 59 times of 100.
+  directory turn. The calls have to end first there too, because a negotiation on another thread
+  can be polled inside that turn. Before the fix a peer that had answered read `SessionStopped`
+  in 100 of 100 shutdowns, and a peer that still rang read nothing in 59 of 100. After it the peer
+  read a hang-up or a withdrawal every time.
 - A block while the peer's prompt is parked for a replacement session, or while an accepted call
   waits for the caller's next session, says nothing. No session of the peer has the call then,
   and the peer learns of the end from its closed connection.

@@ -925,6 +925,9 @@ review of the merge of the block list into the campaign, where it is Finding 2.
   100 shutdowns before the fix a peer whose answer was held read `Goodbye(SessionStopped)` every
   time, and a peer that still rang read nothing 59 times and `Withdraw` 41 times. After the fix
   they read `Goodbye(None)` and `Withdraw`, 100 of 100 each.
+  A negotiation that was polled between the stop of its session and the end of the call could
+  still say `SessionStopped`. That did not occur in these runs. `DirectoryState::drain` now ends
+  the calls before it stops the sessions, as it does for a removed contact.
 - **Mutants.** Sixteen by hand, against the offer, blocking and contact removal tests, and the
   four that passed those against the whole core integration suite. Fourteen are caught. The
   helper without the look at the call, with that look inverted, true for every live call, and
@@ -939,17 +942,13 @@ review of the merge of the block list into the campaign, where it is Finding 2.
     old stop branch. A block reaches that branch only when the stop wins the `select!` over the
     hang-up, once in 40 and once in 300 runs before the fix. The shutdown probe above reaches it
     in about half of its runs and shows the difference, 59 of 100 before and none after. It is
-    no test, because the drain stops a session a moment before it ends the call.
+    no test, because it depends on which of the two the `select!` sees first.
   - The helper with `&&` for the `||` between the stop and the lost place in the directory. It
     differs only for a session that was replaced and not torn down yet, see
     [Not covered](#not-covered).
 - **What stays.**
   - The two looks of the helper have to keep their order, and no test can hold a block between
     them.
-  - The drain can still say `SessionStopped` for a call that it ends, when a negotiation is
-    polled between the stop of its session and the end of the call. By reading only. It did not
-    happen in the 200 shutdowns above. Ending the calls before the sessions in
-    `DirectoryState::drain` would close it and is the rooms area's file.
   - Suspected, by reading only. The user blocks a contact in the moment a dial of the app's own
     has replaced the session that carries the offer. The replaced session says
     `SessionReplaced`, the block removes the new session, and `stop_peer` forgets the peer's

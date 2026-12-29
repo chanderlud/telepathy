@@ -519,12 +519,13 @@ impl DirectoryState {
     pub(crate) fn drain(&mut self) -> Vec<Arc<SessionState>> {
         self.draining = true;
         let sessions: Vec<_> = self.sessions.drain().map(|(_, session)| session).collect();
+        // Before the stop, or a session could tell its peer that the call goes on elsewhere.
+        self.call_slot.abandon(None);
         for session in &sessions {
             session.stop_session.cancel();
         }
         self.candidates.cancel_all();
         self.incoming_offers.clear_all();
-        self.call_slot.abandon(None);
         self.outbound.clear();
         let changed = self.availability.terminalize_all();
         self.changed(changed.0 || !sessions.is_empty());
