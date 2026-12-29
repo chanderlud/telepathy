@@ -1085,13 +1085,13 @@ No open mutant points to a production bug. The ones of the class "open" are in t
 
 **Trigger.** Changing a setting twice on Android or iOS while a write is slow, and leaving the app.
 
-**Reproduction.** `go out when a phone app becomes …` in `app_window_test.dart`, for inactive, hidden, paused and detached, `go out again for a change made while the app is left`, and the tests for contacts and rooms beside them (GLM-FLUTTER-13). `turn_queue_test.dart` covers the queue. No device was used.
+**Reproduction.** `go out when a phone app becomes …` in `app_window_test.dart`, for inactive, hidden, paused and detached, `go out again for a change made while the app is left`, and the tests for contacts and rooms beside them (GLM-FLUTTER-13). `turn_queue_test.dart` covers the queue. No device was used for the fix. An emulator ran it later, see below.
 
 **Fix.** When the app leaves the front, every waiting write goes to the store at once, in its order, and later ones wait until it has finished. Each write runs once. Contacts and rooms are included, except in a browser and while a change to the profiles is under way. The desktop is left out, because its stores write one shared file, and two writes at once can damage it.
 
 **Why the design changed.** The first version ran an early write a second time in its turn, in case an older write ended after it. That second run was itself not safe. KIMI-FLUTTER-09 showed an early write that ended after everything else and replaced a newer value. `a9ede0a0` answered with a wait of up to five seconds and a list of writes to repeat, and GLM-LATE-01 found an order in which the repeat put the older value back. GLM-LATE-02 found that the repeats could double with each late write.
 
-All of this guarded against a store that finishes writes in another order than it got them. The stores of a phone do not do that, by the source of the versions in `pubspec.lock`. Nothing was run on a device.
+All of this guarded against a store that finishes writes in another order than it got them. The stores of a phone do not do that, by the source of the versions in `pubspec.lock`. For Android an emulator has since shown the same, see below. Nothing ran on iOS.
 
 | Store | Version | Why the order holds |
 | --- | --- | --- |
@@ -1105,6 +1105,18 @@ All of this guarded against a store that finishes writes in another order than i
 Version 2.4.23 of the Android plugin kept the order by other means, a background thread that blocked until each write was done, so the mechanism does change between versions. An update of these plugins has to be checked for this again.
 
 The order holds for writes, and not for operations that make several of them with waits between. Choosing a microphone wrote its ID and then its name, and a new name that started early could end up below the older one. `ed8f37eb` therefore gives every write of the audio, codec and overlay settings a turn of its own. The test is `a new device name that starts early is not replaced by the older one` in `audio_settings_controller_test.dart`. A write that never ends holds up the ones after it, as it did before MS-FLUTTER-70, but no longer keeps them from going out when the app is left.
+
+**On an Android emulator.** Measured on 2026-12-29 on an emulator with Android 16. No phone was used. One round changes three sliders, a contact's name, a room's name, a switch and the accent color within about four seconds, presses the home button right after the last change and ends the process. The app is started again and its screens are compared with what was set.
+
+| Rounds | End of the process | Lost |
+|---|---|---|
+| 24, debug build | `am kill` and `am force-stop` in turn, sent 0.06 to 0.91 s after the home button | none |
+| 24, release build | the same, 0.10 to 0.92 s | none |
+| 12, release build, no added wait | the same, 0.08 to 0.36 s | one, a room's name saved right before the home button, with `am force-stop` 0.19 s after it |
+| 12, release build, 18 slider values on three keys in 0.4 s | the same, 0.16 to 0.63 s | none, the last value of each key was kept |
+| 8, debug build, without the home button | `am force-stop` 0.09 to 0.22 s after the last change | two of the three rounds whose last change was a room's name |
+
+`am kill` only ends a process that is behind another app, which took 1.3 to 2.3 s after the home button, and none of the 30 rounds with it in the first three rows lost anything. A room's name needs about 0.2 s to reach the disk, with or without the home button, so a process that is ended sooner than that loses it. Typing the color writes its key three times in a row, and the last value was the stored one in every round.
 
 ### MS-FLUTTER-71. A ringtone that can never be read is not reported
 
@@ -1181,6 +1193,61 @@ Found by a review on 2026-12-28, after `master` had been merged. The block list 
 **Fix.** Changes to whom the backend admits have a queue of their own. A profile switch takes a turn there too, because it replaces the backend's block list, so a block still belongs to the profile it was made in. The block list and the contacts are saved as single writes, the block list first.
 
 **Review.** GLM accepted the fix and made seven mutants of it. Two survived, an unblock that reaches the next profile and a block that is reported before the backend has ended the call. `c9014398` adds a test for each.
+
+### MS-FLUTTER-79. A phone app that returns to the front shows every contact offline
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | medium |
+| Location | `didChangeAppLifecycleState` in `lib/app.dart` |
+| Status | Fixed in `a31c05ba` for the return to the front. Open for a network that comes back while the app is in front |
+
+Found on an Android 16 emulator on 2026-12-29. No phone was used.
+
+**Mechanism.** Android blocks the network of an app that is behind another one ([MS-TOOLING-55](tooling.md#ms-tooling-55-a-call-ends-about-40-seconds-after-the-app-leaves-the-front)). The sessions end, and nothing dials them again. Each contact shows its retry button until the user presses it or the contact dials.
+
+**Trigger.** The app behind another one for more than about 40 seconds, without a call.
+
+**Reproduction.** With two contacts connected, the home button and 90 seconds. The peer saw its session end after 39 s. Four minutes after the return both contacts were still offline.
+
+**Fix.** A phone app that resumes dials the contacts whose session is inactive. On the emulator both peers were connected again 1.6 s after the return, with no tap.
+
+**Test.** `a phone app that returns to the front dials the sessions it lost` in `app_window_test.dart`.
+
+**Left open.** The same happens when the network is away for more than about 30 seconds while the app is in front. With Wi-Fi and mobile data off for 85 seconds, and with airplane mode, the contacts were still offline 60 seconds after the network was back. The frontend gets no signal for that. A fix needs one from the core or a connectivity plugin.
+
+### MS-FLUTTER-80. Twice the text size cuts button labels and overflows the audio settings
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/ui/components/tp_button.dart` and `lib/screens/settings/sections/audio_settings.dart` |
+| Status | Fixed in `75d618a0` |
+
+Found on an Android 16 emulator on 2026-12-29, with the font scale of the system at 2.0 in portrait. No phone was used.
+
+**Mechanism.** A `TpButton` with a width and a height put its label into a box of exactly that size. A label that large text wraps was cut below its first line. "Revert primary color to default" read "Revert primary", "Check for updates" read "Check for", and Sound Test and the Active mark of a profile were cut the same way. In the audio settings four rows put a label and a control side by side without a limit, and overflowed by 97, 8.1, 6.0 and 5.0 px.
+
+**Fix.** The label box keeps its width and grows taller. The labels of the audio rows wrap, and the path of the custom ringtone moves below its button where it does not fit beside it. `a ringtone deep in the folders is shown with its whole path` allowed the path only beside the button and now allows both places.
+
+**Tests.** `a fixed label box grows for a label that large text wraps` in `tp_controls_test.dart` and `fits a phone at twice the text size` in `audio_settings_test.dart`. Both failed before the fix. On the emulator the audio settings show no overflow at twice the text size after it. The other 13 screens showed none in portrait before it, at either size.
+
+### MS-FLUTTER-81. A phone in landscape hides the sliders and the forms
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/screens/home/home_page.dart`, `lib/widgets/call/call_controls.dart` and `lib/ui/components/tp_dialog.dart` |
+| Status | Open |
+
+Found on an Android 16 emulator on 2026-12-29, 914 by 411 dp in landscape. No phone was used.
+
+**What was seen.** The wide layout gives the contacts 225 dp of height. The call controls keep their status line and their button bar, and the three sliders are left a strip of 7 dp to scroll in. With the keyboard open the Add Contact dialog has room for its title alone, and a debug build reports "BOTTOM OVERFLOWED BY 22 PIXELS" for the dialog and by 103 pixels for the page behind it. The fields cannot be seen while typing.
+
+**Why it is open.** The layout needs a decision. The app can keep a phone in portrait, or the home page and the dialogs can get a form for a window this short. The settings sections were not looked at in landscape, because the emulator ended there, see [tooling.md](tooling.md#on-an-android-emulator).
 
 ## Weak and missing tests
 
@@ -1312,7 +1379,7 @@ Options 2 and 4 together would tell the user and keep the data, with the least c
 
 ## What was not covered
 
-- **Devices.** No phone, Mac or Windows machine was used. Platform branches ran on Linux with the platform overridden where Flutter allows it. The native overlay, the ending of an app by a phone and the keychains of the systems were not tried. That the stores of a phone keep the order of their writes was read in their source and not measured.
+- **Devices.** No phone, Mac or Windows machine was used. Platform branches ran on Linux with the platform overridden where Flutter allows it. The native overlay and the keychains of the desktop systems and of iOS were not tried. An Android 16 emulator ran the app on 2026-12-29, see MS-FLUTTER-70, 79, 80 and 81 and [tooling.md](tooling.md#on-an-android-emulator). It ended the app's process and measured that the stores of Android keep the order of their writes. For iOS that is still read from the source.
 - **Entry points.** `main.dart`, `mock_main.dart` and `driver_main.dart` need the real bridge and a window, and `rust_init_web.dart` needs the WebAssembly build. Only `startBackend` has tests. The Linux app was started and used briefly.
 - **Showing a file in its folder.** The commands for Explorer, Finder and `xdg-open` start another program, and no test runs them.
 - **Limits of the last mutation pass.** The open mutants of `lib/ui/`, whose files have not changed since the second pass, met only test files that changed themselves, and not those of which only a shared helper changed. A few of them may be caught by now and still be listed as open.

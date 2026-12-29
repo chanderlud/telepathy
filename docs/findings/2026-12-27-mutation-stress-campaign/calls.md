@@ -43,6 +43,7 @@ tests are explained: the rooms area fixed one on its branch, and the other two a
 | [MS-CALLS-22](#ms-calls-22) | bug | low | A goodbye with a reason for the previous call ends the user's next call | fixed, `9cf5578d`, `511481a3`, `06e1fe0d` |
 | [MS-CALLS-23](#ms-calls-23) | missing test | low | Lines that no test ran, and `select!` bodies without a mutant | fixed, `718e5ce1` |
 | [MS-CALLS-24](#ms-calls-24) | bug | medium | A block or a removed contact tells a peer that is in the call that its session stopped, and the peer holds the call for up to ten seconds | fixed, `b57a1d1d`, `c80b51af`, `e9eb4fb7` |
+| [MS-CALLS-25](#ms-calls-25) | bug | medium | A peer that was ended and started again cannot call a contact until the contact has given up the old session, about half a minute | open, seen once on an Android emulator |
 | [MS-ROOMS-19](#ms-rooms-19) | flaky test | low | `a_start_is_refused_while_the_contacts_only_session_finishes` took a log line for the end of a session | fixed, `d1e17dbd` |
 
 Solutions: [waiting offer](../../solutions/runtime-errors/waiting-offer-misreads-what-the-callee-writes-2026-12-27.md)
@@ -985,6 +986,27 @@ session.** Flaky test, low. Found by the rooms area, fixed here in `d1e17dbd`.
 - **What stays.** The session retires one second after it is finished (`FINISH_TIMEOUT`). A test
   thread that stalls for that second between the log line and its start fails the test's
   precondition, with a message that says so.
+
+### MS-CALLS-25
+
+**A peer that was ended and started again cannot call a contact until the contact has given up the
+old session.** Bug, medium. Open. Seen once on an Android 16 emulator on 2026-12-29, with a CLI as the
+contact. No phone was used, and the case was not repeated on a desktop.
+
+- **What was seen.** The app was ended with `am force-stop` and started again about four seconds
+  later, at 12:34:20. The contact still held the session of the old process. It logged
+  `session_collision_deferred_candidate` for the new connection at 12:34:21 and
+  `session_candidate_message_buffered` for the app's call offer at 12:34:26. The contact showed no
+  prompt. The app withdrew the offer at 12:34:38 and told its user "Alice did not respond to the
+  call". The contact's old session ended with `TransportRecv` at 12:34:49, about half a minute after
+  the process had gone, and the new connection took its place.
+- **Mechanism.** A connection that arrives while a session of the same peer exists waits until that
+  session ends, and may buffer one message. A process that is ended closes nothing, so the old session
+  lasts until its connection times out. A call offer waits for ten seconds.
+- **Why it matters on a phone.** Android ends an app's process often, and a user who opens the app
+  again and calls at once is in this window.
+- **Not fixed.** The contact would have to test the old session when a new connection of the same peer
+  arrives, for example with a keep-alive that has a short limit.
 
 ## The read-only review's candidates
 

@@ -16,13 +16,15 @@ The machine is Linux. In the first pass it blocked user namespaces for its users
 system tests ran through `system-tests/run-privileged.sh` and `run-in-user-namespace.sh`
 was only read. Since the restart of 2026-12-28 its users can make namespaces. The second
 pass ran that launcher, its tests and the mutants of the harness as the normal user.
-Nothing for Android, iOS, macOS or Windows was built or run.
+Nothing for iOS, macOS or Windows was built or run. Android was built and run on 2026-12-29 in an
+emulator, and no phone was used.
 
-The record has four parts. The sections up to [Second pass](#second-pass) describe the
+The record has five parts. The sections up to [Second pass](#second-pass) describe the
 first pass at `f5002e63`. They are kept as written, apart from the status of a finding
 that a later part closed. [After the merge](#after-the-merge) answers two reviews of the
 merged campaign code, and [After the coverage run](#after-the-coverage-run) tests the
-commands of the CLI that no test sent. The table of findings covers all four.
+commands of the CLI that no test sent, and [On an Android emulator](#on-an-android-emulator)
+runs the app there. The table of findings covers all five.
 
 ## Findings
 
@@ -82,6 +84,7 @@ commands of the CLI that no test sent. The table of findings covers all four.
 | MS-TOOLING-52 | Bug | Low | `stop-command.sh` | A process that the tests of an interrupted launcher leave running outlives it | Fixed |
 | MS-TOOLING-53 | Bug | Low | `run-in-user-namespace.sh` | A `slirp4netns` that ignores SIGTERM holds the launcher for good | Fixed |
 | MS-TOOLING-54 | Missing test | - | `telepathy-cli` `runner.rs` | Nine audio commands are sent by no test, and `set_muted` and `stop_session` by none that checks what they do | Added |
+| MS-TOOLING-55 | Bug | High | `android/app/src/main`, `lib/app.dart` | On Android 16 a call or room ends about 40 seconds after the app leaves the front | Fixed |
 
 Solution notes:
 [command lines](../../solutions/runtime-errors/cli-command-lines-read-the-wrong-way-2026-12-27.md) (01, 02, 03, 05, 21, 32),
@@ -1645,3 +1648,108 @@ started as the normal user in the foreground. Every run used the tree of `d110f1
 | Clippy | `cargo clippy --manifest-path rust/Cargo.toml -p telepathy-cli --all-targets --all-features` | exit 0, no warning |
 | The two new scenarios | `system-tests/run-privileged.sh … pytest system-tests/tests/test_scenarios.py -k …`, five iterations, eight workers | 10 passed, exit 0 |
 | All scenarios | the same without `-k`, one iteration | 78 passed in 90 s, exit 0 |
+
+## On an Android emulator
+
+Run on 2026-12-29 at `59d76927`, and again with the fixes `a31c05ba` and `75d618a0`. The device was an
+emulator with Android 16 (API 36, `google_apis`, x86_64, Pixel 7 profile, 4 GB of memory, four
+cores, KVM). No phone was used. The peers were `telepathy-cli --system-test-audio` processes on the
+host. The emulator reaches them through its own NAT and the public relay `usw1-1`, and most calls
+moved to a direct path within two seconds. The emulator's microphone and speaker carry no real sound.
+Other sessions built on the host at the same time, with a load average between 4 and 110.
+
+The app was driven with `adb` taps and read through `uiautomator`. Times are from the tap to the line
+the peer printed, on the host's clock.
+
+| Check | What was seen |
+|---|---|
+| Builds | The debug APK (145 MB) and the release APK (44.3 MB) build for `android-x64` and start. Cold start 11.7 s for the debug build under a load of 90, 3.3 s and 1.2 s for the release build. The release build installs over the debug build and keeps its data |
+| A call placed and a call taken | The peer's prompt opens, and the call connects 0.48 s after the tap on Accept. A hang-up in the app reaches the peer after 0.19 s |
+| Chat and files | A chat from the app reaches the peer after 0.15 s. A file from the peer is saved. A file picked in the system picker arrives whole |
+| A room with two CLI peers | Both peers see the app's join 0.50 s after the tap, and the app shows 3/3 online |
+| Block of a room member | Both peers see `RoomLeave` after 0.25 s. The blocked one sees its session end after 0.26 s, and its next dial is turned away |
+| Block during a call (MS-CALLS-24) | The peer reads `CallEnded ["", true]`, a hang-up, after 0.06 s and its session ends after 0.21 s |
+| Block while the call rings | The peer reads `accept_call_canceled` after 0.38 s, with its prompt open for 3.4 s by then |
+| An answer that crosses a block, four tries | The peer accepted 0, 0.05, 0.15 and 0.3 s before the confirming tap. Each time it read `Connected` and then a hang-up 0.04 to 0.13 s after the tap. It never held the call for ten seconds |
+| Settings, a contact and a room across the end of the process (MS-FLUTTER-70) | See [flutter.md](flutter.md#ms-flutter-70-a-phone-loses-settings-that-wait-for-the-disk). 60 rounds with the app left first, one change lost |
+| The app behind the launcher in a call and in a room | [MS-TOOLING-55](#ms-tooling-55-a-call-ends-about-40-seconds-after-the-app-leaves-the-front) |
+| The network away and back | The table under MS-TOOLING-55, and MS-FLUTTER-79 in [flutter.md](flutter.md) |
+| A room member that starts late (MS-ROOMS-02) | The app waited alone for 106 s. The member, no contact and with the higher key, saw the app join 11.4 s after its start |
+| Back button and back gesture | 14 screens each. Both close a dialog or the settings. On a form the first one closes the keyboard. On the home screen both leave the app |
+| Rotation and text size | MS-FLUTTER-80 and MS-FLUTTER-81 in [flutter.md](flutter.md) |
+| Names for a screen reader | 13 screens, and every node that takes a tap has a name. TalkBack itself did not run |
+| Files from a peer | 17 hostile names are saved as `passwd`, `evil.txt`, `abs.txt`, `c.txt`, `linebreak.txt`, `gnp.exe`, `.hidden`, `_CON`, `dup.txt`, `dup (1).txt`, `trailing.dot`, `attachment`, `attachment (1)` and the like, all in `Android/data/<package>/files/Download/Telepathy`. Open, Share and Delete work. Of 240 files in six messages 200 wait and 40 show "Not received" |
+| logcat, 1,094,813 lines | No fatal exception, native abort, JNI error or unhandled Dart exception of the app. 14 ANRs, all of system apps while the emulator booted under load. 3,326 SELinux denials for the app, all for the netlink route socket and `/sys/class/net`, which iroh's interface watch asks for |
+| 120 calls in a row | 25 answered by the peer, 45 answered in the app, 50 hung up while they rang. Debug build, before and 30 s after the first 100: threads 45 and 52, file descriptors 197 and 196, PSS 379.4 MB and 382.6 MB, native heap 24.7 MB and 25.7 MB |
+
+### MS-TOOLING-55: a call ends about 40 seconds after the app leaves the front
+
+Bug, high. `android/app/src/main` and `lib/app.dart`. Fixed in `a31c05ba`.
+
+**Mechanism.** The app had no foreground service. Android 15 and later block the network of an app
+whose process is behind another one, a few seconds after it left. Six seconds after the launcher came to
+the front the system logged `Destroyed live tcp sockets for uids={10216}` and
+`App op 27 missing, silencing record`, and `dumpsys netpolicy` listed the app with
+`blocked=APP_BACKGROUND`. The process kept running in state 15 and was never frozen. Its Dart side kept
+answering events, as the in-app log shows.
+
+**Trigger.** A call or room, and then the home button, another app, or the system file picker that
+Attach file opens.
+
+**What was seen before the fix.**
+
+| The app | The peer | The app on return |
+|---|---|---|
+| In a call, 4 minutes behind the launcher | Path relayed after 30 s, call and session ended after about 40 s | "Call failed. The call ended unexpectedly", every contact offline |
+| In a call, the file picker open for 40 s | The same, 35 s after the sockets were destroyed | The same, with the picked file attached to no call |
+| In a room, 100 s behind the launcher | `RoomLeave` after 39 s. The members dial again, one every 2.7 s and one every 10 s | In the room again 2.4 s after the return |
+
+**Fix.** `CallService`, a foreground service of the microphone type, runs from the start of a call or
+room until its end. `TelepathyApp` starts and stops it over the channel `telepathy/call` when
+`StateController.hasLiveCall` changes. The manifest gains `FOREGROUND_SERVICE` and
+`FOREGROUND_SERVICE_MICROPHONE`.
+
+**Tests.** Three in `app_window_test.dart` under "the service that keeps a call alive behind another
+app". The Kotlin side has no test and was run on the emulator.
+
+**After the fix.**
+
+| The app | What was seen |
+|---|---|
+| In a call, 4 minutes behind the launcher, debug build | Process state 4. 4,810 chats of 200 characters at 20 a second, all acknowledged, the last one on screen at the return. The call stayed direct and its timer read 00:04:14. PSS 366.5 MB before and 369.4 MB after |
+| In a room, 248 s behind the launcher, debug build | A member left and joined 91 times. 3/3 online at the return, timer 00:04:16. PSS 393.0 MB in front, 382.9 MB behind, 394.9 MB after |
+| In a call, 70 s behind the launcher, release build | 400 chats. The service is in the foreground with type `0x80`. PSS 101.7 MB in the call and 103.0 MB behind |
+| In a call, the file picker open for 45 s | The call stays up and the peer gets the file |
+
+**The network away and back, with `svc wifi` and `svc data`, and with airplane mode.** Both gave the same
+picture.
+
+| The app | Gap | What was seen |
+|---|---|---|
+| Idle | 85 s | The peer sees the session end after 32 to 34 s. The app shows its contacts offline, also 60 s after the network is back (MS-FLUTTER-79) |
+| In a call | 8 s | The call goes on. The peer reports the relay 15 s later and a direct path again after 17 to 24 s |
+| In a call | 52 s | The app shows "Call failed. The call ended unexpectedly" within the gap. The peer ends the call 2.6 and 9.9 s after the network is back |
+| In a room | 62 s | The app shows 1/3 online after 40 s and 3/3 online 7 s after the network is back |
+
+**Left open.**
+
+- The service's notification shows on Android 13 and later only if the user allows notifications, and
+  the app does not ask for that. The service runs either way.
+- Without a call the app still loses its network behind another app, so it cannot ring there. That
+  needs a push service or a service that runs all the time, and is a decision for the owners.
+- Android 15 and older versions were not run. An API 31 image was installed and not used.
+
+**Not covered on the emulator.**
+
+- Real sound, a real radio, Doze, battery use and a second Android version.
+- TalkBack's speech. The names are those of the accessibility tree.
+- The settings sections in landscape. The emulator process ended four times without a line in its log,
+  three times at the back button on the audio settings at twice the text size and once in landscape.
+  Each time a debug build had overflow stripes on screen, and the release build passed the first of
+  these steps. This looks like a fault of the emulator's renderer.
+- Save to, Delete All and the prompt for an `.apk`. Open on a file without an extension showed no
+  message in one try and was not followed up.
+- A Flutter layout error showed its stripes but appeared neither in logcat nor in the in-app log. Where
+  such an error goes on Android was not followed up.
+- The toast for waiting files covers the mute, deafen and settings buttons for its six seconds, and the
+  settings menu of a phone stays open over the page after a section is chosen. Both were left as they are.
