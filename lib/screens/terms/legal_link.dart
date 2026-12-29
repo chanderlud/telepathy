@@ -61,8 +61,11 @@ class LegalLink extends StatelessWidget {
             ? Row(mainAxisSize: MainAxisSize.min, children: [
                 Flexible(child: text),
                 SizedBox(width: theme.space.sm),
-                TpIcon(TpIcons.externalLink,
-                    size: 16, color: highlight ?? theme.colors.textMuted),
+                Padding(
+                  padding: EdgeInsets.only(top: theme.space.xs),
+                  child: TpIcon(TpIcons.externalLink,
+                      size: 16, color: highlight ?? theme.colors.textMuted),
+                ),
               ])
             : text,
       ),
