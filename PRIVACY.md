@@ -74,7 +74,8 @@ Your device's own backup may copy some of this data, including received files.
 
 ## Permissions
 
-- **Microphone:** for calls, Rooms and the Sound Test.
+- **Microphone:** for calls, Rooms and the Sound Test. On a phone or tablet, a call or Room keeps using the microphone when you open another app or lock the screen, until you hang up or the call ends.
+- **Notifications (Android):** to show a notification while you are in a call or Room, with a button to hang up. Calls work if you say no. Telepathy then shows no notification, and you hang up in the app.
 - **Local network:** to connect to people on the same network, and to ask your router for a direct connection.
 - **Files:** only the ones you choose or paste. Telepathy also saves the files you accept.
 - **Screen:** only when you share it, which works on Windows. Sharing can show everything on that screen, including notifications.
