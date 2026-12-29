@@ -114,7 +114,9 @@ void main() {
     await tester.tap(last);
     await tester.pumpAndSettle();
     expect(chat.attachments, hasLength(49));
-  });
+  },
+      variant: const TargetPlatformVariant(
+          <TargetPlatform>{TargetPlatform.android, TargetPlatform.linux}));
 
   testWidgets(
       'right-clicking an attachment opens its menu, which a click '
