@@ -765,7 +765,7 @@ void main() {
       expect(find.text('Call failed'), findsOneWidget);
       expect(find.textContaining('needs the microphone'), findsOneWidget);
       await tester.pump(const Duration(seconds: 1));
-    }, variant: mobileApps);
+    }, variant: askingPlatforms);
 
     testWidgets('a call ends if the system cannot ask for the microphone',
         (WidgetTester tester) async {
@@ -791,7 +791,7 @@ void main() {
           reason: 'the call must not stay in Connecting');
       expect(find.text('Could not ask for the microphone.'), findsOneWidget);
       await tester.pump(const Duration(seconds: 1));
-    }, variant: mobileApps);
+    }, variant: askingPlatforms);
 
     testWidgets('a never-connected direct call can be cancelled',
         (WidgetTester tester) async {
@@ -1107,7 +1107,7 @@ void main() {
       expect(telepathy.joinRoomMemberStrings, [alpha.peerIds]);
       telepathy.joinRoomCallers.single.complete(1);
       await _flushAsync(tester);
-    }, variant: mobileApps);
+    }, variant: askingPlatforms);
 
     testWidgets('an empty room can be cancelled before any peer connects',
         (WidgetTester tester) async {
