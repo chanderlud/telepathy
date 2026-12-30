@@ -1,4 +1,4 @@
-use crate::events::Event;
+use super::Event;
 use serde::Serialize;
 use serde_json::Value;
 use tokio::io::{self, AsyncWriteExt};

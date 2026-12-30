@@ -13,7 +13,7 @@ root_cause: async_timing
 resolution_type: code_fix
 related_components:
   - rust/telepathy-core/src/internal/room/join.rs
-  - rust/telepathy-cli/src/runner.rs
+  - rust/telepathy-cli/src/runner/mod.rs
 tags: [shutdown, cancellation, join-handle, room-controller, cli, sigint]
 ---
 

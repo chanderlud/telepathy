@@ -14,9 +14,9 @@ symptoms:
 root_cause: missing_error_handling
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-cli/src/output.rs
-  - rust/telepathy-cli/src/callbacks.rs
-  - rust/telepathy-cli/src/runner.rs
+  - rust/telepathy-cli/src/protocol/output.rs
+  - rust/telepathy-cli/src/frontend/hub.rs
+  - rust/telepathy-cli/src/runner/mod.rs
 tags: [cli, stdout, backpressure, broken-pipe, exit-code]
 ---
 

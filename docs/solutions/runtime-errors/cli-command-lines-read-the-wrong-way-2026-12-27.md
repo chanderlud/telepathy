@@ -14,9 +14,9 @@ symptoms:
 root_cause: missing_validation
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-cli/src/input.rs
-  - rust/telepathy-cli/src/commands.rs
-  - rust/telepathy-cli/src/runner.rs
+  - rust/telepathy-cli/src/protocol/input.rs
+  - rust/telepathy-cli/src/protocol/commands.rs
+  - rust/telepathy-cli/src/runner/dispatcher.rs
 tags: [cli, ndjson, stdin, serde, input-validation]
 ---
 

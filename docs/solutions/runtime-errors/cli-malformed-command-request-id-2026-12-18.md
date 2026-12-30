@@ -11,7 +11,7 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-cli/src/runner.rs
+  - rust/telepathy-cli/src/runner/dispatcher.rs
   - system-tests/harness/process.py
 tags: [cli, ndjson, request-id, deserialization]
 ---

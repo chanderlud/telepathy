@@ -1,8 +1,7 @@
+use crate::frontend::StallKind;
 use serde::de::Error;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
-
-use crate::stalls::StallKind;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ChatAttachment {
@@ -184,7 +183,7 @@ fn finite_f32<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f32, D::Erro
 #[cfg(test)]
 mod tests {
     use super::{Command, Envelope};
-    use crate::stalls::StallKind;
+    use crate::frontend::StallKind;
 
     fn parse(line: &str) -> Command {
         serde_json::from_str::<Envelope>(line)

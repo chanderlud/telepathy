@@ -11,8 +11,8 @@ symptoms:
 root_cause: async_timing
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-cli/src/runner.rs
-  - rust/telepathy-cli/src/events.rs
+  - rust/telepathy-cli/src/runner/mod.rs
+  - rust/telepathy-cli/src/protocol/events.rs
 tags: [cli, audio-test, loopback, concurrency]
 ---
 

@@ -1,5 +1,5 @@
-use crate::events::{Event, OutputTurn};
-use crate::stalls::{StallKind, StallTarget, Stalls};
+use super::stalls::{StallKind, StallTarget, Stalls};
+use crate::protocol::{Event, OutputTurn};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
 use telepathy_core::internal::callbacks::{EventAnswer, EventHandler};
@@ -35,6 +35,14 @@ impl Hub {
             statistics_output: Arc::new(Semaphore::new(1)),
             video_output: Arc::new(Semaphore::new(1)),
         }
+    }
+
+    pub async fn contact_by_id(&self, contact_id: &str) -> Result<Contact, String> {
+        let contacts = self.contacts.read().await;
+        contacts
+            .get(contact_id)
+            .cloned()
+            .ok_or_else(|| format!("unknown contact_id: {contact_id}"))
     }
 
     pub fn stalls(&self) -> &Stalls {

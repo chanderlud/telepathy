@@ -1,11 +1,10 @@
+use crate::frontend::StallKind;
 use serde::Serialize;
 use std::sync::Arc;
 use telepathy_core::types::{
     CallState, ChatFile, ManagerState, SessionStatus, Statistics, VideoLifecycleEvent,
 };
 use tokio::sync::OwnedSemaphorePermit;
-
-use crate::stalls::StallKind;
 
 /// Held until the event's line is written. The next event of its kind waits for that, or
 /// the answer to the core does.
@@ -109,7 +108,7 @@ impl Event {
 #[cfg(test)]
 mod tests {
     use super::Event;
-    use crate::output::OutputLine;
+    use crate::protocol::OutputLine;
     use serde_json::json;
     use std::sync::Arc;
     use telepathy_core::types::{
