@@ -84,7 +84,7 @@ For unit variants, `args` may be `{}` or may be omitted.
 | `stall_callback` | `kind: string`, `contact_id?: string` (see [Frontend stalls](#frontend-stalls)) |
 | `release_callback` | `kind: string` |
 | `crash_accept_prompt` | `contact_id?: string` (the next accept prompt for that contact, or any contact, crashes; see [Frontend stalls](#frontend-stalls)) |
-| `cancel_join` | `request_id?: string` (aborts the `join_room` sent with `wait: false` whose command `id` matches, or every one in flight; error ack if none) |
+| `cancel_join` | `request_id?: string` (aborts the `join_room` sent with `wait: false` whose command `id` matches, or every one in flight with an empty `args` object; error ack if none) |
 
 Commands run one at a time in arrival order, except `stall_callback`,
 `release_callback` and `crash_accept_prompt`, which are answered as soon as
