@@ -5,7 +5,7 @@ mod events;
 mod input;
 mod output;
 
-pub use commands::{Command, Envelope};
+pub use commands::{ChatAttachment, Command, Envelope};
 pub use events::{Event, OutputTurn};
 pub use input::{InputLine, MAX_LINE_LENGTH, read_line};
 pub use output::{OutputLine, spawn_writer};
