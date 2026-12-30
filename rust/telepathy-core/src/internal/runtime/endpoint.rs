@@ -10,7 +10,7 @@ use iroh::address_lookup::PkarrPublisher;
 use iroh::endpoint::{Builder, default_relay_mode, presets};
 use iroh::{Endpoint, RelayMode, RelayProtocolVersion, SecretKey, Watcher};
 use relay_window::RelayWindowFactory;
-pub(crate) use relay_window::mark_relayed;
+pub(crate) use relay_window::{SoundBacklog, mark_relayed};
 #[cfg(not(target_family = "wasm"))]
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -44,7 +44,7 @@ impl RuntimeIntent {
             _ = starting => (),
         }
 
-        let relay_window = Arc::new(RelayWindowFactory::default());
+        let relay_window = Arc::new(RelayWindowFactory::new());
         let builder = self
             .endpoint_builder(identity)?
             .transport_config(relay_window.transport_config());

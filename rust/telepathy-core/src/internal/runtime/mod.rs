@@ -49,7 +49,7 @@ mod web_task {
     }
 }
 
-pub(crate) use endpoint::mark_relayed;
+pub(crate) use endpoint::{SoundBacklog, mark_relayed};
 pub use intent::PreparedIdentitySwitch;
 pub(crate) use intent::{
     DialQueue, PeerScope, ReadyRuntime, RuntimeIntent, RuntimeReadiness, RuntimeSnapshot,
