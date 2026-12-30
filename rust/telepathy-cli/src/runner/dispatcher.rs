@@ -7,7 +7,7 @@ use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
 
-pub(super) const MAX_PARSE_LINE_LEN: usize = 240;
+const MAX_PARSE_LINE_LEN: usize = 240;
 
 /// Reads stdin on a plain thread, because a pending tokio stdin read would hold the
 /// runtime open after shutdown. The returned task holds an output sender until stdin
@@ -140,10 +140,25 @@ async fn handle_control(hub: &Hub, command: Command) -> std::result::Result<(), 
     }
 }
 
-pub(super) fn truncate_line(line: &str) -> String {
+fn truncate_line(line: &str) -> String {
     if line.chars().count() <= MAX_PARSE_LINE_LEN {
         return line.to_string();
     }
     let truncated: String = line.chars().take(MAX_PARSE_LINE_LEN).collect();
     format!("{truncated}...")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_PARSE_LINE_LEN, truncate_line};
+
+    #[test]
+    fn echo_of_a_refused_line_is_cut_after_the_limit_in_characters() {
+        let at_limit = "é".repeat(MAX_PARSE_LINE_LEN);
+        assert_eq!(truncate_line(&at_limit), at_limit);
+        assert_eq!(truncate_line("{\"id\": 7}"), "{\"id\": 7}");
+
+        let over_limit = format!("{at_limit}tail");
+        assert_eq!(truncate_line(&over_limit), format!("{at_limit}..."));
+    }
 }
