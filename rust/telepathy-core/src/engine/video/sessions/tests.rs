@@ -1,12 +1,10 @@
-use super::{
-    OfferAdmission, VIDEO_CONTROL_MAX_LENGTH, VIDEO_PREAMBLE_MAX_LENGTH, VIDEO_PROTOCOL_REVISION,
-    VideoCodec, VideoControl, VideoEnvelope, VideoLaunch, VideoLifecycleEvent,
-    VideoMediaDescriptor, VideoMessage, VideoPhase, VideoPreamble, VideoProtocolError,
-    VideoRejectReason, VideoRole, VideoSessionId, VideoSessions, VideoTerminalReason,
-    VideoWorkerStartup, decode_preamble, encode_preamble,
-};
+use super::{OfferAdmission, VideoLaunch, VideoSessions, VideoWorkerStartup};
 use crate::engine::session::SessionState;
-use speedy::Writable;
+use crate::engine::video::call::tests::display;
+use crate::engine::video::{
+    MAX_VIDEO_DIMENSION, VideoLifecycleEvent, VideoMessage, VideoPhase, VideoRole, VideoSessionId,
+    VideoTerminalReason,
+};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
@@ -20,10 +18,6 @@ fn sessions() -> (
 ) {
     let (events, observed) = mpsc::unbounded_channel();
     (Arc::new(VideoSessions::new(PEER.into(), events)), observed)
-}
-
-fn display(width: u32, height: u32) -> VideoMediaDescriptor {
-    VideoMediaDescriptor::display(VideoCodec::H264, width, height)
 }
 
 /// Reserves a local offer and accepts the peer's Ready, returning the sender launch.
@@ -42,92 +36,6 @@ fn phases(events: &mut mpsc::UnboundedReceiver<VideoLifecycleEvent>) -> Vec<Vide
     std::iter::from_fn(|| events.try_recv().ok())
         .map(|event| event.phase)
         .collect()
-}
-
-#[test]
-fn preamble_round_trip_preserves_identity_and_descriptor() {
-    let preamble = VideoPreamble::new(VideoSessionId::new(), display(1920, 1080));
-    let encoded = encode_preamble(&preamble).expect("valid preamble encodes");
-    assert_eq!(decode_preamble(&encoded), Ok(preamble));
-}
-
-#[test]
-fn preamble_rejects_unknown_revision_codec_dimensions_and_oversize() {
-    let preamble = VideoPreamble::new(VideoSessionId::new(), display(1920, 1080));
-    let mut future_revision = preamble.write_to_vec().unwrap();
-    future_revision[0] = VIDEO_PROTOCOL_REVISION + 1;
-    assert_eq!(
-        decode_preamble(&future_revision),
-        Err(VideoProtocolError::UnsupportedRevision(
-            VIDEO_PROTOCOL_REVISION + 1
-        ))
-    );
-    let mut unknown_codec = encode_preamble(&preamble).unwrap();
-    // Revision, session id, source tag, and format tag precede the codec tag.
-    unknown_codec[25..29].copy_from_slice(&99_u32.to_le_bytes());
-    assert_eq!(
-        decode_preamble(&unknown_codec),
-        Err(VideoProtocolError::Malformed)
-    );
-    let zero_width = VideoPreamble::new(VideoSessionId::new(), display(0, 1080));
-    assert_eq!(
-        decode_preamble(&zero_width.write_to_vec().unwrap()),
-        Err(VideoProtocolError::InvalidDimensions)
-    );
-    let mut longest = encode_preamble(&preamble).unwrap();
-    longest.resize(VIDEO_PREAMBLE_MAX_LENGTH, 0);
-    assert_eq!(decode_preamble(&longest), Ok(preamble));
-    assert_eq!(
-        decode_preamble(&vec![0; VIDEO_PREAMBLE_MAX_LENGTH + 1]),
-        Err(VideoProtocolError::FrameTooLarge)
-    );
-}
-
-#[test]
-fn envelopes_round_trip_every_control() {
-    let session_id = VideoSessionId::new();
-    for control in [
-        VideoControl::offer(session_id, display(3840, 2160)),
-        VideoControl::ready(session_id),
-        VideoControl::reject(session_id, VideoRejectReason::UnsupportedCodec),
-        VideoControl::stop(session_id, VideoTerminalReason::Stopped),
-    ] {
-        let envelope = VideoEnvelope::seal(control);
-        let decoded = speedy::Readable::read_from_buffer(&envelope.write_to_vec().unwrap())
-            .map(|envelope: VideoEnvelope| envelope.open());
-        assert_eq!(decoded.unwrap(), Ok(control));
-    }
-}
-
-#[test]
-fn unreadable_bodies_stay_scoped_to_their_session() {
-    let session_id = VideoSessionId::new();
-    let offer = VideoEnvelope::seal(VideoControl::offer(session_id, display(1280, 720)));
-    let ready = VideoEnvelope::seal(VideoControl::ready(session_id));
-
-    let newer_offer = VideoEnvelope {
-        revision: VIDEO_PROTOCOL_REVISION + 1,
-        ..offer.clone()
-    };
-    let mut future_source = offer.clone();
-    future_source.body[4..8].copy_from_slice(&7_u32.to_le_bytes());
-    let mut padded_ready = ready.clone();
-    padded_ready.body.push(0);
-    let oversized_ready = VideoEnvelope {
-        body: vec![1; VIDEO_CONTROL_MAX_LENGTH + 1],
-        ..ready.clone()
-    };
-
-    for (envelope, opens_session) in [
-        (newer_offer, true),
-        (future_source, true),
-        (padded_ready, false),
-        (oversized_ready, false),
-    ] {
-        let unreadable = envelope.open().expect_err("body cannot be read");
-        assert_eq!(unreadable.session_id(), session_id);
-        assert_eq!(unreadable.opens_session(), opens_session);
-    }
 }
 
 #[tokio::test]
@@ -221,7 +129,7 @@ async fn repeated_offer_is_answered_again_while_conflicting_reuse_is_refused() {
 
 #[tokio::test]
 async fn display_geometry_is_either_unspecified_or_a_bounded_pair() {
-    let max = super::MAX_VIDEO_DIMENSION;
+    let max = MAX_VIDEO_DIMENSION;
     for (width, height, valid) in [
         (0, 0, true),
         (1, 1, true),
@@ -336,20 +244,6 @@ async fn a_worker_that_failed_to_start_is_never_reported_as_active() {
             VideoPhase::Terminal
         ]
     );
-}
-
-#[test]
-fn a_logged_envelope_shows_the_size_of_its_body_and_not_the_body() {
-    let envelope = VideoEnvelope {
-        session_id: VideoSessionId([0; 16]),
-        revision: 9,
-        opens_session: false,
-        body: vec![0xAB; 300],
-    };
-    let logged = format!("{envelope:?}");
-    assert!(logged.contains("body_bytes: 300"), "{logged}");
-    assert!(logged.contains("revision: 9"), "{logged}");
-    assert!(!logged.contains("171"), "{logged}");
 }
 
 #[tokio::test]

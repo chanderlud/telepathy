@@ -1,9 +1,8 @@
 use crate::engine::error::{Error as CoreError, ErrorKind as CoreErrorKind};
 use crate::engine::video::platform;
 use crate::engine::video::{
-    VIDEO_MEDIA_MAX_FRAME_LENGTH, VIDEO_NEGOTIATION_TIMEOUT, VIDEO_PREAMBLE_MAX_LENGTH,
-    VideoPreamble, VideoProtocolError, VideoSessionId, VideoWorkerStartup, decode_preamble,
-    encode_preamble,
+    VIDEO_NEGOTIATION_TIMEOUT, VIDEO_PREAMBLE_MAX_LENGTH, VideoPreamble, VideoProtocolError,
+    VideoSessionId, VideoWorkerStartup, decode_preamble, encode_preamble,
 };
 use crate::types::RecordingConfig;
 use futures_util::future::BoxFuture;
@@ -22,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::sleep;
 
+const VIDEO_MEDIA_MAX_FRAME_LENGTH: usize = 64 * 1024;
 /// The receiver finished normally, for example because the user closed the playback
 /// window. The sender treats this as a clean end of the session.
 pub(crate) const VIDEO_STREAM_CLOSED: VarInt = VarInt::from_u32(0);

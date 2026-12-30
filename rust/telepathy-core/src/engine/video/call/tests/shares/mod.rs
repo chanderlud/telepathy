@@ -1,25 +1,23 @@
 //! Whole shares between two coordinators. Scripts stand in for FFmpeg and ffplay, because no
 //! capture device of this platform is supported.
 
-use super::*;
-use crate::engine::call::slot::CallId;
-use crate::engine::directory::DirectoryHandle;
-use crate::engine::frontend_events::{EventAnswer, EventHandler};
-use crate::engine::messages::AudioHeader;
-use crate::engine::session::ControlReader;
-use crate::engine::video::MAX_WAITING_EVENTS;
-use crate::engine::{ALPN, TelepathyHandle};
-use crate::overlay::Overlay;
+mod moving_caller;
+mod peers;
+
+use crate::engine::messages::ProtocolMessage;
+use crate::engine::video::sessions::MAX_WAITING_EVENTS;
+use crate::engine::video::{VideoCodec, VideoControl};
 use crate::types::{
-    CodecConfig, Contact, CoreEvent, NetworkConfig, VideoCapabilityAvailability, VideoMediaFormat,
-    VideoRole,
+    ScreenshareConfig, VideoCapabilityAvailability, VideoMediaFormat, VideoPhase, VideoRole,
+    VideoStopOutcome, VideoTerminalReason,
 };
+use moving_caller::MovingCaller;
+use peers::Call;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
-use tokio_util::sync::CancellationToken;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::Semaphore;
+use tokio::time::timeout;
 
 const PROGRAMS: &str = "TELEPATHY_TEST_VIDEO_PROGRAMS";
 
@@ -28,6 +26,7 @@ const PROGRAMS: &str = "TELEPATHY_TEST_VIDEO_PROGRAMS";
 const FFMPEG: &str = r#"#!/bin/sh
 case "$*" in
     *-encoders*) echo ' V....D libx264 H.264'; exit;;
+
     *"-c:v h264_cuvid "*) exit 1;;
     *"-framerate 7 "*) exit 1;;
     *"-frames:v 1 "*) exit;;
@@ -125,323 +124,6 @@ impl std::io::Write for ReleaseLog {
 
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
-    }
-}
-
-/// One peer of a direct call, whose task does what the call controller does for video.
-struct Peer {
-    commands: Sender<VideoCommand>,
-    lifecycle: UnboundedReceiver<VideoLifecycleEvent>,
-    end_call: oneshot::Sender<()>,
-    task: JoinHandle<()>,
-}
-
-impl Peer {
-    fn new(connection: Connection) -> Self {
-        let (commands, receiver) = channel(CALL_VIDEO_CAPACITY);
-        let (events, lifecycle) = unbounded_channel();
-        let (end_call, mut ended) = oneshot::channel();
-        let task = tokio::spawn(async move {
-            let peer = connection.remote_id();
-            let sessions = Arc::new(VideoSessions::new(peer.to_string(), events));
-            let config = ScreenshareConfig::default();
-            let mut send =
-                ControlWriter::new(connection.clone(), connection.open_uni().await.unwrap());
-            // The other side sees the control stream once something is written to it.
-            let ignored = VideoControl::ready(VideoSessionId::new());
-            send.enqueue(&ProtocolMessage::video(ignored)).unwrap();
-            let controls = connection.accept_uni().await.unwrap();
-            let mut controls = FramedRead::new(controls, control_codec());
-            let mut video = CallVideo::new(&sessions, &config, &connection, receiver);
-            loop {
-                select! {
-                    biased;
-                    _ = &mut ended => break,
-                    action = video.next_action() => {
-                        if video.apply(action, peer, &mut send).await.is_err() {
-                            break;
-                        }
-                    }
-                    message = read_message(&mut controls) => {
-                        let Ok(ProtocolMessage::Video { envelope }) = message else {
-                            break;
-                        };
-                        if let Some(reply) = video.receive(&envelope).await {
-                            _ = send.enqueue(&ProtocolMessage::video(reply));
-                        }
-                    }
-                }
-            }
-            video.close_commands();
-            video.shut_down().await;
-        });
-        Self {
-            commands,
-            lifecycle,
-            end_call,
-            task,
-        }
-    }
-
-    async fn share(&self, bitrate: u32) -> VideoSessionId {
-        let config = RecordingConfig {
-            bitrate,
-            ..recording()
-        };
-        let prepared = async { Ok((config, display(1280, 720))) };
-        match prepare_video_start(self.commands.clone(), prepared).await {
-            VideoStartOutcome::Requested(identity) => identity.session_id,
-            other => panic!("the share does not start: {other:?}"),
-        }
-    }
-
-    async fn stop(&self, session_id: VideoSessionId) -> VideoStopOutcome {
-        let (result, outcome) = oneshot::channel();
-        let stop = VideoCommand::Stop { session_id, result };
-        self.commands.send(stop).await.unwrap();
-        timeout(Duration::from_secs(5), outcome)
-            .await
-            .expect("the stop is answered")
-            .unwrap()
-    }
-
-    /// Takes events up to the one that brings `session_id` to `phase`.
-    async fn reaches(
-        &mut self,
-        session_id: VideoSessionId,
-        phase: VideoPhase,
-    ) -> VideoLifecycleEvent {
-        timeout(Duration::from_secs(15), async {
-            loop {
-                let event = self.lifecycle.recv().await.unwrap();
-                if event.identity.session_id != session_id {
-                    continue;
-                }
-                if event.phase == phase {
-                    return event;
-                }
-                assert_ne!(event.phase, VideoPhase::Terminal, "{event:?}");
-            }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("the session reaches {phase:?}"))
-    }
-
-    async fn ends(&mut self, session_id: VideoSessionId) -> Option<VideoTerminalReason> {
-        self.reaches(session_id, VideoPhase::Terminal)
-            .await
-            .terminal_reason
-    }
-
-    /// Ends the call and returns the events nobody has taken.
-    async fn hang_up(mut self) -> Vec<VideoLifecycleEvent> {
-        _ = self.end_call.send(());
-        timeout(Duration::from_secs(5), self.task)
-            .await
-            .expect("the call ends")
-            .unwrap();
-        std::iter::from_fn(|| self.lifecycle.try_recv().ok()).collect()
-    }
-}
-
-struct Call {
-    endpoints: [iroh::Endpoint; 2],
-    connection: Connection,
-    alice: Peer,
-    bob: Peer,
-}
-
-impl Call {
-    async fn connect() -> Self {
-        let (client, server, outbound, inbound) = iroh_pair().await;
-        Self {
-            endpoints: [client, server],
-            connection: outbound.clone(),
-            alice: Peer::new(outbound),
-            bob: Peer::new(inbound),
-        }
-    }
-
-    async fn end(self) -> [Vec<VideoLifecycleEvent>; 2] {
-        let left = [self.alice.hang_up().await, self.bob.hang_up().await];
-        for endpoint in self.endpoints {
-            endpoint.close().await;
-        }
-        left
-    }
-}
-
-/// A caller that moves its accepted call from one session to the next, over the wire.
-struct MovingCaller {
-    endpoints: [iroh::Endpoint; 2],
-    handle: TelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>>,
-    directory: DirectoryHandle,
-    /// The callee answers no video event until this gets permits.
-    awake: Arc<Semaphore>,
-    told: Arc<Mutex<Vec<VideoLifecycleEvent>>>,
-    replaced: Vec<(Connection, ControlWriter, ControlReader)>,
-}
-
-impl MovingCaller {
-    async fn new() -> Self {
-        let (client, server) = loop {
-            let (client, server, ..) = iroh_pair().await;
-            // A new connection of the peer that sorts first replaces its session.
-            if client.id() < server.id() {
-                break (client, server);
-            }
-        };
-        let awake = Arc::new(Semaphore::new(0));
-        let told = Arc::new(Mutex::new(Vec::new()));
-        let (prompts, mut opened) = unbounded_channel();
-        let on_event: EventHandler = {
-            let (awake, told) = (Arc::clone(&awake), Arc::clone(&told));
-            Arc::new(move |event| match event {
-                CoreEvent::IncomingCall(call) => {
-                    prompts.send(CallId(call.prompt_id)).unwrap();
-                    Box::pin(async { Ok(()) })
-                }
-                CoreEvent::Video(event) => {
-                    told.lock().unwrap().push(event);
-                    let awake = Arc::clone(&awake);
-                    Box::pin(async move {
-                        awake.acquire().await?.forget();
-                        Ok(())
-                    })
-                }
-                _ => Box::pin(async { Ok(()) }) as EventAnswer,
-            })
-        };
-        let handle = TelepathyHandle::new(
-            MockAudioHost::default(),
-            &NetworkConfig::default(),
-            &ScreenshareConfig::default(),
-            &Overlay::default(),
-            &CodecConfig::default(),
-            on_event,
-        );
-        let contact = Contact::new("Søren Ødegård".into(), client.id().to_string()).unwrap();
-        handle
-            .set_identity(&server.secret_key().to_bytes(), vec![contact], vec![])
-            .await
-            .unwrap();
-        let slot = handle.call_slot.clone();
-        tokio::spawn(async move {
-            while let Some(call) = opened.recv().await {
-                slot.answer(call, true);
-            }
-        });
-        let (directory, task) =
-            DirectoryHandle::new(handle.call_slot.clone(), Arc::clone(&handle.audio));
-        tokio::spawn(task.run());
-        handle.directories.install(&directory, server.id());
-        Self {
-            endpoints: [client, server],
-            handle,
-            directory,
-            awake,
-            told,
-            replaced: Vec::new(),
-        }
-    }
-
-    /// Opens a session that replaces the one before and sends the offer of the call on it.
-    /// Returns whether the callee is in the call there.
-    async fn move_call(&mut self) -> bool {
-        let [client, server] = &self.endpoints;
-        let (connection, inbound) = tokio::join!(
-            async { client.connect(server.addr(), ALPN).await.unwrap() },
-            async { server.accept().await.unwrap().await.unwrap() },
-        );
-        let (sessions, directory) = (self.handle.sessions.clone(), self.directory.clone());
-        let peer = client.id();
-        tokio::spawn(async move {
-            let scope = CancellationToken::new();
-            sessions
-                .initialize_session(peer, inbound, None, None, None, &scope, &scope, &directory)
-                .await
-        });
-        let (send, recv) = connection.open_bi().await.unwrap();
-        let writer = ControlWriter::new(connection.clone(), send);
-        self.replaced
-            .push((connection, writer, ControlReader::new(recv)));
-        self.send(ProtocolMessage::Hello {
-            ringtone: None,
-            audio_header: AudioHeader {
-                sample_rate: 48_000,
-                codec_enabled: true,
-                vbr: true,
-                residual_bits: 5.0,
-            },
-            room_hash: None,
-            offer_id: 0x5ea5_0000_0000_0001,
-        });
-        self.receives(|message| match message {
-            ProtocolMessage::HelloAck { .. } => Some(true),
-            ProtocolMessage::Reject { .. } | ProtocolMessage::Busy { .. } => Some(false),
-            _ => None,
-        })
-        .await
-    }
-
-    fn send(&mut self, message: ProtocolMessage) {
-        let (_, writer, _) = self.replaced.last_mut().unwrap();
-        writer.enqueue(&message).unwrap();
-    }
-
-    async fn receives<T>(&mut self, mut matches: impl FnMut(ProtocolMessage) -> Option<T>) -> T {
-        let (_, _, reader) = self.replaced.last_mut().unwrap();
-        timeout(Duration::from_secs(10), async {
-            loop {
-                if let Some(found) = matches(reader.next().await.expect("the session stays open")) {
-                    return found;
-                }
-            }
-        })
-        .await
-        .expect("the callee answers")
-    }
-
-    /// Waits until the frontend was told that `share` started and then ended.
-    async fn hears_the_end_of(&self, share: VideoSessionId) {
-        let phases = || {
-            let told = self.told.lock().unwrap();
-            let events = told
-                .iter()
-                .filter(|event| event.identity.session_id == share);
-            events.map(|event| event.phase).collect::<Vec<_>>()
-        };
-        timeout(Duration::from_secs(10), async {
-            while phases().last() != Some(&VideoPhase::Terminal) {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("the frontend hears the end of every share");
-        assert_eq!(phases(), [VideoPhase::Starting, VideoPhase::Terminal]);
-    }
-
-    /// Returns the ID of the offered share if the callee took it.
-    async fn offer(&mut self) -> Option<VideoSessionId> {
-        let session_id = VideoSessionId::new();
-        self.send(ProtocolMessage::video(VideoControl::offer(
-            session_id,
-            display(1280, 720),
-        )));
-        let taken = self
-            .receives(|message| {
-                let ProtocolMessage::Video { envelope } = message else {
-                    return None;
-                };
-                let control = envelope.open().unwrap();
-                (control.session_id() == session_id).then(|| match control.message() {
-                    VideoMessage::Ready => true,
-                    VideoMessage::Reject(VideoRejectReason::SessionUnavailable) => false,
-                    other => panic!("the callee answers {other:?}"),
-                })
-            })
-            .await;
-        taken.then_some(session_id)
     }
 }
 

@@ -54,3 +54,63 @@ where
     let _ = startup.send(VideoWorkerStartup::Failed);
     Err(ErrorKind::PlatformUnavailable.into())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::video::platform::{Decoder, Device, Encoder};
+    use crate::engine::video::{VideoCodec, VideoSource};
+
+    #[tokio::test]
+    async fn unsupported_adapter_query_and_start_report_typed_unavailable() {
+        use crate::engine::video::{VideoMediaDescriptor, VideoWorkerStartup};
+        use tokio_util::sync::CancellationToken;
+        let probe = probe_capabilities().await;
+        assert_eq!(
+            probe.prepare_receiver(
+                VideoMediaDescriptor::display(VideoCodec::H264, 1920, 1080),
+                &crate::types::ScreenshareConfig::default()
+            ),
+            Err(VideoUnavailable::PlatformUnsupported)
+        );
+        let (compatibility, capabilities) = (probe.compatibility().clone(), probe.video().clone());
+        let config = RecordingConfig {
+            encoder: Encoder::H264Nvenc,
+            device: Device::X11Grab,
+            bitrate: 4_000_000,
+            framerate: 60,
+            height: Some(720),
+        };
+
+        assert_eq!(
+            capabilities.formats(VideoSource::Display),
+            Err(VideoUnavailable::PlatformUnsupported)
+        );
+        assert_eq!(
+            prepare_sender(&config, &compatibility, &[]),
+            Err(VideoUnavailable::PlatformUnsupported)
+        );
+        let stop = CancellationToken::new();
+        let (startup, event) = tokio::sync::oneshot::channel();
+        assert!(
+            run_sender(&mut futures_util::sink::drain(), &stop, config, startup)
+                .await
+                .is_err()
+        );
+        assert_eq!(event.await.unwrap(), VideoWorkerStartup::Failed);
+
+        let (startup, event) = tokio::sync::oneshot::channel();
+        let mut media = futures_util::stream::empty::<std::io::Result<bytes::BytesMut>>();
+        assert!(
+            run_receiver(
+                &mut media,
+                &stop,
+                PlaybackConfig::new(Decoder::H264, 800, 600),
+                startup
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(event.await.unwrap(), VideoWorkerStartup::Failed);
+    }
+}
