@@ -53,12 +53,6 @@ impl Cli {
             .env_remove("TELEPATHY_BIND_ADDRESSES")
             .args(["--bind-address", "127.0.0.1", "--listen-port", "0"])
             .args(["--relay-url", &url, "--pkarr-relay", &url])
-            .args([
-                "--dns-endpoint",
-                "127.0.0.1:9",
-                "--dns-origin-domain",
-                "telepathy.test",
-            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

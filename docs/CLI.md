@@ -10,12 +10,14 @@ Each line is a complete JSON object.
 
 Startup networking configuration can be provided in two ways:
 
-- CLI flags: `--listen-port <port>`, one or more `--bind-address <ip-address>` flags, and optional discovery flags `--relay-url`, `--dns-endpoint`, and `--pkarr-relay`
-- Environment variables: `TELEPATHY_LISTEN_PORT`, `TELEPATHY_BIND_ADDRESSES`, `TELEPATHY_RELAY_URL`, `TELEPATHY_DNS_ENDPOINT`, and `TELEPATHY_PKARR_RELAY`
+- CLI flags: `--listen-port <port>`, one or more `--bind-address <ip-address>` flags, and optional discovery flags `--relay-url` and `--pkarr-relay`
+- Environment variables: `TELEPATHY_LISTEN_PORT`, `TELEPATHY_BIND_ADDRESSES`, `TELEPATHY_RELAY_URL`, and `TELEPATHY_PKARR_RELAY`
 
 `--listen-port` / `TELEPATHY_LISTEN_PORT` must be a port number from `0` to `65535`. Invalid values are startup failures; if neither a flag nor `TELEPATHY_LISTEN_PORT` is set, the listen port defaults to `0`. `--bind-address` accepts one IP address per flag. `TELEPATHY_BIND_ADDRESSES` accepts a comma-separated list of IP addresses.
 
-Discovery flags configure the iroh relay, DNS address lookup, and pkarr publisher used for endpoint discovery. `--relay-url` / `TELEPATHY_RELAY_URL` is an HTTP relay URL (for example `http://10.0.10.1:3340`). The relay must run iroh-relay 1.6.0 or later and list that URL in its `relay_urls`. `--dns-endpoint` / `TELEPATHY_DNS_ENDPOINT` is a host:port DNS resolver address (for example `10.0.10.1:5300`). `--pkarr-relay` / `TELEPATHY_PKARR_RELAY` is an HTTP pkarr relay URL (for example `http://10.0.10.1:8080/pkarr`). Omit any discovery flag to leave that setting unset.
+`--relay-url` / `TELEPATHY_RELAY_URL` sets the iroh relay URL. The relay must run iroh-relay 1.6.0 or later and list that URL in its `relay_urls`. `--pkarr-relay` / `TELEPATHY_PKARR_RELAY` sets the PKARR server used to publish and look up peer addresses. Omit either setting to use its default.
+
+Both URLs require HTTPS. HTTP is allowed only for `localhost`, loopback IP addresses, private IPv4 addresses (RFC 1918) and unique local IPv6 addresses. For example, a local test can use `http://10.0.10.1:3340` and `http://10.0.10.1:8080/pkarr`.
 
 `--worker-threads <n>` / `TELEPATHY_CLI_WORKER_THREADS` sets the number of tokio runtime worker threads. It must be a positive integer and defaults to `2`; invalid values are startup failures. The runtime's blocking pool is capped at 16 threads on top of the workers. System tests run dozens of CLIs in one container, so the CLI keeps a small fixed set of threads instead of a worker per core: an idle CLI runs 4 to 5 threads (main, the stdin reader, two workers and a transient blocking thread). A stalled audio host call (`audio_input_sample_rate`, `audio_input_open`) hands its worker to a blocking-pool thread while it is parked, so the runtime keeps running commands even with one worker.
 

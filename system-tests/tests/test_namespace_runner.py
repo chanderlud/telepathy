@@ -41,7 +41,7 @@ def supported_context(kernel_release: str = "6.8.0-generic") -> NamespaceContext
         effective_uid=0,
         uid_map="         0       1000          1\n",
         kernel_release=kernel_release,
-        discovery_host="192.0.2.2",
+        discovery_host="192.168.254.2",
         slirp_interface="tp-slirp0",
     )
 
@@ -182,7 +182,7 @@ def test_preflight_rejects_unmapped_root_before_mount_commands() -> None:
         effective_uid=1000,
         uid_map="      1000       1000          1\n",
         kernel_release="6.8.0-generic",
-        discovery_host="192.0.2.2",
+        discovery_host="192.168.254.2",
         slirp_interface="tp-slirp0",
     )
 
@@ -199,7 +199,7 @@ def test_preflight_creates_missing_netns_mountpoint_inside_private_namespace() -
         effective_uid=0,
         uid_map="         0       1000          1\n",
         kernel_release="6.8.0-generic",
-        discovery_host="192.0.2.2",
+        discovery_host="192.168.254.2",
         slirp_interface="tp-slirp0",
     )
 
@@ -239,7 +239,7 @@ def test_discovery_bridge_validates_slirp_and_masquerades_nested_clients() -> No
 
     assert runner.commands == [
         ("ip", "link", "show", "dev", "tp-slirp0"),
-        ("ip", "route", "get", "192.0.2.2"),
+        ("ip", "route", "get", "192.168.254.2"),
         (
             "iptables",
             "-t",
@@ -366,7 +366,7 @@ def test_shell_launcher_bridges_compose_through_slirp_and_preserves_seed(
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines()[:3] == [
-        "discovery=192.0.2.2",
+        "discovery=192.168.254.2",
         "interface=tp-slirp0",
         "seed=seed-4821",
     ]

@@ -19,40 +19,40 @@ void main() {
   tearDownAll(RustLib.dispose);
   tearDown(() => SharedPreferencesAsyncPlatform.instance = null);
 
-  const Map<String, Map<String, Object>> unreadable =
-      <String, Map<String, Object>>{
-    'bind addresses': <String, Object>{
+  test('unreadable stored bind addresses restore the defaults', () async {
+    final NetworkSettings fresh = await _settingsInUse(<String, Object>{});
+    final NetworkSettings recovered = await _settingsInUse({
+      'listenPort': 40142,
       'bindAddresses': <String>['0.0.0.0', 'localhost'],
-    },
-    'relay': <String, Object>{
+    });
+
+    expect(recovered.listenPort, fresh.listenPort);
+    expect(recovered.bindAddresses, fresh.bindAddresses);
+    expect(recovered.bindAddresses, contains('::'));
+    expect(recovered.relays, isNull);
+    expect(recovered.pkarrRelay, isNull);
+  });
+
+  test('startup keeps working settings when old servers cannot be used',
+      () async {
+    final NetworkSettings recovered = await _settingsInUse({
+      'listenPort': 40142,
       'customRelaysEnabled': true,
-      'relays': <String>['relay.example.com'],
-    },
-    'DNS server': <String, Object>{
+      'relays': <String>[
+        'relay.example.com',
+        'http://relay.example.com',
+        'http://127.0.0.1:3340',
+      ],
       'customDnsEnabled': true,
       'dnsEndpoint': 'dns.example.com:53',
       'dnsOriginDomain': 'dns.example.com.',
-    },
-    'Pkarr relay': <String, Object>{
       'customPkarrEnabled': true,
-      'pkarrRelay': 'pkarr.example.com',
-    },
-  };
-  for (final MapEntry(key: name, value: stored) in unreadable.entries) {
-    test('an unreadable stored $name starts the app as if newly installed',
-        () async {
-      final NetworkSettings fresh = await _settingsInUse(<String, Object>{});
-      final NetworkSettings recovered = await _settingsInUse(
-          <String, Object>{'listenPort': 40142, ...stored});
-
-      expect(recovered.listenPort, fresh.listenPort);
-      expect(recovered.bindAddresses, fresh.bindAddresses);
-      expect(recovered.bindAddresses, contains('::'));
-      expect(recovered.relays, isNull);
-      expect(recovered.dns, isNull);
-      expect(recovered.pkarrRelay, isNull);
+      'pkarrRelay': 'http://pkarr.example.com',
     });
-  }
+    expect(recovered.listenPort, 40142);
+    expect(recovered.relays, ['http://127.0.0.1:3340/']);
+    expect(recovered.pkarrRelay, isNull);
+  });
 }
 
 /// Loads [stored] as the app does, and returns what the core uses.

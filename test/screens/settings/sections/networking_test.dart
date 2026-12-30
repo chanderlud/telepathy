@@ -1,23 +1,34 @@
 import 'dart:async';
 import 'dart:io' show InternetAddress;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
+import 'package:telepathy/app.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/flutter.dart';
+import 'package:telepathy/core/rust/frb_generated.dart';
 import 'package:telepathy/core/rust/lib.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/screens/settings/sections/networking.dart';
 import 'package:telepathy/ui/ui.dart';
 
 import '../../../support/control_finders.dart';
+import '../../../support/mock_app.dart';
+import '../../../support/native_rust_lib.dart';
 import '../../../support/test_page.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  if (!kIsWeb) {
+    setUpAll(initNativeRustLib);
+    tearDownAll(RustLib.dispose);
+  }
+
   setUp(() {
     SharedPreferencesAsyncPlatform.instance =
         InMemorySharedPreferencesAsync.empty();
@@ -89,74 +100,122 @@ void main() {
     );
   });
 
-  testWidgets(
-      'a DNS endpoint the backend refuses is shown under the DNS Endpoint '
-      'input', (WidgetTester tester) async {
-    // The form accepts this endpoint, and the backend does not.
-    final controller = _controller();
-    final stateController = StateController();
-    final telepathy = _FakeTelepathy()
-      ..refusal = const NetworkSettingsError(
-        field: NetworkSettingsField.dnsEndpoint,
-        message: 'invalid dns endpoint: 127.0.0.1:not-a-port',
-      );
+  Future<void> launch(WidgetTester tester, MockApp app) async {
+    const windowManager = MethodChannel('window_manager');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        windowManager, (MethodCall call) async => null);
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(windowManager, null));
+    await app.preferences.updateAutomaticUpdateChecks(false);
+    app.network.networkSettings = await app.network.loadNetworkSettings();
+    // The backend reports the active defaults at startup.
+    app.network.networkSettings = app.telepathy.networkSettings();
+    await tester.pumpWidget(
+        MultiProvider(providers: app.providers, child: const TelepathyApp()));
+    await settle(tester);
+  }
 
+  testWidgets('startup explains the removal of custom DNS once',
+      (WidgetTester tester) async {
+    final app = await MockApp.create('empty');
+    await app.options.setBool('customDnsEnabled', true);
+    await app.options.setString('dnsEndpoint', '1.1.1.1:53');
+    await app.options.setString('dnsOriginDomain', 'dns.iroh.example.');
+    await launch(tester, app);
+
+    expect(find.textContaining('custom DNS server'), findsOneWidget);
+    expect(find.text('Review Settings'), findsNothing);
+    await tester.tap(buttonOf(find.text('OK')));
+    await settle(tester);
+    for (final key in ['customDnsEnabled', 'dnsEndpoint', 'dnsOriginDomain']) {
+      expect(await app.options.containsKey(key), isFalse, reason: key);
+    }
+    expect(await app.options.getBool('automaticUpdateChecks'), isFalse);
+    await app.network.loadNetworkSettings();
+    expect(app.network.customDnsRemoved, isFalse);
+  });
+
+  testWidgets(
+      'startup explains skipped servers and opens the saved addresses for editing',
+      (WidgetTester tester) async {
+    final app = await MockApp.create('empty');
+    const relay = 'http://relay.example.com';
+    const pkarr = 'http://pkarr.example.com';
+    await app.options.setBool('customRelaysEnabled', true);
+    await app.options.setStringList('relays', [relay]);
+    await app.options.setBool('customPkarrEnabled', true);
+    await app.options.setString('pkarrRelay', pkarr);
+    await launch(tester, app);
+
+    expect(find.textContaining('custom DNS server'), findsNothing);
+    expect(find.textContaining('Settings → Networking'), findsOneWidget);
+    expect(find.textContaining('https://'), findsOneWidget);
+    await tester.tap(buttonOf(find.text('Review Settings')));
+    await settle(tester);
+
+    expect(_fieldShowing(relay), findsOneWidget);
+    expect(_fieldShowing(pkarr), findsOneWidget);
+    expect(find.textContaining('private IP address'), findsNWidgets(2));
+    expect(find.text('Use Custom DNS'), findsNothing);
+    expect(find.text('Save Changes'), findsNothing);
+    expect(await app.options.getStringList('relays'), [relay]);
+    expect(await app.options.getString('pkarrRelay'), pkarr);
+
+    await tester.tap(toggleIn(find.ancestor(
+        of: find.text('Use Custom Relays'), matching: find.byType(Row))));
+    await settle(tester);
+    expect(_fieldShowing(relay), findsNothing);
+    expect(find.textContaining('private IP address'), findsOneWidget);
+    await tester.enterText(
+        textFieldLabelled('Pkarr Relay'), 'https://pkarr.example.com');
+    await tester.pump();
+    expect(find.textContaining('private IP address'), findsNothing);
+    expect(find.text('Save Changes'), findsOneWidget);
+  });
+
+  testWidgets('both server fields reject public HTTP and accept private HTTP',
+      (WidgetTester tester) async {
+    final controller = _controller();
     await tester.pumpNetworkSettings(
       controller: controller,
-      stateController: stateController,
-      telepathy: telepathy,
+      stateController: StateController(),
+      telepathy: _FakeTelepathy(),
     );
+    for (final label in ['Use Custom Relays', 'Use Custom Pkarr Relay']) {
+      final toggle = toggleIn(find.ancestor(
+        of: find.text(label),
+        matching: find.byType(Row),
+      ));
+      await tester.ensureVisible(toggle);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+    }
 
-    // The right-aligned switch can land just past the hit-test boundary of the
-    // scroll view, where a tap by position misses it.
-    final dnsSwitch = toggleIn(find.ancestor(
-      of: find.text('Use Custom DNS'),
-      matching: find.byType(Row),
-    ));
-    expect(dnsSwitch, findsOneWidget);
-    await tester.ensureVisible(dnsSwitch);
-    await tester.pumpAndSettle();
-    await tester.tap(dnsSwitch, warnIfMissed: false);
-    await tester.pumpAndSettle();
-    // The DNS fields appear only if the tap reached the switch.
-    expect(textFieldLabelled('DNS Endpoint'), findsOneWidget);
-    await tester.enterText(
-      textFieldLabelled('DNS Endpoint'),
-      '127.0.0.1:5353',
-    );
-    await tester.enterText(
-      textFieldLabelled('DNS Origin Domain'),
-      '_iroh.example.com.',
-    );
-    await tester.pump();
+    Future<void> save(String relay, String pkarr) async {
+      await tester.enterText(
+          textFieldLabelled('Relay URLs'), 'https://relay.example.com\n$relay');
+      await tester.enterText(textFieldLabelled('Pkarr Relay'), pkarr);
+      await tester.pump();
+      final save = buttonOf(find.text('Save Changes'));
+      await tester.ensureVisible(save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+    }
 
-    final saveButton = buttonOf(find.text('Save Changes'));
-    expect(saveButton, findsOneWidget);
-    await tester.ensureVisible(saveButton);
-    await tester.pumpAndSettle();
+    await save('http://public.example.com', 'http://pkarr.example.com');
+    expect(find.textContaining('Relay 2'), findsOneWidget);
+    expect(find.textContaining('private IP address'), findsNWidgets(2));
+    expect(controller.networkSettings.relays, isNull);
+    expect(controller.networkSettings.pkarrRelay, isNull);
+    expect(await controller.options.containsKey('relays'), isFalse);
+    expect(await controller.options.containsKey('pkarrRelay'), isFalse);
 
-    await tester.tap(saveButton, warnIfMissed: false);
-    await tester.pump();
-    await tester.pump();
-
-    expect(
-      find.text('invalid dns endpoint: 127.0.0.1:not-a-port'),
-      findsOneWidget,
-      reason: 'the message belongs under the DNS Endpoint input',
-    );
-
-    expect(
-      find.textContaining('Backend error:'),
-      findsNothing,
-      reason: 'a field is to blame, so nothing shows above the form',
-    );
-
-    expect(
-      tester.getSemantics(saveButton),
-      isEnabledControl(true),
-      reason:
-          'Save button must be re-enabled after a typed DNS endpoint error so the user can retry',
-    );
+    await save('http://192.168.4.5:4200', 'http://[fd00::1]:5354');
+    expect(controller.networkSettings.relays,
+        ['https://relay.example.com', 'http://192.168.4.5:4200']);
+    expect(controller.networkSettings.pkarrRelay, 'http://[fd00::1]:5354');
+    expect(find.textContaining('private IP address'), findsNothing);
+    await tester.pump(const Duration(seconds: 2));
   });
 
   testWidgets('a relay the backend refuses is shown under its own input',

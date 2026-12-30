@@ -2,6 +2,8 @@
 // the deeply nested call and session futures.
 #![recursion_limit = "256"]
 
+#[cfg(target_os = "android")]
+mod android;
 #[cfg(feature = "flutter")]
 pub mod flutter;
 #[cfg(feature = "flutter")]
@@ -29,18 +31,4 @@ impl From<AudioDeviceInfo> for AudioDevice {
             id: value.id,
         }
     }
-}
-
-// https://github.com/RustAudio/cpal/issues/720#issuecomment-1311813294
-#[cfg(target_os = "android")]
-#[unsafe(no_mangle)]
-extern "system" fn JNI_OnLoad(
-    vm: *mut jni::sys::JavaVM,
-    reserved: *mut std::os::raw::c_void,
-) -> jni::sys::jint {
-    unsafe {
-        ndk_context::initialize_android_context(vm.cast(), reserved);
-    }
-    // Android ART rejects JNI versions newer than 1.6
-    jni::JNIVersion::V1_6.into()
 }

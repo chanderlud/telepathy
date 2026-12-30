@@ -2,8 +2,10 @@ package com.telepathy.frontend
 
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -12,8 +14,12 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
 class MainActivity: FlutterActivity() {
-    init {
+    private external fun initializeAndroidContext(context: Context)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
         System.loadLibrary("telepathy_core")
+        initializeAndroidContext(applicationContext)
+        super.onCreate(savedInstanceState)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {

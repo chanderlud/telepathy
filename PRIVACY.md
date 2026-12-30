@@ -35,15 +35,17 @@ Telepathy needs some outside services to connect people. They can't read your ca
 | --- | --- | --- |
 | Discovery, run by n0 unless you choose another | Lets your contacts find your device | Your Peer ID, your relay, your IP address, and the Peer IDs you look up |
 | Relays, run by n0 unless you or someone you connect to chose another | Help devices connect, and carry encrypted data when a direct connection isn't possible | IP addresses, which Peer IDs are connected, when, and how much data they send |
-| DNS providers | Find the address of a contact or service | The Peer IDs you look up, and your IP address or your provider's |
+| DNS providers | Find the addresses of services | Server names and your IP address or your provider's |
 | GitHub | Tells the installed apps whether a new version is out | Your IP address, the time, and that the request comes from Telepathy |
 | Cloudflare | Hosts our website and web app, and counts visits | Your IP address, the pages you open, the page that sent you, how fast pages load, your browser, operating system, device type and approximate country |
 
 **Discovery.** Telepathy refreshes your published record about every five minutes while it is running. It looks up the Peer IDs of your contacts and Room members when it needs to reach them. The IDs and their timing can suggest who you know.
 
-**DNS.** Your computer, iPhone or iPad normally uses your network's DNS provider. Telepathy can also use Cloudflare, Google or Quad9, especially on Android. Some of these lookups are not encrypted, so your network may see the Peer IDs. By default, the web app looks up Peer IDs over an encrypted connection to n0 instead.
+Telepathy publishes and looks up Peer IDs over HTTPS by default. If discovery fails, Telepathy does not send Peer IDs through DNS. If you choose an HTTP discovery server or relay on your device or private network, others on that network may see Peer IDs.
 
-**n0** makes iroh, the networking software in Telepathy, and runs free public servers for it. n0 explains [what its relays can see](https://docs.iroh.computer/concepts/security-privacy). It says it watches its public relays for abuse and gives no guarantees about privacy or uptime. We don't know how long n0 keeps connection records. You can [choose other discovery and relay servers](https://telepathy.nexus/docs/self-hosting). The installed apps may still ask public DNS providers if your server doesn't answer.
+**DNS.** Telepathy uses DNS to find servers by name. Depending on your device and network, these requests may go to your network’s provider or a public provider such as Cloudflare, Google or Quad9. Your network may see the server names.
+
+**n0** makes iroh, the networking software in Telepathy, and runs free public servers for it. n0 explains [what its relays can see](https://docs.iroh.computer/concepts/security-privacy). It says it watches its public relays for abuse and gives no guarantees about privacy or uptime. We don't know how long n0 keeps connection records. You can [choose other discovery and relay servers](https://telepathy.nexus/docs/self-hosting).
 
 **GitHub** is contacted each time an installed app starts, unless you turn this off, and when you select **Check for updates**. The request doesn't include your Peer ID. You can turn off the automatic check in **Settings → General → Check for updates on launch**. The web app doesn't make this request.
 

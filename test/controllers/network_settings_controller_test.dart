@@ -5,7 +5,10 @@ import 'package:shared_preferences_platform_interface/shared_preferences_async_p
 import 'package:telepathy/controllers/network_settings_controller.dart';
 import 'package:telepathy/core/constants/network_constants.dart';
 import 'package:telepathy/core/rust/flutter.dart';
+import 'package:telepathy/core/rust/frb_generated.dart';
 import 'package:telepathy/core/rust/types.dart';
+
+import '../support/native_rust_lib.dart';
 
 const String _relay = 'https://relay-us.iroh.example/';
 const String _pkarr = 'https://pkarr.iroh.example/';
@@ -14,7 +17,6 @@ const NetworkSettings _custom = NetworkSettings(
   listenPort: 40142,
   bindAddresses: <String>['127.0.0.1', '::1'],
   relays: <String>[_relay, 'https://relay-eu.iroh.example/'],
-  dns: DnsSettings(endpoint: '1.1.1.1:53', originDomain: 'dns.iroh.example.'),
   pkarrRelay: _pkarr,
 );
 
@@ -35,6 +37,10 @@ class _Backend extends Fake implements Telepathy {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(initNativeRustLib);
+  tearDownAll(RustLib.dispose);
+
   late SharedPreferencesAsync options;
   late NetworkSettingsController controller;
   late _Backend backend;
@@ -53,7 +59,6 @@ void main() {
     expect(actual.listenPort, expected.listenPort);
     expect(actual.bindAddresses, expected.bindAddresses);
     expect(actual.relays, expected.relays);
-    expect(actual.dns, expected.dns);
     expect(actual.pkarrRelay, expected.pkarrRelay);
   }
 
@@ -85,8 +90,6 @@ void main() {
     expectSettings(await controller.loadNetworkSettings(), defaults);
     for (final String key in <String>[
       'relays',
-      'dnsEndpoint',
-      'dnsOriginDomain',
       'pkarrRelay',
     ]) {
       expect(await options.containsKey(key), isFalse, reason: key);
@@ -122,8 +125,6 @@ void main() {
   test('a custom section stored without its values is left out', () async {
     await options.setBool('customRelaysEnabled', true);
     await options.setStringList('relays', <String>[]);
-    await options.setBool('customDnsEnabled', true);
-    await options.setString('dnsEndpoint', '1.1.1.1:53');
     await options.setBool('customPkarrEnabled', true);
     await options.setStringList('bindAddresses', <String>[]);
 
@@ -135,6 +136,58 @@ void main() {
     await options.setString('pkarrRelay', _pkarr);
 
     expectSettings(await controller.loadNetworkSettings(), defaults);
+  });
+
+  test('only enabled sections with skipped addresses need review', () async {
+    await options.setStringList('relays', ['http://relay.example.com']);
+    await options.setString('pkarrRelay', 'http://pkarr.example.com');
+    await options.setBool('customDnsEnabled', false);
+    await options.setString('dnsEndpoint', '1.1.1.1:53');
+    expectSettings(await controller.loadNetworkSettings(), defaults);
+    expect(controller.skippedServers, isFalse);
+    expect(controller.customDnsRemoved, isFalse);
+
+    await options.setBool('customRelaysEnabled', true);
+    await options.setBool('customPkarrEnabled', true);
+    expectSettings(await controller.loadNetworkSettings(), defaults);
+    expect(controller.skippedServers, isTrue);
+  });
+
+  test('a refused fix keeps the skipped addresses for editing after restart',
+      () async {
+    const saved = ['http://relay.example.com', _relay];
+    const pkarr = 'http://pkarr.example.com';
+    await options.setBool('customRelaysEnabled', true);
+    await options.setStringList('relays', saved);
+    await options.setBool('customPkarrEnabled', true);
+    await options.setString('pkarrRelay', pkarr);
+
+    controller.networkSettings = await controller.loadNetworkSettings();
+    expect(controller.networkSettings.relays, [_relay]);
+    expect(controller.networkSettings.pkarrRelay, isNull);
+    backend.refusal =
+        const NetworkSettingsError(message: 'Cannot restart during a call');
+    await expectLater(
+      controller.applyNetworkSettings(_custom, telepathy: backend),
+      throwsA(isA<NetworkSettingsError>()),
+    );
+    expect(controller.savedNetworkSettings.relays, saved);
+    expect(controller.savedNetworkSettings.pkarrRelay, pkarr);
+    expect(controller.networkSettings.relays, [_relay]);
+
+    final restarted = NetworkSettingsController(options: options);
+    addTearDown(restarted.dispose);
+    restarted.networkSettings = await restarted.loadNetworkSettings();
+    expect(restarted.savedNetworkSettings.relays, saved);
+    expect(restarted.savedNetworkSettings.pkarrRelay, pkarr);
+    expect(restarted.skippedServers, isTrue);
+
+    backend.refusal = null;
+    await restarted.applyNetworkSettings(_custom, telepathy: backend);
+    expect(restarted.skippedServers, isFalse);
+    expectSettings(restarted.savedNetworkSettings, _custom);
+    expectSettings(await restarted.loadNetworkSettings(), _custom);
+    expect(restarted.skippedServers, isFalse);
   });
 
   test('codec changes are limited, stored and loaded again', () async {

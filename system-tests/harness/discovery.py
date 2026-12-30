@@ -1,15 +1,9 @@
 from __future__ import annotations
 
 import http.client
-import socket
 import time
 from dataclasses import dataclass
-from typing import Final, Protocol
-
-_DNS_QUERY: Final = (
-    b"\x54\x50\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00"
-    b"\x09localhost\x00\x00\x01\x00\x01"
-)
+from typing import Protocol
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,26 +35,6 @@ class HttpReadinessProbe:
             return False
         finally:
             connection.close()
-
-
-@dataclass(frozen=True, slots=True)
-class DnsUdpReadinessProbe:
-    host: str
-    port: int
-
-    def ready(self, timeout: float) -> bool:
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
-                client.settimeout(timeout)
-                client.sendto(_DNS_QUERY, (self.host, self.port))
-                response, _ = client.recvfrom(512)
-        except OSError:
-            return False
-        return (
-            len(response) >= 12
-            and response[:2] == _DNS_QUERY[:2]
-            and bool(response[2] & 0x80)
-        )
 
 
 def wait_for_readiness(probes: tuple[ReadinessProbe, ...], timeout: float) -> None:

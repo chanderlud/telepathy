@@ -69,6 +69,8 @@ tokio = { version = "1", features = ["time", "io-util", "macros", "process", "ne
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+# Serve signed discovery records over a local TLS connection.
+tokio-rustls = { version = "0.26", default-features = false }
 # Run a relay that lacks the current handshake in the endpoint tests.
 iroh-relay = { version = "1", features = ["server", "test-utils"] }
 # Exercise the browser's actual key exchange against the desktop provider in CI.

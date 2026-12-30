@@ -1172,7 +1172,7 @@ pub(super) fn shared_address_lookup() -> &'static MemoryLookup {
         .expect("shared_address_lookup called before shared_relay_map initialisation")
 }
 
-/// The relay map is passed as it is, because it carries the relay's OS-assigned QUIC port.
+/// Pass the relay map to preserve the relay's OS-assigned QUIC port.
 ///
 /// Peers bind loopback alone. On the wildcard addresses they would also use the host's
 /// other interfaces, which the system tests can remove in the middle of a call.
@@ -1183,7 +1183,9 @@ pub(super) fn in_process_network_config(listen_port: u16, relay_map: &RelayMap) 
         ..NetworkSettings::default()
     })
     .expect("in-process network configuration is valid");
-    config.set_relay_map(Some(relay_map.clone()));
+    config
+        .set_relay_map(Some(relay_map.clone()))
+        .expect("use the test relay");
     config.set_address_lookup(Some(shared_address_lookup().clone()));
     config.set_tls_config(Some(CaTlsConfig::insecure_skip_verify()));
     config
