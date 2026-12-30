@@ -1691,7 +1691,7 @@ the peer printed, on the host's clock.
 
 ### MS-TOOLING-55: a call ends about 40 seconds after the app leaves the front
 
-Bug, high. `android/app/src/main` and `lib/core/utils/mobile_call.dart`. Fixed in `75a098ff`, `bfc6a604`, `3ded99e3` and `c636dbea`, for
+Bug, high. `android/app/src/main` and `lib/core/utils/mobile_call.dart`. Fixed in `75a098ff`, `bfc6a604`, `3ded99e3`, `c636dbea` and `5ca0b00d`, for
 [#195](https://github.com/chanderlud/telepathy/issues/195), which describes it from the code.
 
 **Mechanism.** The app had no foreground service. Android 15 and later block the network of an app
@@ -1735,7 +1735,7 @@ picture.
 | In a call | 52 s | The app shows "Call failed. The call ended unexpectedly" within the gap. The peer ends the call 2.6 and 9.9 s after the network is back |
 | In a room | 62 s | The app shows 1/3 online after 40 s and 3/3 online 7 s after the network is back |
 
-**Fix.** `75a098ff`, `bfc6a604`, `3ded99e3` and `c636dbea` on the branch of [#195](https://github.com/chanderlud/telepathy/issues/195).
+**Fix.** `75a098ff`, `bfc6a604`, `3ded99e3`, `c636dbea` and `5ca0b00d` on the branch of [#195](https://github.com/chanderlud/telepathy/issues/195).
 
 - `CallService` is a foreground service of the microphone type. Its notification names an ongoing call and
   has a Hang Up button. Android 13 and later ask before the first call whether Telepathy may show
@@ -1752,8 +1752,12 @@ picture.
   that is still starting, and the start reports that no service runs. After ten seconds without an answer
   from the system the start fails with "Call audio took too long to start. Try the call again." An answer
   that arrives later is dropped, and the stop that was sent by then ends the service it reports.
-- A service that Android destroys before its first command fails the waiting call and frees its place.
-  Before, the place stayed taken and every later start was refused as busy.
+- A service belongs to the call that is current when Android creates it. If Android destroys it before its
+  first command, it fails that call and frees its place. Before, the place stayed taken and every later
+  start was refused as busy.
+- A call that is stopped before its service got a command leaves the service alone. The service stops
+  itself at its first command, or serves the next call if one has started by then. Stopped earlier, a
+  service that was not created yet took the next call at its creation and cancelled it when it went.
 - On an iPhone the app declares the `audio` background mode, hangs up after an interruption that iOS does
   not let it resume, and allows a Bluetooth headset. That part has run in no simulator and on no iPhone
   since it was put on top of the campaign's code.
@@ -1772,9 +1776,14 @@ call with its message. An answer that comes after a stop does not count for the 
 each undo one part of this were tried by hand, and each failed at least one of these tests on Android and on
 iOS.
 
-The Kotlin service has no unit test and was run on the emulator. The Android project has no unit-test
-source set and no JUnit dependency, CI runs no Gradle test, and the service needs a `MainActivity`, which
-loads the native library.
+The Kotlin service has no unit test in the repository. The Android project has no unit-test source set and
+no JUnit dependency, CI runs no Gradle test, and `CallService.start` needs a `MainActivity`, which loads the
+native library. For `5ca0b00d` a JUnit test ran the real `CallService` on the JVM from a scratch source set,
+with Android's classes as stubs and the waiting call put in place by reflection. Its six cases are a service
+destroyed before its command, an old service destroyed after the next call started, a call stopped before
+its service was created, a promoted service stopped before the next call, a promoted service that Android
+destroys, and a promotion that fails. Two of the six failed at `c636dbea`, the second and the third, and all
+six pass at `5ca0b00d`. Four changes that each undo one part of `5ca0b00d` failed one or two of them.
 
 **With the fix, on the emulator.** Android 16 again, on 2026-12-29, with CLI peers. No phone was used. The
 ten-minute runs used the release build. Another app, Settings, was in front, and the screen was switched
@@ -1812,6 +1821,9 @@ off 20 seconds later. The state of the service is from `dumpsys activity service
 | 23 starts in a build that withholds the first command, each stopped by Android after one second | The service was destroyed with its call still waiting. The call failed within a millisecond with "Could not start call audio", and the next start got its service |
 | The same 11 times with the earlier `onDestroy` | The call kept waiting. The limit ended it after 10.0 s with "Call audio took too long to start" |
 | 4 starts with the command withheld and no stop | The same message after 10.0 s, and no service was left |
+| At `5ca0b00d`: 20 room starts stopped in the step that asked for the service | The service was created with no call of its own, got its command, stopped itself and was gone within 27 ms. The call failed with "Could not start call audio" after 1.4 to 9.6 ms, and no start was refused as busy |
+| At `5ca0b00d`: 10 starts with the command withheld, each stopped by Android after one second | The service was destroyed with its own call waiting, and that call failed within a millisecond |
+| At `5ca0b00d`: 23 room starts, each ended in the app | Every service was promoted, stopped by the app and gone. The system answered after 3.9 to 39.4 ms |
 
 Android sends the first command together with the creation of the service, so no stop from outside came
 before it in 60 tries. The case in `c636dbea` was reached only with the build that withholds the command. A
@@ -1822,8 +1834,16 @@ The limit of ten seconds is 200 times the longest answer seen. It is also twice 
 which Android reports an app that does not respond to input.
 
 **Review.** Kimi found both gaps in the first version of the fix: the start had no limit and no way to end
-with its call, and `onDestroy` only handled a promoted service. It noted that turning the phone, a second
-activity and a recreated process have no test that runs.
+with its call, and `onDestroy` only handled a promoted service. In `c636dbea` it then found that a service
+without a command took any waiting call as its own, so an old service could cancel the next call. `5ca0b00d`
+fixes that. It noted that turning the phone, a second activity and a recreated process have no test that
+runs.
+
+Two orders are left, and no run produced either. Android itself would have to stop a service that it has
+not created yet, and the next call would have to start before that service is created and destroyed. The
+service then takes that call and fails it, with the message, and the call after it works. The app never
+stops a service in that state. And a service that was created without a call, and that Android destroys
+before the command of a later call, leaves that call to the limit of ten seconds.
 
 **What the emulator could not show.** Its microphone ends about 50 seconds into every call. Its sound input
 also fails as soon as the screen goes off. In the locked run the system logged
