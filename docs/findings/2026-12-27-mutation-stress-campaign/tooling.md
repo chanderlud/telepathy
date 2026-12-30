@@ -1759,8 +1759,8 @@ picture.
   itself at its first command, or serves the next call if one has started by then. Stopped earlier, a
   service that was not created yet took the next call at its creation and cancelled it when it went.
 - On an iPhone the app declares the `audio` background mode, hangs up after an interruption that iOS does
-  not let it resume, and allows a Bluetooth headset. That part has run in no simulator and on no iPhone
-  since it was put on top of the campaign's code.
+  not let it resume, and allows a Bluetooth headset. That part ran in the iOS Simulator, see below, and on
+  no iPhone.
 
 **Tests.** In `core_event_handler_test.dart`, `contacts_call_target_test.dart` and
 `state_controller_announces_test.dart`: a failed start of the service never opens the microphone, a call
@@ -1808,6 +1808,28 @@ off 20 seconds later. The state of the service is from `dumpsys activity service
 | The app swiped away from the recents during a room | Both peers see `RoomLeave` after 1.0 s. The service, the notification and the process are gone. A call after the next start works |
 | The network away for 8 s in a call | The call and its timer go on. The peer reports the relay after 11.5 s and a direct path a second later |
 | logcat, 964,867 lines | No crash, ANR, native abort or refused service of the app. The debug build started in 7.3 s and the release build in 3.5 s |
+
+**With the fix, in the iOS Simulator.** An iPhone 17 with iOS 27.3, on 2026-12-29 at `b3c16a1e`, with CLI
+peers over the public relay. Both cases of `RunnerTests` pass. The app was built from a copy that logs the
+steps of the audio devices and puts a tone in the place of what the microphone delivers.
+
+| The app | What was seen |
+|---|---|
+| In a call, Settings in front for 604 s | 202 readings in the app, one every three seconds, none with a silent microphone and one with silent playback. The longest silence at the peer was 0.6 s. Two chats arrived. The timer read 00:10:26 |
+| In a room, Settings in front and the display off for 607 s | 202 readings, none with a silent microphone and six with silent playback. A member left and came back. At the return the app showed 3/3 online. Both directions were silent for 11.5 s once, see MS-ROOMS-28 |
+| The audio session | Play and record with the options `0xC`. One activation and one deactivation for each call, also for a hang-up behind another app by the peer and by the app |
+| An interruption that ends with leave to resume | Playback is silent and comes back, in front and behind another app |
+| One that ends without it | The call is hung up and the session given back |
+| Hung up while the start takes 3 s | Idle at once. No device opens |
+| The offer ends while the start takes 3 s | The app is idle and shows no dialog |
+| A second call while the first starts | "There is a call already active", and the first goes on. A peer that calls then is declined |
+| A start that takes 13 s | "Call audio took too long to start" after ten seconds |
+
+The Simulator cannot interrupt an app. The interruptions were posted inside the app as iOS posts them, after
+which cpal and the app handled them. The delays of the start were made in the copy, because iOS answers at
+once. After the display was switched on again the Simulator's pictures stayed black, those of Settings too.
+
+The macOS app builds, and a call there starts without a question to the phone's channel.
 
 **The start of the service, on the emulator.** Android 16, on 2026-12-30, with builds that log each step of
 `CallService` and the time `MobileCall.start` waits. The numbers are counts of those log lines.
