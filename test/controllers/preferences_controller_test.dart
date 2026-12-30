@@ -8,17 +8,17 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:shared_preferences_platform_interface/types.dart';
-import 'package:telepathy/app.dart';
+import 'package:telepathy/app/app.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/frb_generated.dart';
 import 'package:telepathy/core/types.dart';
-import 'package:telepathy/core/utils/console.dart';
+import 'package:telepathy/core/logging/console.dart';
 
 import '../support/mock_app.dart';
 import '../support/native_rust_lib.dart';
-import '../support/parked_preferences.dart';
-import '../support/refusing_preferences.dart';
-import '../support/ringtone_files.dart';
+import '../support/preferences/parked_preferences.dart';
+import '../support/preferences/refusing_preferences.dart';
+import '../support/platform/ringtone_files.dart';
 
 /// Accepts only the ringtones the core accepts: SEA files.
 class _Telepathy extends MockAppTelepathy {

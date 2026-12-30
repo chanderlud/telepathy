@@ -2,23 +2,23 @@
 /// the Flutter widgets layer. Import this instead of Material.
 library;
 
-export 'components/tp_button.dart';
-export 'components/tp_color_picker.dart';
-export 'components/tp_context_menu.dart';
-export 'components/tp_dialog.dart';
+export 'components/controls/tp_button.dart';
+export 'components/color_picker/tp_color_picker.dart';
+export 'components/menu/tp_context_menu.dart';
+export 'components/overlay/tp_dialog.dart';
 export 'components/tp_icon.dart';
-export 'components/tp_icon_button.dart';
+export 'components/controls/tp_icon_button.dart';
 export 'components/tp_misc.dart';
-export 'components/tp_select.dart';
-export 'components/tp_selectable_text.dart';
-export 'components/tp_slider.dart';
-export 'components/tp_surface.dart';
-export 'components/tp_switch.dart';
-export 'components/tp_tabs.dart';
-export 'components/tp_text_field.dart';
-export 'components/tp_text_selection.dart';
-export 'components/tp_toast.dart';
-export 'components/tp_tooltip.dart';
+export 'components/menu/tp_select.dart';
+export 'components/text/tp_selectable_text.dart';
+export 'components/controls/tp_slider.dart';
+export 'components/surfaces/tp_surface.dart';
+export 'components/controls/tp_switch.dart';
+export 'components/controls/tp_tabs.dart';
+export 'components/text/tp_text_field.dart';
+export 'components/text/tp_text_selection.dart';
+export 'components/overlay/tp_toast.dart';
+export 'components/overlay/tp_tooltip.dart';
 export 'foundation/tp_density.dart';
 export 'foundation/tp_focus_ring.dart';
 export 'foundation/tp_platform.dart';

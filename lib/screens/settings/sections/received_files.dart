@@ -5,12 +5,16 @@ import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
-import 'package:telepathy/core/utils/index.dart';
+import 'package:telepathy/core/files/saved_files.dart';
+import 'package:telepathy/core/formatting.dart';
+import 'package:telepathy/core/logging/console.dart';
+import 'package:telepathy/core/platform/io_shim.dart';
+import 'package:telepathy/widgets/dialogs.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/ui/ui.dart';
-import 'package:telepathy/widgets/chat/attachment_list.dart';
-import 'package:telepathy/widgets/chat/attachment_menu.dart';
-import 'package:telepathy/widgets/chat/file_row.dart';
+import 'package:telepathy/widgets/chat/attachments/attachment_list.dart';
+import 'package:telepathy/widgets/chat/attachments/attachment_menu.dart';
+import 'package:telepathy/widgets/chat/attachments/file_row.dart';
 import 'package:telepathy/widgets/contacts/peer_menu.dart';
 
 /// The files that wait to be saved, also from calls that ended, and the saved

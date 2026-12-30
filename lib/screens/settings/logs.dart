@@ -1,5 +1,5 @@
 import 'package:flutter/widgets.dart';
-import 'package:telepathy/core/utils/index.dart';
+import 'package:telepathy/core/logging/console.dart';
 import 'package:telepathy/ui/ui.dart';
 
 class LogsSettings extends StatefulWidget {

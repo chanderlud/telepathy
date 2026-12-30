@@ -5,11 +5,11 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
-import 'package:telepathy/app.dart';
-import 'package:telepathy/app_providers.dart';
+import 'package:telepathy/app/app.dart';
+import 'package:telepathy/app/app_providers.dart';
 import 'package:telepathy/controllers/index.dart';
-import 'package:telepathy/core/rust_init.dart'
-    if (dart.library.js_interop) 'package:telepathy/core/rust_init_web.dart';
+import 'package:telepathy/core/platform/rust_init.dart'
+    if (dart.library.js_interop) 'package:telepathy/core/platform/rust_init_web.dart';
 import 'package:telepathy/core/testing/mock_backend.dart';
 import 'package:window_manager/window_manager.dart';
 

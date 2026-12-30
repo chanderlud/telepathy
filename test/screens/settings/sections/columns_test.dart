@@ -1,8 +1,8 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:telepathy/screens/settings/sections/audio_settings.dart';
+import 'package:telepathy/screens/settings/sections/audio/audio_settings.dart';
 import 'package:telepathy/screens/settings/sections/general.dart';
-import 'package:telepathy/screens/settings/sections/networking.dart';
+import 'package:telepathy/screens/settings/sections/networking/networking.dart';
 import 'package:telepathy/screens/settings/sections/screenshare_settings.dart';
 
 import '../../../support/mock_app.dart';

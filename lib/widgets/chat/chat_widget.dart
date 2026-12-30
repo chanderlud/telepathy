@@ -3,14 +3,14 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
-import 'package:telepathy/core/utils/index.dart';
+import 'package:telepathy/widgets/dialogs.dart';
 import 'package:telepathy/core/types.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/models/index.dart';
-import 'package:telepathy/widgets/chat/attachment_list.dart';
-import 'package:telepathy/widgets/chat/attachment_menu.dart';
+import 'package:telepathy/widgets/chat/attachments/attachment_list.dart';
+import 'package:telepathy/widgets/chat/attachments/attachment_menu.dart';
 import 'package:telepathy/widgets/chat/message_item.dart';
-import 'package:telepathy/widgets/chat/selected_attachments.dart';
+import 'package:telepathy/widgets/chat/attachments/selected_attachments.dart';
 import 'package:telepathy/ui/ui.dart';
 
 class ChatWidget extends StatefulWidget {

@@ -6,10 +6,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
-import 'package:telepathy/controllers/audio_settings_controller.dart';
-import 'package:telepathy/controllers/profiles_controller.dart';
+import 'package:telepathy/controllers/audio/audio_settings_controller.dart';
+import 'package:telepathy/controllers/profiles/profiles_controller.dart';
 import 'package:telepathy/controllers/state_controller.dart';
-import 'package:telepathy/core/utils/sound_effects.dart';
+import 'package:telepathy/core/calls/sound_effects.dart';
 import 'package:telepathy/widgets/call/call_controls.dart';
 
 import '../../support/scripted_backend.dart';

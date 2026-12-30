@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:telepathy/core/utils/console.dart';
-import 'package:telepathy/core/utils/turn_queue.dart';
+import 'package:telepathy/core/logging/console.dart';
+import 'package:telepathy/controllers/turn_queue.dart';
 
 class InterfaceController with ChangeNotifier {
   final SharedPreferencesAsync options;

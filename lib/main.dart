@@ -6,17 +6,19 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences/util/legacy_to_async_migration_util.dart';
 import 'package:provider/provider.dart';
-import 'package:telepathy/app.dart';
-import 'package:telepathy/app_providers.dart';
+import 'package:telepathy/app/app.dart';
+import 'package:telepathy/app/app_providers.dart';
 import 'package:telepathy/controllers/index.dart';
-import 'package:telepathy/core/core_event_handler.dart';
-import 'package:telepathy/core/utils/index.dart';
+import 'package:telepathy/app/core_event_handler.dart';
+import 'package:telepathy/core/logging/console.dart';
+import 'package:telepathy/core/logging/frontend_errors.dart';
+import 'package:telepathy/core/platform/io_shim.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/overlay.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/types.dart';
-import 'package:telepathy/core/rust_init.dart'
-    if (dart.library.js_interop) 'package:telepathy/core/rust_init_web.dart';
+import 'package:telepathy/core/platform/rust_init.dart'
+    if (dart.library.js_interop) 'package:telepathy/core/platform/rust_init_web.dart';
 import 'package:telepathy/screens/terms/terms_gate.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:telepathy/core/rust/flutter/logging.dart';

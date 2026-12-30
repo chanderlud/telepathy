@@ -2,7 +2,7 @@ import 'dart:collection';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
-import 'package:telepathy/core/utils/format_utils.dart';
+import 'package:telepathy/core/formatting.dart';
 import 'package:telepathy/core/types.dart';
 
 class StatisticsController extends ChangeNotifier {

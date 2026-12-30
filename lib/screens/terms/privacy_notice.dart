@@ -1,6 +1,6 @@
 import 'package:flutter/widgets.dart';
-import 'package:telepathy/core/terms.dart';
-import 'package:telepathy/core/utils/index.dart';
+import 'package:telepathy/screens/terms/terms.dart';
+import 'package:telepathy/core/formatting.dart';
 import 'package:telepathy/screens/terms/legal_link.dart';
 import 'package:telepathy/ui/ui.dart';
 

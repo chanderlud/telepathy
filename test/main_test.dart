@@ -14,7 +14,7 @@ import 'package:telepathy/main.dart';
 import 'package:telepathy/models/index.dart';
 
 import 'support/fake_contact.dart';
-import 'support/ringtone_files.dart';
+import 'support/platform/ringtone_files.dart';
 
 /// Records what the app hands over, in order.
 class _Backend extends MockTelepathy {

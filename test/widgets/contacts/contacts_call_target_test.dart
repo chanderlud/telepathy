@@ -10,15 +10,15 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
-import 'package:telepathy/controllers/audio_settings_controller.dart';
-import 'package:telepathy/controllers/profiles_controller.dart';
+import 'package:telepathy/controllers/audio/audio_settings_controller.dart';
+import 'package:telepathy/controllers/profiles/profiles_controller.dart';
 import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/lib.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/types.dart';
-import 'package:telepathy/core/utils/console.dart';
-import 'package:telepathy/core/utils/sound_effects.dart';
+import 'package:telepathy/core/logging/console.dart';
+import 'package:telepathy/core/calls/sound_effects.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/widgets/call/call_controls.dart';
 import 'package:telepathy/widgets/call/room_details_widget.dart';
@@ -27,7 +27,7 @@ import 'package:telepathy/widgets/contacts/room_widget.dart';
 
 import '../../support/control_finders.dart';
 import '../../support/fake_contact.dart';
-import '../../support/microphone_permission.dart';
+import '../../support/platform/microphone_permission.dart';
 import '../../support/test_page.dart';
 
 class _FakeArcHost implements ArcHost {
