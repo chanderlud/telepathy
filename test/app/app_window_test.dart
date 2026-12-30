@@ -3,7 +3,6 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -22,132 +21,13 @@ import '../support/fake_contact.dart';
 import '../support/mock_app.dart';
 import '../support/preferences/parked_preferences.dart';
 import '../support/platform/ringtone_files.dart';
-
-class _PreparedSwitch extends Fake implements PreparedIdentitySwitch {
-  @override
-  Future<void> commit() async {}
-}
-
-/// The mock backend, recording what the window asks of it.
-class _WindowTelepathy extends MockAppTelepathy {
-  _WindowTelepathy({required super.stateController});
-
-  final List<String> calls = <String>[];
-
-  /// Holds a shutdown open until it is completed.
-  Completer<void>? shuttingDown;
-
-  @override
-  Future<void> startSession({required Contact contact}) async =>
-      calls.add('dial ${contact.nickname()}');
-
-  @override
-  void pauseStatistics() => calls.add('pause');
-
-  @override
-  void resumeStatistics() => calls.add('resume');
-
-  @override
-  Future<PreparedIdentitySwitch> prepareIdentitySwitch(
-      {required List<int> targetKey,
-      required List<Contact> targetContacts,
-      required List<String> targetBlocked}) async {
-    calls.add('prepare a switch');
-    return _PreparedSwitch();
-  }
-
-  /// Holds the change to other network settings until it is completed.
-  final Completer<void> restarting = Completer<void>();
-
-  @override
-  Future<AppliedNetworkSettings> applyNetworkSettings(
-      {required NetworkSettings settings}) async {
-    await restarting.future;
-    return AppliedNetworkSettings(settings: settings);
-  }
-
-  @override
-  Future<void> shutdown() async {
-    calls.add('shutdown');
-    await shuttingDown?.future;
-  }
-}
-
-/// A profile made without the Rust core, by default the temporary one of a
-/// start on which secure storage could not be opened.
-class _PresetProfiles extends ProfilesController {
-  _PresetProfiles(
-    SharedPreferencesAsync options, {
-    super.storage = const FlutterSecureStorage(),
-    this.sessionOnly = true,
-  }) : super(
-            options: options,
-            roomHasher: ({required List<String> peers}) => peers.join('|')) {
-    profiles = <String, Profile>{
-      'temporary': Profile(
-        id: 'temporary',
-        nickname: 'Default',
-        peerId: 'peer-temporary',
-        keypair: List<int>.filled(ProfilesController.identityKeyLength, 1),
-        contacts: <String, Contact>{},
-        rooms: <String, Room>{},
-        blocked: <String, String?>{},
-      ),
-    };
-  }
-
-  final bool sessionOnly;
-
-  @override
-  bool get isSessionOnly => sessionOnly;
-}
-
-const MethodChannel _windowChannel = MethodChannel('window_manager');
-
-/// Checks new recording options until the test lets it end.
-class _SlowScreenshareConfig extends MockAppScreenshareConfig {
-  final Completer<void> checking = Completer<void>();
-
-  @override
-  Future<void> updateRecordingConfig({
-    required String encoder,
-    required String device,
-    required int bitrate,
-    required int framerate,
-    int? height,
-  }) =>
-      checking.future;
-}
-
-/// A keychain that finishes its writes when the test says so.
-class _SlowKeychain extends Fake implements FlutterSecureStorage {
-  final Completer<void> disk = Completer<void>();
-  final Map<String, String> records = <String, String>{};
-
-  /// How many writes were asked for.
-  int writes = 0;
-
-  @override
-  Future<void> write({
-    required String key,
-    required String? value,
-    AppleOptions? iOptions,
-    AndroidOptions? aOptions,
-    LinuxOptions? lOptions,
-    WebOptions? webOptions,
-    AppleOptions? mOptions,
-    WindowsOptions? wOptions,
-  }) async {
-    writes++;
-    await disk.future;
-    records[key] = value!;
-  }
-}
+import 'support/window_doubles.dart';
 
 void main() {
   /// What the app asked of the window, such as `close`.
   late List<MethodCall> window;
-  late _WindowTelepathy telepathy;
+
+  late WindowTelepathy telepathy;
 
   /// Holds the window's answers until it is completed.
   Completer<void>? windowAnswer;
@@ -175,7 +55,7 @@ void main() {
     app.preferences.customRingtoneLost = ringtoneLost;
     app.preferences.customRingtoneUnread = ringtoneUnread;
     app.audioSettings.denoiseModelRefused = denoiseModelRefused;
-    telepathy = _WindowTelepathy(stateController: app.state);
+    telepathy = WindowTelepathy(stateController: app.state);
     final List<SingleChildWidget>? own = await settings?.call(app);
 
     await tester.pumpWidget(MultiProvider(
@@ -183,7 +63,7 @@ void main() {
         ...app.providers,
         if (sessionOnly)
           ChangeNotifierProvider<ProfilesController>(
-              create: (_) => _PresetProfiles(app.options)),
+              create: (_) => PresetProfiles(app.options)),
         Provider<Telepathy>.value(value: telepathy),
         ...?own,
       ],
@@ -398,11 +278,11 @@ void main() {
 
     testWidgets('go out for a new room when a phone app is left',
         (WidgetTester tester) async {
-      final _SlowKeychain keychain = _SlowKeychain();
+      final SlowKeychain keychain = SlowKeychain();
       late final ProfilesController profiles;
       await startApp(tester, settings: (MockApp app) async {
         profiles =
-            _PresetProfiles(app.options, storage: keychain, sessionOnly: false);
+            PresetProfiles(app.options, storage: keychain, sessionOnly: false);
         return <SingleChildWidget>[
           ChangeNotifierProvider<ProfilesController>.value(value: profiles),
         ];
@@ -445,10 +325,10 @@ void main() {
     for (final MapEntry(key: what, value: edit) in edits.entries) {
       testWidgets('go out for $what when a phone app is left',
           (WidgetTester tester) async {
-        final _SlowKeychain keychain = _SlowKeychain();
+        final SlowKeychain keychain = SlowKeychain();
         late final ProfilesController profiles;
         await startApp(tester, settings: (MockApp app) async {
-          profiles = _PresetProfiles(app.options,
+          profiles = PresetProfiles(app.options,
               storage: keychain, sessionOnly: false);
           profiles.contacts[ines.id()] = ines;
           profiles.rooms[compilers.id] = compilers;
@@ -475,11 +355,11 @@ void main() {
     testWidgets(
         'keep a switch of the profile in its turn when a phone app is left',
         (WidgetTester tester) async {
-      final _SlowKeychain keychain = _SlowKeychain();
+      final SlowKeychain keychain = SlowKeychain();
       late final ProfilesController profiles;
       await startApp(tester, settings: (MockApp app) async {
         profiles =
-            _PresetProfiles(app.options, storage: keychain, sessionOnly: false);
+            PresetProfiles(app.options, storage: keychain, sessionOnly: false);
         profiles.profiles['work'] = Profile(
           id: 'work',
           nickname: 'Work',
@@ -540,7 +420,7 @@ void main() {
         return telepathy.restarting.complete;
       },
       'screenshare options the backend checks': () {
-        final _SlowScreenshareConfig config = _SlowScreenshareConfig();
+        final SlowScreenshareConfig config = SlowScreenshareConfig();
         network.screenshareConfig = config;
         unawaited(network.updateRecordingConfig(TemporaryConfig(
             encoder: 'h264',
@@ -581,10 +461,10 @@ void main() {
 
     testWidgets('hold the window open for a new room too',
         (WidgetTester tester) async {
-      final _SlowKeychain keychain = _SlowKeychain();
+      final SlowKeychain keychain = SlowKeychain();
       await startApp(tester, settings: (MockApp app) async {
         final ProfilesController profiles =
-            _PresetProfiles(app.options, storage: keychain, sessionOnly: false);
+            PresetProfiles(app.options, storage: keychain, sessionOnly: false);
         profiles.addRoom('Friday Retro', <String>['peer-ada']);
         return <SingleChildWidget>[
           ChangeNotifierProvider<ProfilesController>.value(value: profiles),
@@ -660,7 +540,7 @@ void main() {
     await startApp(tester, settings: (MockApp app) async {
       state = app.state;
       final ProfilesController profiles =
-          _PresetProfiles(app.options, sessionOnly: false);
+          PresetProfiles(app.options, sessionOnly: false);
       profiles.contacts[ines.id()] = ines;
       profiles.contacts[omar.id()] = omar;
       return <SingleChildWidget>[
@@ -805,3 +685,5 @@ void main() {
     });
   });
 }
+
+const MethodChannel _windowChannel = MethodChannel('window_manager');
