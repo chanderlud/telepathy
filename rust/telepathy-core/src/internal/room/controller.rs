@@ -328,11 +328,10 @@ where
                                 session_id,
                                 terminal_sender,
                                 admission,
+                                given_up,
                             };
                             let stream_errors = stream_error_sender.clone();
-                            let opening =
-                                self.open_speaker(leg, given_up, &statistics_state, stream_errors);
-                            openings.push(opening);
+                            openings.push(self.open_speaker(leg, &statistics_state, stream_errors));
                         }
                         Some(RoomMessage::Leave {
                             peer,
@@ -406,9 +405,11 @@ where
                         session_id,
                         terminal_sender,
                         admission,
+                        given_up,
                     } = leg;
-                    // Its member left while the speaker opened.
-                    let Some(speaker) = speaker else {
+                    // Its member left, which the speaker can have opened ahead of. The
+                    // entry of its connection is gone then, or is the member's next leg.
+                    let Some(speaker) = speaker.filter(|_| !given_up.is_cancelled()) else {
                         continue;
                     };
                     let connection_id = connection.stable_id();
@@ -449,11 +450,23 @@ where
                         );
                         continue;
                     }
-                    if connections.is_empty() {
+                    let first = connections.is_empty();
+                    if first && self.teardown_pending() {
+                        break;
+                    }
+                    // The session can have given the join up. Nothing of the leg exists
+                    // yet, so that the frontend hears of no member that is not there.
+                    if !admission.admit() {
+                        info!(
+                            event = "room_admission_not_taken",
+                            peer.id = %state.peer,
+                            connection.id = connection_id
+                        );
+                        connection.close(VarInt::from_u32(0), b"admission canceled");
+                        continue;
+                    }
+                    if first {
                         statistics.connected();
-                        if self.teardown_pending() {
-                            break;
-                        }
                         self.observe(CallState::Connected, stop_io);
                     }
                     connection_sender.push(connection.clone());
@@ -491,29 +504,6 @@ where
                         },
                     );
                     let previous_connection_id = peer_connections.insert(state.peer, connection_id);
-                    if !admission.admit() {
-                        if let Some(previous_connection_id) = previous_connection_id {
-                            peer_connections.insert(state.peer, previous_connection_id);
-                        } else {
-                            peer_connections.remove(&state.peer);
-                        }
-                        match retire_leg(
-                            connections,
-                            &connection_sender,
-                            connection_id,
-                            "admission",
-                            Some(b"admission canceled"),
-                        )
-                        .await
-                        {
-                            Ok(_) => continue,
-                            Err(error) => {
-                                *terminal_error = Some(error);
-                                outcome = RoomControllerOutcome::generic_terminal();
-                                break;
-                            }
-                        }
-                    }
                     if let Some(old_connection_id) =
                         previous_connection_id.filter(|old| *old != connection_id)
                     {
@@ -603,7 +593,6 @@ where
     async fn open_speaker(
         &self,
         leg: OpeningLeg,
-        given_up: CancellationToken,
         statistics_state: &StatisticsCollectorState,
         stream_errors: UnboundedSender<AudioStreamError>,
     ) -> (OpeningLeg, Option<Result<OutputHelper<H::OutputStream>>>) {
@@ -617,7 +606,7 @@ where
         );
         let speaker = select! {
             biased;
-            _ = given_up.cancelled() => None,
+            _ = leg.given_up.cancelled() => None,
             speaker = opening => Some(speaker),
         };
         (leg, speaker)
@@ -710,6 +699,9 @@ struct OpeningLeg {
     session_id: Uuid,
     terminal_sender: UnboundedSender<RoomControl>,
     admission: Admission,
+    /// Cancelled when the member leaves first. The leave can come after the speaker has
+    /// opened, so whoever takes the speaker looks at this too.
+    given_up: CancellationToken,
 }
 
 /// The answer a member's join waits for, which is a refusal unless the room admits the leg.
@@ -834,6 +826,12 @@ pub(super) mod tests {
     }
 
     impl Studio {
+        /// How many speakers were opened, and how many of them are open.
+        fn speakers_open(&self) -> (usize, usize) {
+            let opened = self.speakers.lock().unwrap().len();
+            (opened, self.speakers_in_use.load(Relaxed))
+        }
+
         fn unplug_speaker(&self, index: usize) {
             let error = CpalError::with_message(CpalErrorKind::DeviceNotAvailable, "unplugged");
             self.speakers.lock().unwrap()[index](error);
@@ -1008,7 +1006,17 @@ pub(super) mod tests {
             terminal_sender: UnboundedSender<RoomControl>,
             admission_sender: oneshot::Sender<RoomJoinAdmission>,
         ) {
-            let message = RoomMessage::Join {
+            let message = self.join_of(member, terminal_sender, admission_sender);
+            self.controller.send(message).await.unwrap();
+        }
+
+        fn join_of(
+            &self,
+            member: &Member,
+            terminal_sender: UnboundedSender<RoomControl>,
+            admission_sender: oneshot::Sender<RoomJoinAdmission>,
+        ) -> RoomMessage {
+            RoomMessage::Join {
                 connection: member.ours.clone(),
                 state: EarlyCallState {
                     peer: member.id,
@@ -1018,16 +1026,41 @@ pub(super) mod tests {
                 session_id: member.session.id(),
                 terminal_sender,
                 admission_sender,
-            };
-            self.controller.send(message).await.unwrap();
+            }
+        }
+
+        /// A speaker that is open already. Its close runs on the device thread behind
+        /// the speakers that the room has asked for by then, so that once it has closed,
+        /// their openings are complete.
+        async fn earlier_stream(&self, member: &Member) -> OutputHelper<InUse> {
+            let levels = StatisticsCollectorState::new(None);
+            let (end, errors) = (Arc::default(), unbounded_channel().0);
+            let opening = self
+                .handle
+                .devices
+                .setup_output(member.id, 48_000.0, true, &levels, end, errors);
+            opening.await.unwrap()
+        }
+
+        /// Like [`Self::join`], without giving the controller a turn.
+        fn queue_join(&self, member: &Member) -> Leg {
+            let (admission_sender, admission) = oneshot::channel();
+            let (terminal_sender, controls) = unbounded_channel();
+            let message = self.join_of(member, terminal_sender, admission_sender);
+            self.controller.try_send(message).ok().unwrap();
+            Leg {
+                controls,
+                admission,
+            }
         }
 
         async fn leave(&self, member: &Member) {
-            let message = RoomMessage::Leave {
-                peer: member.id,
-                connection_id: member.ours.stable_id(),
-            };
-            self.controller.send(message).await.unwrap();
+            self.controller.send(leave_of(member)).await.unwrap();
+        }
+
+        /// Like [`Self::leave`], without giving the controller a turn.
+        fn queue_leave(&self, member: &Member) {
+            self.controller.try_send(leave_of(member)).ok().unwrap();
         }
 
         fn heard(&self) -> Vec<String> {
@@ -1081,6 +1114,22 @@ pub(super) mod tests {
         waited.unwrap_or_else(|_| panic!("timed out waiting for {what}"));
     }
 
+    fn leave_of(member: &Member) -> RoomMessage {
+        RoomMessage::Leave {
+            peer: member.id,
+            connection_id: member.ours.stable_id(),
+        }
+    }
+
+    /// Waits without giving any task of the test a turn.
+    fn settles(what: &str, done: impl Fn() -> bool) {
+        let patience = std::time::Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(std::time::Instant::now() < patience, "{what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     async fn goodbye(mut controls: UnboundedReceiver<RoomControl>) -> GoodbyeReason {
         let control = timeout(Duration::from_secs(5), controls.recv()).await;
         let RoomControl::Goodbye(reason) = control.unwrap().unwrap();
@@ -1108,7 +1157,8 @@ pub(super) mod tests {
         second.session = Arc::clone(&first.session);
         third.session = Arc::clone(&first.session);
         let members = [first];
-        let room = Room::open(&Studio::default(), &members).await;
+        let studio = Studio::default();
+        let room = Room::open(&studio, &members).await;
         let [first] = &members;
         let give_up = async |member: &Member| {
             room.send_join(member, unbounded_channel().0, oneshot::channel().0)
@@ -1126,8 +1176,14 @@ pub(super) mod tests {
             states
         };
 
-        // No connection of the member is in the room yet.
+        // No connection of the member is in the room yet, and the frontend hears of none.
         give_up(first).await;
+        room.handle.events.flush_invocations().await;
+        assert_eq!(room.heard(), ["Waiting"]);
+        wait_until("the speaker to close", || {
+            studio.speakers_in_use.load(Relaxed) == 0
+        })
+        .await;
         room.leave(first).await;
         // One is, and stays when a newer one is not admitted.
         room.join(&second).await.admitted().await;
@@ -1341,8 +1397,13 @@ pub(super) mod tests {
         let selecting_a_speaker = room.handle.audio.output_device.lock().await;
         let opening = room.join(&members[0]).await;
 
-        room.leave(&members[0]).await;
+        // The member's next join is there before the room has dropped the first leg, which
+        // must leave the next one its entry.
+        room.queue_leave(&members[0]);
+        let next = room.queue_join(&members[0]);
         opening.refused().await;
+        room.leave(&members[0]).await;
+        next.refused().await;
 
         drop(selecting_a_speaker);
         room.join(&members[0]).await.admitted().await;
@@ -1352,6 +1413,56 @@ pub(super) mod tests {
         heard.retain(|state| state.starts_with("Room"));
         assert_eq!(heard, [joined(&members[0])]);
         room.handle.end_call().await;
+    }
+
+    /// The speaker is open and the controller has not taken it yet when the member leaves
+    /// and joins again on its connection. The controller gets no turn in between, or one
+    /// turn, in which it can admit the first leg. The test runs on one thread, so that the
+    /// controller has a turn only where the test awaits.
+    #[tokio::test]
+    async fn a_member_that_leaves_once_its_speaker_has_opened_is_not_left_in_the_room() {
+        for turns_before_the_leave in [0, 1] {
+            let studio = Studio::default();
+            let members = [Member::new().await];
+            let [member] = &members;
+            let room = Room::open(&studio, &members).await;
+            let earlier_stream = room.earlier_stream(member).await;
+            let first = room.queue_join(member);
+            // The answer shows that the controller has asked for the first leg's speaker.
+            room.join(member).await.refused().await;
+
+            drop(earlier_stream);
+            settles("the member's speaker to open", || {
+                studio.speakers_open() == (2, 1)
+            });
+            for _ in 0..turns_before_the_leave {
+                tokio::task::yield_now().await;
+            }
+            room.queue_leave(member);
+            let second = room.queue_join(member);
+
+            let first = timeout(Duration::from_secs(5), first.admission).await;
+            let first_was_admitted = first.unwrap() == Ok(RoomJoinAdmission::Admitted);
+            let _stays = second.admitted().await;
+            room.handle.events.flush_invocations().await;
+            let heard = room.heard();
+            let count = |state: String| heard.iter().filter(|heard| **heard == state).count();
+            let (joins, leaves) = (count(joined(member)), count(left(member)));
+            assert_eq!(joins, leaves + 1, "{heard:?}");
+            assert_eq!(joins, 1 + usize::from(first_was_admitted), "{heard:?}");
+            if turns_before_the_leave == 0 {
+                assert!(
+                    !first_was_admitted,
+                    "the room took the speaker of a leg that left"
+                );
+            }
+            assert_eq!(studio.speakers.lock().unwrap().len(), 3);
+            wait_until("the first speaker to close", || {
+                studio.speakers_in_use.load(Relaxed) == 1
+            })
+            .await;
+            room.handle.end_call().await;
+        }
     }
 
     #[tokio::test]

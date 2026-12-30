@@ -545,6 +545,43 @@ limit. `a_microphone_that_does_not_tell_its_rate_ends_the_plan_after_twelve_seco
 with a stopped clock, which ran into the limit before the driver had the query. It now stops
 the clock once the driver has it.
 
+**Second review of `f87f5aee` (KIMI-A20-03).** `e62a290d`.
+
+- **What the reviewer saw.** The room took a speaker that had opened without looking again at
+  the token of its leg. A leave cancels that token and takes it out of the list of opening legs,
+  and the opened speaker carried none. With one `yield_now()` behind the `select!` of
+  `open_speaker`, a member that joined and left at once stayed in the room: `Waiting`,
+  `Connected`, `RoomJoin` and no `RoomLeave`.
+- **How far it went at `f87f5aee`.** Nothing is awaited between that `select!` and its return,
+  and the `select!` looks at the token first, so the room took a speaker in the same poll that
+  opened it and the order did not occur. It held by those two details alone. One part did occur,
+  also before `f87f5aee`: `Connected` came before the answer to the join, so a session that had
+  stopped waiting left a `Connected` behind for a room with nobody in it.
+- **Fix.** The leg carries its token to the opened speaker, and the room drops the leg of a
+  cancelled token before it touches the list, a stream or the frontend. A token that is not
+  cancelled is still the entry of its connection, so a leg that left never takes the entry of
+  the member's next join. The answer to the join comes first. A session that does not take it
+  gets no stream and no entry, its connection is closed as before, and the frontend hears
+  nothing. The withdrawal of an accepted offer (`a567e6cc`) reaches the room as the same leave
+  as a goodbye, and the handshake's test sends both.
+- **Tests.** `a_member_that_leaves_once_its_speaker_has_opened_is_not_left_in_the_room` waits,
+  without giving the controller a turn, until the device thread has closed a stream behind the
+  member's speaker, and then queues the leave and the member's next join on the same
+  connection. With no turn in between, the first leg is refused and nothing is heard of it.
+  With one turn, the room may admit it, and then reports its leave. In both, the next leg is
+  admitted and one speaker stays open. `a_member_that_leaves_while_its_speaker_opens_is_refused_at_once`
+  now queues the next join before the room has dropped the first leg, and the leave of that
+  next leg still refuses it. `an_admission_that_nobody_takes_leaves_the_room_as_it_was` now
+  asserts that the frontend heard `Waiting` alone and that the speaker is closed.
+- **Mutants.** 11 by hand. Seven are caught: the old check with the reviewer's yield, the old
+  check with the speaker looked at before the token, a leg that left taking the entry of the
+  next one, `Connected` before the answer, an untaken admission that goes on or keeps its
+  connection, and a leave that does not cancel. Two are the fix with the yield and with the
+  speaker first, which must pass and do. Two pass that should not. The old check alone passes,
+  because the order cannot occur without one of the two changes above. The check for a pending
+  hang-up before the answer passes without, because a hang-up also cancels the room, which the
+  loop sees first. It matters only for a hang-up from another thread between two lines.
+
 **Measured.** With devices that open at once, in a debug build, the median of 500 setups rose
 from 0.12 ms to 0.42 ms, and that of a setup with its stop from 0.19 ms to 0.55 ms. Two runs each
 agreed within 0.03 ms.
@@ -892,6 +929,16 @@ one attempt and "authentication failed" for two more. No session existed yet, an
 code that changed runs there. The test then passed 60 of 60 times alone, and the same row passed
 10 of 10 rounds one commit earlier, before the change of the pin macro. The cause is
 MS-ROOMS-29.
+
+The checks after KIMI-A20-03, at `e62a290d`, without retries:
+
+| Run | Duration | Result |
+|---|---|---|
+| `cargo fmt`, Clippy for the core with all targets and features | - | No warning |
+| Main suite | 33 s | 787 of 787, 2 skipped |
+| Core integration suite | 210 s | 460 of 460 |
+| Unit tests of `room`, `session`, `call` and `media` in the core, `--stress-count 10` | 29 s | 10 of 10 rounds of 198 tests |
+| `call::`, `room::`, `media::` and `session::` integration tests, `--stress-count 10` | 1,923 s | 10 of 10 rounds of 395 tests |
 
 An earlier 50-times run failed seven times on a new test that assumed a volume change right
 after `play` could not reach that sound. The test was wrong and was corrected.
