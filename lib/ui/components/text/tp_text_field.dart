@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:telepathy/ui/components/text/tp_field_frame.dart';
+import 'package:telepathy/ui/components/text/tp_outlined_field_decoration.dart';
 import 'package:telepathy/ui/components/text/tp_text_magnifier.dart';
 import 'package:telepathy/ui/components/text/tp_text_selection.dart';
 import 'package:telepathy/ui/foundation/tp_platform.dart';
@@ -378,14 +378,21 @@ class _TpTextFieldState extends State<TpTextField>
     );
 
     if (outlined) {
-      field = _decorateOutlined(
-        theme: theme,
-        field: field,
+      field = TpOutlinedFieldDecoration(
+        label: widget.label,
+        enabled: enabled,
         focused: focused,
+        hovering: _hovering && enabled,
+        hasError: _hasError,
         errorColor: errorColor,
         lineHeight: lineHeight,
         verticalPadding: verticalPadding,
         textScaler: textScaler,
+        emptyLines: _minLines ?? _maxLines ?? 1,
+        minHeight: _kMinFieldHeight,
+        inset: _kOutlinedInset,
+        float: _float,
+        field: field,
       );
     }
 
@@ -446,69 +453,6 @@ class _TpTextFieldState extends State<TpTextField>
           ),
         ),
       ),
-    );
-  }
-
-  Widget _decorateOutlined({
-    required TpThemeData theme,
-    required Widget field,
-    required bool focused,
-    required Color errorColor,
-    required double lineHeight,
-    required double verticalPadding,
-    required TextScaler textScaler,
-  }) {
-    final bool enabled = widget.enabled;
-    final bool hovering = _hovering && enabled;
-    final Color borderColor = !enabled
-        ? theme.colors.borderSubtle
-        : _hasError
-            ? errorColor
-            : focused
-                ? theme.colors.accent
-                : hovering
-                    ? theme.colors.borderStrong
-                    : theme.colors.borderMuted;
-    final Color fill = hovering && !focused
-        ? Color.alphaBlend(theme.colors.hoverOverlay, theme.colors.bgRaised)
-        : theme.colors.bgRaised;
-    final Color labelColor = !enabled
-        ? theme.colors.textDisabled
-        : _hasError
-            ? errorColor
-            : focused
-                ? theme.colors.accentText
-                : theme.colors.textMuted;
-    final TextStyle labelStyle = theme.type.base
-        .merge(theme.type.input)
-        .copyWith(height: 1, color: labelColor);
-    final double labelHeight =
-        textScaler.scale(labelStyle.fontSize!) * labelStyle.height!;
-
-    // The resting label sits on the first line of an empty field.
-    final int emptyLines = _minLines ?? _maxLines ?? 1;
-    final double emptyInputHeight = lineHeight * emptyLines;
-    final double emptyFieldHeight = (emptyInputHeight + 2 * verticalPadding)
-        .clamp(_kMinFieldHeight, double.infinity);
-    final double restTop = (emptyFieldHeight - emptyInputHeight) / 2 +
-        (lineHeight - labelHeight) / 2;
-
-    return AnimatedBuilder(
-      animation: _float,
-      builder: (BuildContext context, Widget? child) {
-        return TpFieldFrame(
-          fill: fill,
-          borderColor: borderColor,
-          borderWidth: enabled && focused ? 2 : 1,
-          label: widget.label,
-          labelStyle: labelStyle,
-          floatProgress: theme.motion.standard.transform(_float.value),
-          restTop: restTop,
-          inset: _kOutlinedInset,
-          child: child!,
-        );
-      },
-      child: field,
     );
   }
 }
