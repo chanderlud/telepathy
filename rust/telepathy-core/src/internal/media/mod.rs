@@ -1,5 +1,5 @@
 pub(crate) mod audio;
-mod call_audio;
+pub(crate) mod call_audio;
 pub(crate) mod connections;
 mod controls;
 mod device_thread;

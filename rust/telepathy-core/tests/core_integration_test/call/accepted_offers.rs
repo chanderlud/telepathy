@@ -8,8 +8,8 @@ use crate::common::{
     DeviceSelectionProbe, InputSampleRateGate, MOCK_DEVICE_ID, ManagerLifecycle, OutputOpenGate,
     PendingAcceptProbe, STALE_INPUT_DEVICE_ID, StreamErrorProbe, build_client_with,
     call_state_snapshot, init_test_tracing, log_lines_containing, observe, room_leave_count,
-    shared_relay_map, simulated_stream_error, wait_for_log_line, wait_for_log_line_count,
-    wait_for_room_join_count, wait_for_room_leave_count,
+    shared_relay_map, simulated_stream_error, wait_for_connected, wait_for_log_line,
+    wait_for_log_line_count, wait_for_room_join_count, wait_for_room_leave_count,
 };
 use crate::scripted_peer::{
     ScriptedControl, ScriptedRecv, ScriptedRejectReason, ScriptedSend, bind_scripted_peer,
@@ -593,7 +593,8 @@ async fn a_call_moves_to_the_replacement_session_without_ending() {
         0,
         "the frontend must keep showing the call"
     );
-    // The resumed call reports itself before it reads that the caller hung up.
+    // A hang-up that the resumed call reads while its devices open ends it unreported.
+    wait_for_connected(&call.states, "the resumed call").await;
     call.send(ScriptedControl::Goodbye { reason: HUNG_UP })
         .await;
     call.hears_one_end().await;
@@ -2021,6 +2022,9 @@ async fn sess_03_a_call_ends_when_the_peer_gave_way_to_an_offer_the_user_withdre
     call.send(ScriptedControl::hello(OFFER)).await;
     call.prompts.wait_opened().await;
     call.accept_prompt().await;
+    // The answer reaches the call that runs. `media/opening_devices.rs` has it arrive while
+    // a device opens.
+    wait_for_connected(&call.states, "the accepted call").await;
     call.send(ScriptedControl::hello_ack(own_offer)).await;
 
     call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;

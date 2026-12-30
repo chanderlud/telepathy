@@ -19,6 +19,7 @@ pub const CALL_END_AUDIO_INPUT_FAILURE: &str = "Microphone error";
 pub const CALL_END_AUDIO_OUTPUT_FAILURE: &str = "Speaker error";
 pub const CALL_END_MICROPHONE_UNRESPONSIVE: &str = "The microphone did not respond";
 pub const CALL_END_SPEAKER_UNRESPONSIVE: &str = "The speaker did not respond";
+pub const CALL_END_AUDIO_NOT_STARTED: &str = "Audio could not be started";
 pub const CALL_END_GENERIC: &str = "The call ended unexpectedly";
 pub const CALL_END_SESSION_STOPPED: &str = "The session was stopped";
 pub const CALL_END_TIMEOUT: &str = "The connection timed out";
@@ -156,6 +157,7 @@ impl Display for Error {
                 ErrorKind::AudioOutputStream(ref err) => format!("Output stream error: {err}"),
                 ErrorKind::MicrophoneUnresponsive => CALL_END_MICROPHONE_UNRESPONSIVE.to_string(),
                 ErrorKind::SpeakerUnresponsive => CALL_END_SPEAKER_UNRESPONSIVE.to_string(),
+                ErrorKind::AudioThreadNotStarted => CALL_END_AUDIO_NOT_STARTED.to_string(),
                 #[cfg(target_family = "wasm")]
                 ErrorKind::Canceled(ref err) => format!("Canceled: {}", err),
                 ErrorKind::DeviceError(ref err) => format!("Device error: {}", err),
@@ -229,6 +231,7 @@ impl Error {
             | ErrorKind::AudioOutputStream(_)
             | ErrorKind::MicrophoneUnresponsive
             | ErrorKind::SpeakerUnresponsive
+            | ErrorKind::AudioThreadNotStarted
             | ErrorKind::DeviceError(_) => true,
             #[cfg(target_family = "wasm")]
             ErrorKind::MicrophoneRefused => true,
@@ -255,6 +258,8 @@ pub enum ErrorKind {
     MicrophoneUnresponsive,
     /// The driver did not open the speaker in time.
     SpeakerUnresponsive,
+    /// The system started no thread for the calls into the audio driver.
+    AudioThreadNotStarted,
     #[cfg(target_family = "wasm")]
     Canceled(Canceled),
     DeviceError(DeviceError),
@@ -300,7 +305,7 @@ pub enum ErrorKind {
     FrontendUnresponsive,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AudioStreamDirection {
     Input,
     Output,
@@ -366,6 +371,7 @@ impl CallEndMessage {
             | ErrorKind::DeviceError(_) => CALL_END_AUDIO_DEVICE_FAILURE.to_string(),
             ErrorKind::MicrophoneUnresponsive => CALL_END_MICROPHONE_UNRESPONSIVE.to_string(),
             ErrorKind::SpeakerUnresponsive => CALL_END_SPEAKER_UNRESPONSIVE.to_string(),
+            ErrorKind::AudioThreadNotStarted => CALL_END_AUDIO_NOT_STARTED.to_string(),
             #[cfg(target_family = "wasm")]
             ErrorKind::MicrophoneRefused => MICROPHONE_REFUSED.to_string(),
             ErrorKind::Timeout(_) => CALL_END_TIMEOUT.to_string(),
@@ -465,6 +471,16 @@ mod tests {
             CallEndMessage::from_error(&error).into_string(),
             CALL_END_FRONTEND_UNRESPONSIVE
         );
+    }
+
+    /// It names no device, because none was asked.
+    #[test]
+    fn a_device_thread_that_did_not_start_ends_the_call_as_an_audio_failure() {
+        let error: Error = ErrorKind::AudioThreadNotStarted.into();
+        let message = CallEndMessage::from_error(&error).into_string();
+        assert_eq!(message, "Audio could not be started");
+        assert_eq!(error.to_string(), message);
+        assert_eq!(GoodbyeReason::from(&error), GoodbyeReason::AudioDeviceError);
     }
 
     /// What the session loop, the goodbye reason and the end of a call decide on.

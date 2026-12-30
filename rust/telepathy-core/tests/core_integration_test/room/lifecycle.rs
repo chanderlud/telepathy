@@ -218,12 +218,11 @@ async fn stale_incoming_prompt_transport_stop_releases_slot_before_room_join() {
     client_b.telepathy.shutdown().await;
 }
 
-/// Bob's goodbye for the previous room reaches Alice's fresh room negotiation, which must
-/// keep waiting for his answer. Bob's speaker, which does not open, keeps his session from
-/// reading Alice's goodbye and her new offer until he hangs up. The short sleep lets her
-/// negotiation start, and the log assertion fails if his goodbye misses it.
+/// Alice leaves the room and joins it again while Bob's speaker for her still opens. His
+/// session reads her goodbye and answers her next offer, so she has him back with the
+/// speaker still held. Bob then hangs up and joins again as well.
 #[tokio::test(flavor = "multi_thread")]
-async fn stale_room_goodbye_during_rejoin_negotiation_survives_until_peer_affirms() {
+async fn a_member_that_left_while_its_speaker_opened_is_answered_when_it_joins_again() {
     init_test_tracing();
     let relay_map = shared_relay_map();
     let codec_config = CodecConfig::new(true, true, 5.0);
@@ -307,7 +306,8 @@ async fn stale_room_goodbye_during_rejoin_negotiation_survives_until_peer_affirm
         .join_room(members.clone())
         .await
         .expect("alice should immediately rejoin after ending the room");
-    sleep(Duration::from_millis(50)).await;
+    // Bob's room is the one she left, and his session answers for it.
+    wait_for_room_join_count(&call_states_a, &peer_b, 2).await;
 
     // The controller hears the hang-up while the speaker still opens, before it admits
     // the leg.
@@ -321,14 +321,9 @@ async fn stale_room_goodbye_during_rejoin_negotiation_survives_until_peer_affirm
         .await
         .expect("bob should immediately rejoin after ending the room");
 
-    wait_for_log_line(
-        &["room_goodbye_during_negotiation_grace", &peer_b],
-        "alice's outgoing negotiation must hold bob's stale teardown goodbye in grace",
-    )
-    .await;
-    wait_for_room_join_count(&call_states_a, &peer_b, 2).await;
-    // bob's gen-1 admission was parked and torn down with the controller, so
-    // his only RoomJoin for alice comes from the completed gen-2 leg.
+    wait_for_room_join_count(&call_states_a, &peer_b, 3).await;
+    // Bob's first room admitted none of Alice's legs, because its speaker never opened,
+    // so his only RoomJoin for her comes from his second room.
     wait_for_room_join_count(&call_states_b, &peer_a, 1).await;
 
     shutdown_guard.disarm();

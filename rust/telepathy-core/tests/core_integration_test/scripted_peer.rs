@@ -193,6 +193,11 @@ impl ScriptedPeer {
         .expect("the real peer writes a control frame")
     }
 
+    /// Reads the next control message other than `KeepAlive`, with all its fields.
+    pub(super) async fn next_control(&mut self) -> ScriptedControl {
+        read_scripted_control(&mut self.recv).await
+    }
+
     pub(super) async fn accept_call(&mut self) {
         assert_eq!(
             self.next_frame().await,

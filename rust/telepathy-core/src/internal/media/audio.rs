@@ -1,6 +1,6 @@
 use crate::internal::call::slot::{CallId, CallSlot};
 use crate::internal::error::{AudioStreamDirection, AudioStreamError, ErrorKind};
-use crate::internal::media::device_thread::{DeviceStream, DeviceThread};
+use crate::internal::media::device_thread::{DeviceStream, DeviceThread, Failure, Limit};
 use crate::internal::media::{AudioControls, CapturePlan, CodecOptions, StatisticsCollectorState};
 use crate::internal::messages::AudioHeader;
 use crate::internal::{HELLO_TIMEOUT, OFFER_ANSWER_MARGIN, Result};
@@ -33,17 +33,22 @@ const ROOM_CODEC: CodecOptions = (true, true, 5_f32);
 /// that peers refuse.
 const STANDARD_SAMPLE_RATE: u32 = 48_000;
 
-/// How long a device may take to answer. A Bluetooth headset that changes to its hands-free
-/// profile takes two or three seconds. A caller waits this long for its answer, and a
+/// How long a device may take to answer. A caller waits this long for its answer, and a
 /// setup that waits for the device still ends as an unanswered offer before it.
-const SPEAKER_LIMIT: Option<Duration> = Some(HELLO_TIMEOUT.saturating_add(OFFER_ANSWER_MARGIN));
+const DEVICE_LIMIT: Duration = HELLO_TIMEOUT.saturating_add(OFFER_ANSWER_MARGIN);
 
-/// macOS holds the call that opens the microphone for as long as it asks the user for it.
-#[cfg(target_os = "macos")]
-const MICROPHONE_LIMIT: Option<Duration> = None;
+const ANSWER_LIMIT: Limit = Limit::Return(DEVICE_LIMIT);
 
-#[cfg(not(target_os = "macos"))]
-const MICROPHONE_LIMIT: Option<Duration> = SPEAKER_LIMIT;
+/// A change of the audio session counts as the microphone's, which a call opens next.
+const SESSION_DEVICE: AudioStreamDirection = AudioStreamDirection::Input;
+
+/// macOS holds the call that opens the microphone for as long as it asks the user for it,
+/// so there the limit ends when that call starts.
+const MICROPHONE_OPEN_LIMIT: Limit = if cfg!(target_os = "macos") {
+    Limit::Start(DEVICE_LIMIT)
+} else {
+    ANSWER_LIMIT
+};
 
 /// Device access for a call or room. Workers share live controls without
 /// retaining the runtime or session directory.
@@ -53,6 +58,7 @@ pub(crate) struct AudioDevices<H> {
     pub(crate) controls: Arc<AudioControls>,
     /// Opens and closes the streams, so that no call waits in the driver itself.
     thread: DeviceThread,
+    pub(super) microphone_open_limit: Limit,
     /// Holds the web build's microphone until the owning call's audio starts.
     #[cfg(target_family = "wasm")]
     call_slot: CallSlot,
@@ -65,6 +71,7 @@ impl<H: AudioHost + Clone + Send + 'static> AudioDevices<H> {
             host,
             controls,
             thread: DeviceThread::default(),
+            microphone_open_limit: MICROPHONE_OPEN_LIMIT,
             #[cfg(target_family = "wasm")]
             call_slot: call_slot.clone(),
         }
@@ -78,18 +85,17 @@ impl<H: AudioHost + Clone + Send + 'static> AudioDevices<H> {
     /// open, so a failed setup gives it back.
     pub(crate) async fn activate_session(&self) -> Result<AudioSession> {
         let thread = self.thread.clone();
-        let activating = self.thread.run(MICROPHONE_LIMIT, move || {
+        let activating = self.thread.run(SESSION_DEVICE, ANSWER_LIMIT, move || {
             #[cfg(target_os = "ios")]
             configure_audio_session();
             AudioSession { thread }
         });
-        activating
-            .await
-            .map_err(|_| unresponsive(AudioStreamDirection::Input))
+        activating.await.map_err(device_failure)
     }
 
     /// Resolves when the streams and sessions that were dropped so far are closed. It
-    /// gives up after three seconds, and does not wait for a driver that hangs.
+    /// gives up after three seconds, and does not wait behind a driver call that nobody
+    /// waits for any more.
     pub(crate) async fn streams_closed(&self) {
         self.thread.closed().await;
     }
@@ -162,13 +168,14 @@ impl<H: AudioHost + Clone + Send + 'static> AudioDevices<H> {
         }
 
         let (host, thread) = (self.host.clone(), self.thread.clone());
-        let opening = self.thread.run(MICROPHONE_LIMIT, move || {
-            let handle = builder.build(&host)?;
-            Ok::<_, telepathy_audio::Error>(DeviceStream::new(handle, thread))
-        });
-        let stream = opening
-            .await
-            .map_err(|_| unresponsive(AudioStreamDirection::Input))??;
+        let device = AudioStreamDirection::Input;
+        let opening = self
+            .thread
+            .run(device, self.microphone_open_limit, move || {
+                let handle = builder.build(&host)?;
+                Ok::<_, telepathy_audio::Error>(DeviceStream::new(handle, device, thread))
+            });
+        let stream = opening.await.map_err(device_failure)??;
         Ok(InputHelper::new(retirement, stream, receiver))
     }
 
@@ -202,13 +209,12 @@ impl<H: AudioHost + Clone + Send + 'static> AudioDevices<H> {
             .on_exit(move |exit| exit_reporter.processor_exit(exit));
 
         let (host, thread) = (self.host.clone(), self.thread.clone());
-        let opening = self.thread.run(SPEAKER_LIMIT, move || {
+        let device = AudioStreamDirection::Output;
+        let opening = self.thread.run(device, ANSWER_LIMIT, move || {
             let handle = builder.build(&host)?;
-            Ok::<_, telepathy_audio::Error>(DeviceStream::new(handle, thread))
+            Ok::<_, telepathy_audio::Error>(DeviceStream::new(handle, device, thread))
         });
-        let stream = opening
-            .await
-            .map_err(|_| unresponsive(AudioStreamDirection::Output))??;
+        let stream = opening.await.map_err(device_failure)??;
         Ok(OutputHelper::new(retirement, stream, sender))
     }
 
@@ -260,12 +266,12 @@ impl<H: AudioHost + Clone + Send + 'static> AudioDevices<H> {
             #[cfg(not(target_family = "wasm"))]
             let device_rate = {
                 let (host, device) = (self.host.clone(), input_device.clone());
-                let asking = self.thread.run(MICROPHONE_LIMIT, move || {
-                    host.input_sample_rate(device.as_deref())
-                });
-                asking
-                    .await
-                    .map_err(|_| unresponsive(AudioStreamDirection::Input))??
+                let asking =
+                    self.thread
+                        .run(AudioStreamDirection::Input, ANSWER_LIMIT, move || {
+                            host.input_sample_rate(device.as_deref())
+                        });
+                asking.await.map_err(device_failure)??
             };
             if AudioHeader::accepts_sample_rate(device_rate) {
                 device_rate
@@ -511,19 +517,24 @@ pub(crate) struct AudioSession {
 
 impl Drop for AudioSession {
     fn drop(&mut self) {
-        self.thread.post(|| {
+        self.thread.post(SESSION_DEVICE, || {
             #[cfg(target_os = "ios")]
             deactivate_audio_session();
         });
     }
 }
 
-/// The error of a call whose device did not open in time.
-fn unresponsive(direction: AudioStreamDirection) -> crate::internal::error::Error {
-    error!(?direction, "audio_device_unresponsive");
-    match direction {
-        AudioStreamDirection::Input => ErrorKind::MicrophoneUnresponsive.into(),
-        AudioStreamDirection::Output => ErrorKind::SpeakerUnresponsive.into(),
+/// The error of a call whose device thread gave it no result.
+fn device_failure(failure: Failure) -> crate::internal::error::Error {
+    error!(?failure, "audio_device_call_failed");
+    match failure {
+        Failure::Unresponsive(AudioStreamDirection::Input) => {
+            ErrorKind::MicrophoneUnresponsive.into()
+        }
+        Failure::Unresponsive(AudioStreamDirection::Output) => {
+            ErrorKind::SpeakerUnresponsive.into()
+        }
+        Failure::NoThread => ErrorKind::AudioThreadNotStarted.into(),
     }
 }
 
