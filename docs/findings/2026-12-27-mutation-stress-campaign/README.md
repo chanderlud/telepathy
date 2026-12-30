@@ -4,7 +4,7 @@ The campaign tested the code at `a485f97b` by changing it in small ways and chec
 
 ## Result
 
-It found 172 bugs, of which 170 are fixed. The other two are under [Open](#open). The numbers include unbounded growth that a peer can cause, nine findings marked as security, and bugs in the test harness and scripts. One bug has an ID in two areas, MS-AUDIO-16 and MS-TOOLING-29.
+It found 172 bugs, of which 171 are fixed. The other one is under [Open](#open). The numbers include unbounded growth that a peer can cause, nine findings marked as security, and bugs in the test harness and scripts. One bug has an ID in two areas, MS-AUDIO-16 and MS-TOOLING-29.
 
 | Area | Components | High | Medium | Low | Missing or weak tests | Record |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
@@ -27,7 +27,7 @@ The high ones:
 | MS-ROOMS-02 | A room member who came online more than about a minute after the other was never dialed |
 | MS-VIDEO-05 | The Windows overlay leaked about 100 KiB for every frame it drew |
 | MS-TOOLING-36 | `run-in-user-namespace.sh` started as root unmounted `/dev` and `/sys` of the machine |
-| MS-TOOLING-55 | On Android 16 a call or room ends about 40 seconds after the app leaves the front. Open in [#195](https://github.com/chanderlud/telepathy/issues/195) |
+| MS-TOOLING-55 | On Android 16 a call or room ended about 40 seconds after the app left the front |
 
 `master` was merged on 2026-12-28 at `ca0716c6`, which brought the block list. The review of the merge found two more bugs, both in blocking a peer. A block waited behind an earlier save while the peer stayed connected (MS-FLUTTER-74), and a peer that had just answered held the call for up to ten seconds after it was blocked or its contact was removed (MS-CALLS-24).
 
@@ -80,10 +80,9 @@ On 2026-12-28 at about 04:00 UTC a run of the campaign broke `/dev` of the works
 - **Stored contacts and rooms that cannot be read.** The next save drops them, and the user is not told. The owner accepted this on 2026-12-28. [flutter.md](flutter.md) has the details.
 - **Chat of earlier calls.** Messages that the frontend has not answered stay when their call ends. The limit is for each call. This is what [SEC-049](../2026-12-19-security-audit/SEC-049-unanswered-chat-deliveries-survive-call-teardown.md) left open.
 - **Received files that wait.** They came with `master` in `b60f757d`. They are held in memory until the user saves them, up to 200 files or 128 MiB for each contact that was in a call, with no limit over all contacts. The app reminds the user once when the call ends and not when it is closed, so files that still wait are lost then. Both look intended and were left as they are.
-- **MS-TOOLING-55.** On Android a call or room ends about 40 seconds after another app or the file picker is in front. [#195](https://github.com/chanderlud/telepathy/issues/195) has the plan, and the branch `fix/background-calls-195` is working on it. A service that was tried here kept a call for four minutes, see [tooling.md](tooling.md).
 - **Rooms over a public relay.** The public relays let one app send about 50 kB/s. The sound of a room is no longer late there (MS-ROOMS-28), but a listener hears gaps, because a room sends more than that. Each of two members gets about 75 of 100 frames and each of five about 30. [#202](https://github.com/chanderlud/telepathy/issues/202) is about relays of our own.
 - **Contacts after a lost network.** While the app is in front, contacts stay offline until retried when the network was away for more than about 30 seconds (MS-FLUTTER-79).
 - **Contacts with a public HTTP relay of their own.** Dialing one no longer works, because it would show both Peer IDs to the network. The contact can still dial the app, until it updates or takes an HTTPS relay (MS-ROOMS-32). An HTTP relay in a private network is still used, also when only the contact has configured it.
 - **Privacy Policy.** Its text has changed since its effective date, which is also `Terms.privacyVersion`. While both stay, nobody sees the notice of a changed policy (MS-TOOLING-82).
-- **Platforms.** On 2026-12-29 the code ran on a Mac with macOS 27.3.1, in the iOS Simulator with iOS 27.3 and in an Android 16 emulator. No iPhone, no Android phone and no Windows machine was used, and the overlay ran under Wine. Not settled there are a change of the default output on a Mac (MS-AUDIO-02), the microphone of a Mac, and the earpiece, headphones and Bluetooth of an iPhone (MS-AUDIO-09 and 12).
+- **Platforms.** On 2026-12-29 the code ran on a Mac with macOS 27.3.1, in the iOS Simulator with iOS 27.3 and in an Android 16 emulator. No iPhone, no Android phone and no Windows machine was used, and the overlay ran under Wine. Not settled there are a change of the default output on a Mac (MS-AUDIO-02), the microphone of a Mac, the earpiece, headphones and Bluetooth of an iPhone (MS-AUDIO-09 and 12), and the sound of a call behind a locked screen on a phone (MS-TOOLING-55, [#195](https://github.com/chanderlud/telepathy/issues/195)).
 - **Not covered.** Each record ends with what it could not cover.
