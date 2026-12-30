@@ -16,7 +16,8 @@ use telepathy_audio::devices::{
 use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::overlay::Overlay;
 use telepathy_core::types::{
-    CodecConfig, Contact, IDENTITY_KEY_LENGTH_MESSAGE, NetworkConfig, NetworkSettings, PublicKey,
+    CodecConfig, Contact, IDENTITY_KEY_LENGTH_MESSAGE, NetworkConfig, NetworkSettings,
+    NetworkSettingsField, PublicKey,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
@@ -82,7 +83,13 @@ where
     let network_config = match NetworkConfig::new(network_settings) {
         Ok(config) => config,
         Err(err) => {
-            let message = err.message;
+            let setting = match err.field {
+                Some(NetworkSettingsField::BindAddresses) => "bind address: ",
+                Some(NetworkSettingsField::Relays) => "relay URL: ",
+                Some(NetworkSettingsField::PkarrRelay) => "PKARR URL: ",
+                None => "",
+            };
+            let message = format!("{setting}{}", err.message);
             send_event(
                 &output_tx,
                 Event::Error {

@@ -395,3 +395,25 @@ fn stdin_read_error_is_reported_and_ends_the_input() {
         lines[1]
     );
 }
+
+/// The core refuses both URLs for the same reason, so the message has to say which it means.
+#[test]
+fn a_server_url_that_is_refused_is_named_before_the_cli_exits() {
+    let good = "https://iroh.example";
+    let local = "http://127.0.0.1:1";
+    let public = "http://iroh.example";
+    for (relay, pkarr, named) in [(public, good, "relay URL"), (local, public, "PKARR URL")] {
+        let output = Cli::command()
+            .args(["--relay-url", relay, "--pkarr-relay", pkarr])
+            .output()
+            .unwrap();
+
+        assert_eq!(output.status.code(), Some(1));
+        let event: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let message = event["message"].as_str().unwrap();
+        assert!(
+            message.starts_with(named) && message.contains("HTTPS"),
+            "{event}"
+        );
+    }
+}
