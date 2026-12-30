@@ -1339,6 +1339,8 @@ At twice the text size the time of a call was cut off, the "Session Manager" chi
 
 **Review.** GLM found that a wide window between 540 and 595 px high overflowed under the keyboard of the chat, before the fix and after it. The limit was 540 px and is 600 px now. Three mutants of the fix survived, and a test catches each since `8a72952f`.
 
+**In the iOS Simulator**, on 2026-12-30 with iOS 27.3 and the notch on either side, the home page, the chat, Add Contact and the settings fit, and turning the phone kept the call, the tab and the draft. Two faults were left. The keyboard of the chat could only be closed by sending the draft, because an iPhone's keyboard has no key for it and the layout hides the tabs. A tap beside the field and a drag over the messages close it since `5bc0a807`. The panel of a room was not as tall as the one beside it.
+
 ## Weak and missing tests
 
 | ID | Kind | What was open | Tests | Commit |
