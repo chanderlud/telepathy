@@ -1,7 +1,7 @@
 //! The encoding of every message, which released apps read and write.
 
 use super::{fixed_attachment, fixed_audio_header};
-use crate::engine::call::messages::{
+use crate::engine::session::messages::{
     Attachment, AudioHeader, GoodbyeReason, ProtocolMessage, RejectReason,
 };
 use crate::engine::video::{

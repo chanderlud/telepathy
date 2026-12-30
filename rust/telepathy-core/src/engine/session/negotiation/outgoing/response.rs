@@ -6,9 +6,9 @@ use crate::engine::error::{
     peer_not_accepted_message, peer_unexpected_message,
 };
 use crate::engine::media::EarlyCallState;
-use crate::engine::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::engine::session::Sessions;
 use crate::engine::session::idle::{SessionIo, ringtone_is_within_limit};
+use crate::engine::session::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::engine::session::negotiation::{
     HandshakeDispatch, PENDING_OUTGOING_REPLACEMENT_GRACE, PendingOutgoingWait,
     session_stopped_goodbye,

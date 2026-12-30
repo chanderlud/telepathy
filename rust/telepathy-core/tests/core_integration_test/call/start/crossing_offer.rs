@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 /// How long to watch for a symptom that would appear within milliseconds.
 const SYMPTOM_WINDOW: Duration = Duration::from_secs(4);
 
-/// `HELLO_TIMEOUT` in `internal.rs`.
+/// `HELLO_TIMEOUT` in `engine/mod.rs`.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Runtime workers these tests create. Every one of them is blocked while a

@@ -2,7 +2,7 @@ use super::*;
 use crate::engine::call::slot::CallSlotState;
 use crate::engine::error::ErrorKind;
 use crate::engine::frontend_events::FrontendEvents;
-use crate::engine::messages::AudioHeader;
+use crate::engine::session::messages::AudioHeader;
 use futures_util::FutureExt;
 use iroh::SecretKey;
 use std::pin::pin;

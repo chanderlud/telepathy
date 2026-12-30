@@ -9,8 +9,8 @@ use crate::engine::directory::{
     Admission, DirectoryHandle, InFlightDial, IncomingCandidateLease, Retirement, StatusDecision,
 };
 use crate::engine::error::peer_goodbye_reason_message;
-use crate::engine::messages::{GoodbyeReason, ProtocolMessage};
 use crate::engine::session::Sessions;
+use crate::engine::session::messages::{GoodbyeReason, ProtocolMessage};
 use crate::engine::session::{ControlReader, ControlWriter, SessionState};
 use crate::engine::video::call::session_video;
 use crate::types::Contact;

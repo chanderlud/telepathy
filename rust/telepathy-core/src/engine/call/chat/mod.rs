@@ -3,7 +3,7 @@
 use crate::engine::SESSION_MAX_FRAME_LENGTH;
 use crate::engine::call::port::{CallPorts, OutgoingChat};
 use crate::engine::error::{Error, ErrorKind};
-use crate::engine::messages::Attachment;
+use crate::engine::session::messages::Attachment;
 use crate::types::ChatMessage;
 use std::mem;
 use tracing::warn;

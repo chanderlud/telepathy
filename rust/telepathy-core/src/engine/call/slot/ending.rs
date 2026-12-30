@@ -5,7 +5,7 @@ use super::{CallId, CallSlot, EndNotice, PromptOutcome};
 use crate::engine::call::session_stopped_notice;
 use crate::engine::directory::IncomingOffers;
 use crate::engine::error::CallEndMessage;
-use crate::engine::messages::GoodbyeReason;
+use crate::engine::session::messages::GoodbyeReason;
 use crate::types::CallState;
 use iroh::PublicKey;
 use std::sync::MutexGuard;

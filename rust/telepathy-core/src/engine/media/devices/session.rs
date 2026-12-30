@@ -1,7 +1,7 @@
 use super::{ANSWER_LIMIT, AudioDevices, device_failure};
 use crate::engine::Result;
 use crate::engine::error::AudioStreamDirection;
-use crate::engine::media::device_thread::DeviceThread;
+use crate::engine::media::devices::thread::DeviceThread;
 use telepathy_audio::devices::AudioHost;
 
 /// A change of the audio session counts as the microphone's, which a call opens next.

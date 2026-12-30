@@ -9,7 +9,7 @@ use crate::engine::call::slot::CallId;
 use crate::engine::directory::DirectoryHandle;
 use crate::engine::error::{AudioStreamError, CallEndMessage, ErrorKind};
 use crate::engine::frontend_events::ChatBacklog;
-use crate::engine::messages::ProtocolMessage;
+use crate::engine::session::messages::ProtocolMessage;
 use crate::engine::session::{SessionIo, SessionState};
 use crate::engine::video::call::CallVideo;
 use crate::types::ChatMessage;

@@ -1,6 +1,7 @@
 use crate::engine::call::port::{CALL_VIDEO_CAPACITY, VideoCommand};
-use crate::engine::messages::ProtocolMessage;
+use crate::engine::session::messages::ProtocolMessage;
 use crate::engine::session::{ControlWriter, SessionState, control_codec, read_message};
+use crate::engine::tests::iroh_pair;
 use crate::engine::video::call::CallVideo;
 use crate::engine::video::platform::{Decoder, Device, Encoder, PlaybackConfig};
 use crate::engine::video::{
@@ -14,7 +15,6 @@ use crate::types::{
 use iroh::PublicKey;
 use iroh::endpoint::{Connection, RecvStream};
 use speedy::{Readable, Writable};
-use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 use tokio::sync::mpsc::{Receiver, UnboundedReceiver, channel, unbounded_channel};
 use tokio::sync::oneshot;
@@ -117,28 +117,6 @@ pub(super) fn newer_envelope(control: VideoControl) -> VideoEnvelope {
         unreachable!()
     };
     envelope
-}
-
-pub(in crate::engine) async fn iroh_pair()
--> (iroh::Endpoint, iroh::Endpoint, Connection, Connection) {
-    let loopback_endpoint = || {
-        iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
-            .relay_mode(iroh::RelayMode::Disabled)
-            .clear_ip_transports()
-            .bind_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-            .unwrap()
-    };
-    let server = loopback_endpoint()
-        .alpns(vec![crate::engine::ALPN.to_vec()])
-        .bind()
-        .await
-        .unwrap();
-    let client = loopback_endpoint().bind().await.unwrap();
-    let (connection, inbound) =
-        tokio::join!(client.connect(server.addr(), crate::engine::ALPN), async {
-            server.accept().await.unwrap().await
-        });
-    (client, server, connection.unwrap(), inbound.unwrap())
 }
 
 /// A port with no senders. Tests drive a coordinator's commands directly.

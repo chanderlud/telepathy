@@ -4,9 +4,9 @@ use crate::engine::call::slot::{CallId, OwnOffer};
 use crate::engine::error::{
     peer_busy_message, peer_goodbye_reason_message, peer_no_response_message,
 };
-use crate::engine::messages::{GoodbyeReason, ProtocolMessage};
 use crate::engine::session::Sessions;
 use crate::engine::session::idle::{SessionIo, send_withdrawals};
+use crate::engine::session::messages::{GoodbyeReason, ProtocolMessage};
 use crate::engine::session::negotiation::{
     CallKind, Offering, OfferingStep, Refusal, session_stopped_goodbye,
 };

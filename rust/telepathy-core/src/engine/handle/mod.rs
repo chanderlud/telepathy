@@ -12,7 +12,7 @@ use crate::engine::call::{CallPorts, DirectCalls};
 use crate::engine::directory::{CurrentDirectory, RoomSessions};
 use crate::engine::frontend_events::{EventHandler, FrontendEvents};
 use crate::engine::media::AudioControls;
-use crate::engine::media::audio::AudioDevices;
+use crate::engine::media::devices::AudioDevices;
 use crate::engine::room::{RoomJoins, RoomRegistry};
 use crate::engine::runtime::{ManagerHandle, RuntimeIntent};
 use crate::engine::session::{SessionState, Sessions};

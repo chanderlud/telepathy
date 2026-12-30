@@ -4,7 +4,7 @@
 mod moving_caller;
 mod peers;
 
-use crate::engine::messages::ProtocolMessage;
+use crate::engine::session::messages::ProtocolMessage;
 use crate::engine::video::sessions::MAX_WAITING_EVENTS;
 use crate::engine::video::{VideoCodec, VideoControl};
 use crate::types::{

@@ -1,9 +1,9 @@
 use super::{IncomingCallArgs, IncomingNegotiationOutcome};
 use crate::engine::Result;
 use crate::engine::call::slot::{CallId, PendingAnswer, PromptOutcome};
-use crate::engine::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::engine::session::Sessions;
 use crate::engine::session::idle::SessionIo;
+use crate::engine::session::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::engine::session::negotiation::session_stopped_goodbye;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;

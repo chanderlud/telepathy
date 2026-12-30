@@ -2,6 +2,7 @@ mod bootstrap;
 mod connect;
 mod control;
 mod idle;
+pub(crate) mod messages;
 mod negotiation;
 mod room_handshake;
 mod state;

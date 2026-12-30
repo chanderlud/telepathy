@@ -4,7 +4,7 @@ mod writer;
 pub(crate) use reader::ControlReader;
 pub(crate) use writer::ControlWriter;
 
-use crate::engine::messages::ProtocolMessage;
+use crate::engine::session::messages::ProtocolMessage;
 use crate::engine::{Result, SESSION_MAX_FRAME_LENGTH, error::ErrorKind};
 use futures_util::StreamExt;
 use iroh::endpoint::RecvStream;
@@ -29,3 +29,6 @@ pub(crate) async fn read_message(
         Err(ErrorKind::TransportRecv.into())
     }
 }
+
+#[cfg(test)]
+mod tests;

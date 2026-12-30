@@ -6,15 +6,15 @@ use crate::engine::Result;
 use crate::engine::call::slot::EndNotice;
 use crate::engine::error::{AudioStreamError, CALL_END_GENERIC, Error};
 use crate::engine::media::StatisticsCollectorState;
-use crate::engine::media::audio::{AudioSession, InputHelper, OutputHelper};
 use crate::engine::media::connections::SharedConnections;
+use crate::engine::media::devices::{AudioSession, InputHelper, OutputHelper};
 use crate::engine::media::statistics::StatisticsReporter;
-use crate::engine::messages::{RoomControl, RoomJoinAdmission, RoomMessage};
 use crate::engine::room::{
     ROOM_TASK_JOIN_TIMEOUT, RoomController, RoomTaskOutcome, join_room_io_tasks_bounded,
     join_room_task_bounded, record_room_terminal_error, timeout,
 };
 use crate::engine::runtime::JoinHandle;
+use crate::engine::session::messages::{RoomControl, RoomJoinAdmission, RoomMessage};
 use crate::types::CallState;
 use futures_util::FutureExt;
 use iroh::endpoint::{Connection, VarInt};

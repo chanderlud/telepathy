@@ -7,7 +7,7 @@ use unexpected_messages::UnexpectedMessages;
 
 use crate::engine::call::port::{CallInbox, CallPort};
 use crate::engine::call::slot::{CallId, CallSlot};
-use crate::engine::messages::ProtocolMessage;
+use crate::engine::session::messages::ProtocolMessage;
 use crate::engine::video::VideoSessions;
 use crate::types::VideoTerminalReason;
 use iroh::endpoint::WeakConnectionHandle;

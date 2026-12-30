@@ -1,5 +1,5 @@
-use crate::engine::call::messages::{GoodbyeReason, ProtocolMessage};
 use crate::engine::error::{Error, ErrorKind};
+use crate::engine::session::messages::{GoodbyeReason, ProtocolMessage};
 
 /// Only these two reasons let a callee hold its call for the caller's next session.
 #[test]

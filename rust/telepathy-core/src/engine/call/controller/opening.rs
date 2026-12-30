@@ -7,7 +7,7 @@ use crate::engine::Result;
 use crate::engine::call::slot::CallId;
 use crate::engine::media::EarlyCallState;
 use crate::engine::media::call_audio::CallAudio;
-use crate::engine::messages::ProtocolMessage;
+use crate::engine::session::messages::ProtocolMessage;
 use crate::engine::session::{SessionIo, SessionState};
 use iroh::PublicKey;
 use std::sync::Arc;

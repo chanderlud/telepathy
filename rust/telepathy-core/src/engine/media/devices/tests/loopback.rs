@@ -1,6 +1,6 @@
 use crate::engine::Result;
 use crate::engine::error::{AudioStreamDirection, AudioStreamError};
-use crate::engine::media::audio::loopback;
+use crate::engine::media::devices::loopback;
 use bytes::Bytes;
 use std::sync::Arc;
 use std::time::Duration;

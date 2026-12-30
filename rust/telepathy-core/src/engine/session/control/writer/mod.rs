@@ -4,8 +4,8 @@
 
 use super::control_codec;
 use crate::engine::error::ErrorKind;
-use crate::engine::messages::ProtocolMessage;
 use crate::engine::runtime::spawn_task;
+use crate::engine::session::messages::ProtocolMessage;
 use crate::engine::{MAX_RINGTONE_LENGTH, Result, SESSION_MAX_FRAME_LENGTH};
 use bytes::{Bytes, BytesMut};
 use iroh::endpoint::{Connection, SendStream, VarInt};

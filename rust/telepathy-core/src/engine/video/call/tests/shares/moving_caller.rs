@@ -1,9 +1,10 @@
 use crate::engine::call::slot::CallId;
 use crate::engine::directory::DirectoryHandle;
 use crate::engine::frontend_events::{EventAnswer, EventHandler};
-use crate::engine::messages::{AudioHeader, ProtocolMessage};
+use crate::engine::session::messages::{AudioHeader, ProtocolMessage};
 use crate::engine::session::{ControlReader, ControlWriter};
-use crate::engine::video::call::tests::{display, iroh_pair};
+use crate::engine::tests::iroh_pair;
+use crate::engine::video::call::tests::display;
 use crate::engine::video::{VideoControl, VideoMessage, VideoRejectReason};
 use crate::engine::{ALPN, TelepathyHandle};
 use crate::overlay::Overlay;

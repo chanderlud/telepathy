@@ -1,6 +1,6 @@
 use super::{chat_is_within_limits, chat_message_fits_frame};
 use crate::engine::SESSION_MAX_FRAME_LENGTH;
-use crate::engine::messages::{Attachment, ProtocolMessage};
+use crate::engine::session::messages::{Attachment, ProtocolMessage};
 use speedy::Writable;
 
 #[test]

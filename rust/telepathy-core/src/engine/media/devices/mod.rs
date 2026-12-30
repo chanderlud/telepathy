@@ -6,12 +6,13 @@ mod loopback;
 mod session;
 mod stream_reporter;
 mod streams;
+pub(in crate::engine::media) mod thread;
 mod web_input;
 
 use crate::engine::call::slot::CallSlot;
 use crate::engine::error::{AudioStreamDirection, ErrorKind};
 use crate::engine::media::AudioControls;
-use crate::engine::media::device_thread::{DeviceThread, Failure, Limit};
+use crate::engine::media::devices::thread::{DeviceThread, Failure, Limit};
 use crate::engine::{HELLO_TIMEOUT, OFFER_ANSWER_MARGIN, Result};
 pub(crate) use loopback::loopback;
 pub(crate) use session::AudioSession;

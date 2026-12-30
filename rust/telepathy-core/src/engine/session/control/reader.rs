@@ -1,7 +1,7 @@
 //! Reads the control stream in the order the peer wrote it.
 
 use crate::engine::Result;
-use crate::engine::messages::ProtocolMessage;
+use crate::engine::session::messages::ProtocolMessage;
 use crate::engine::session::{control_codec, read_message};
 use iroh::endpoint::RecvStream;
 use std::collections::VecDeque;

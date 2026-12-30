@@ -12,7 +12,7 @@ use crate::engine::call::slot::CallId;
 use crate::engine::directory::RoomSessions;
 use crate::engine::error::Error;
 use crate::engine::frontend_events::FrontendEvents;
-use crate::engine::media::{CapturePlan, audio::AudioDevices};
+use crate::engine::media::{CapturePlan, devices::AudioDevices};
 use crate::engine::runtime::JoinHandle;
 use std::sync::Arc;
 use std::time::Duration;

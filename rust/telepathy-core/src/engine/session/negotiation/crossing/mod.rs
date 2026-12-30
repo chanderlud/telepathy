@@ -1,7 +1,7 @@
 //! What a session does with an offer from the peer while it has a call of its own with
 //! that peer.
 
-use crate::engine::messages::{ProtocolMessage, RejectReason};
+use crate::engine::session::messages::{ProtocolMessage, RejectReason};
 use std::collections::VecDeque;
 
 /// The call an offer asks for. A room generation is local to its client, so rooms are

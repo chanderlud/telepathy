@@ -17,7 +17,7 @@ use std::time::Duration;
 use tokio::time::timeout;
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 
-/// The session protocol identifier (`ALPN` in `internal.rs`).
+/// The session protocol identifier (`ALPN` in `engine/mod.rs`).
 pub(crate) const SESSION_ALPN: &[u8] = b"telepathy/session/3";
 
 const CONTROL_KEEP_ALIVE: u32 = 6;

@@ -1,9 +1,8 @@
-pub(crate) mod audio;
 pub(crate) mod call_audio;
 mod capture_plan;
 pub(crate) mod connections;
 mod controls;
-mod device_thread;
+pub(crate) mod devices;
 pub(crate) mod statistics;
 
 pub(crate) use capture_plan::{CapturePlan, CodecOptions, EarlyCallState};

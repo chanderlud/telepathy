@@ -1,5 +1,5 @@
 use super::*;
-use crate::engine::messages::{AudioHeader, GoodbyeReason};
+use crate::engine::session::messages::{AudioHeader, GoodbyeReason};
 
 const OWN_OFFER: u64 = 0x51a7_3c09_e4d2_66b1;
 const EARLIER_OWN_OFFER: u64 = 0x0c44_91fe_7a30_15d8;

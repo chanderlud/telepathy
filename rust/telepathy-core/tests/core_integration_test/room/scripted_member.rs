@@ -3,7 +3,7 @@ use iroh::PublicKey;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// The room hash the app sends for `members` (`room_hash` in
-/// `room/registry.rs`).
+/// `room/registry/mod.rs`).
 pub(super) fn room_hash(members: &[PublicKey]) -> u64 {
     members.iter().fold(0, |hash, member| {
         let mut hasher = DefaultHasher::new();

@@ -1,4 +1,4 @@
-use crate::engine::messages::{AudioHeader, ProtocolMessage};
+use crate::engine::session::messages::{AudioHeader, ProtocolMessage};
 use iroh::PublicKey;
 use std::sync::Arc;
 use telepathy_audio::RnnModel;

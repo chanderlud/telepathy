@@ -6,7 +6,7 @@ use crate::engine::call::slot::CallId;
 #[cfg(not(target_family = "wasm"))]
 use crate::engine::error::AudioStreamDirection;
 use crate::engine::media::{CapturePlan, CodecOptions};
-use crate::engine::messages::AudioHeader;
+use crate::engine::session::messages::AudioHeader;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use telepathy_audio::devices::AudioHost;

@@ -7,7 +7,7 @@ mod pending_join;
 use crate::engine::call::session_stopped_notice;
 use crate::engine::call::slot::{CallId, CallSlot, EndNotice};
 use crate::engine::media::CapturePlan;
-use crate::engine::messages::RoomMessage;
+use crate::engine::session::messages::RoomMessage;
 use iroh::PublicKey;
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};

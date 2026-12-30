@@ -7,8 +7,8 @@ use super::negotiation::{
 use crate::engine::call::slot::{CallId, CallSlot};
 use crate::engine::directory::{DirectoryHandle, Rearm};
 use crate::engine::error::peer_goodbye_reason_message;
-use crate::engine::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::engine::session::Sessions;
+use crate::engine::session::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::engine::session::{ControlReader, ControlWriter, SessionState};
 use crate::engine::{HELLO_TIMEOUT, KEEP_ALIVE, MAX_RINGTONE_LENGTH, OFFER_ANSWER_MARGIN, Result};
 use crate::types::Contact;
@@ -468,7 +468,7 @@ pub(in crate::engine::session) fn ringtone_is_within_limit(ringtone: &Option<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::messages::AudioHeader;
+    use crate::engine::session::messages::AudioHeader;
     use speedy::{Readable, Writable};
 
     #[test]

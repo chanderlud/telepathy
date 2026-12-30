@@ -7,8 +7,8 @@ mod worker;
 
 use crate::engine::Result;
 use crate::engine::call::port::VideoCommand;
-use crate::engine::messages::ProtocolMessage;
 use crate::engine::session::ControlWriter;
+use crate::engine::session::messages::ProtocolMessage;
 use crate::engine::video::platform::PlaybackConfig;
 pub(in crate::engine) use crate::engine::video::sessions::session_video;
 use crate::engine::video::transport::{InboundStream, InboundStreams};

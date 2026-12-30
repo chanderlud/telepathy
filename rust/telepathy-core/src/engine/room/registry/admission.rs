@@ -1,7 +1,7 @@
 use super::{RoomIdentity, RoomRegistry, live_room};
 use crate::engine::Result;
 use crate::engine::media::CapturePlan;
-use crate::engine::messages::RoomMessage;
+use crate::engine::session::messages::RoomMessage;
 use iroh::PublicKey;
 use std::sync::Arc;
 use tokio::select;

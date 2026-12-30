@@ -4,7 +4,7 @@ use crate::engine::call::slot::{CallId, CallSlotLease, Exclusive};
 use crate::engine::error::ErrorKind;
 use crate::engine::frontend_events::FrontendEvents;
 use crate::engine::media::EarlyCallState;
-use crate::engine::media::audio::AudioDevices;
+use crate::engine::media::devices::AudioDevices;
 use futures_util::FutureExt;
 use iroh::PublicKey;
 use std::sync::Arc;

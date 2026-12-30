@@ -1,9 +1,9 @@
 use super::{CallVideo, PendingOffer};
 use crate::engine::Result;
 use crate::engine::call::port::VideoCommand;
-use crate::engine::messages::ProtocolMessage;
 use crate::engine::runtime::spawn_task;
 use crate::engine::session::ControlWriter;
+use crate::engine::session::messages::ProtocolMessage;
 use crate::engine::video::{VIDEO_NEGOTIATION_TIMEOUT, VideoControl};
 use crate::types::{
     VideoSessionIdentity, VideoStartOutcome, VideoStopOutcome, VideoTerminalReason,

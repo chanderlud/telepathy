@@ -10,6 +10,6 @@ mod shares;
 mod unreadable_controls;
 mod workers;
 
+pub(in crate::engine) use coordinator::display;
 #[cfg(feature = "native")]
 pub(in crate::engine) use coordinator::from_newer_peer;
-pub(in crate::engine) use coordinator::{display, iroh_pair};

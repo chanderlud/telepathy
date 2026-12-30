@@ -2,7 +2,7 @@
 
 use super::scripted_call::{ACCEPTED_OFFER, DirectCall, hello, video_control, write_message};
 use crate::engine::call::port::CALL_CHAT_CAPACITY;
-use crate::engine::messages::{GoodbyeReason, ProtocolMessage};
+use crate::engine::session::messages::{GoodbyeReason, ProtocolMessage};
 use crate::engine::video::call::tests::{display, from_newer_peer};
 use crate::engine::video::{VideoControl, VideoMessage, VideoRejectReason, VideoSessionId};
 use bytes::Bytes;

@@ -1,4 +1,4 @@
-use crate::engine::messages::Attachment;
+use crate::engine::session::messages::Attachment;
 use chrono::{DateTime, Local, SecondsFormat, Utc};
 use iroh::PublicKey;
 use serde::{Serialize, Serializer};

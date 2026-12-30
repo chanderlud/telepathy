@@ -5,7 +5,7 @@ use crate::engine::call::slot::CallSlot;
 use crate::engine::call::slot::{CallId, CallSlotState};
 use crate::engine::directory::CurrentDirectory;
 use crate::engine::error::{Error, ErrorKind};
-use crate::engine::messages::{Attachment, ProtocolMessage};
+use crate::engine::session::messages::{Attachment, ProtocolMessage};
 use crate::engine::video::VideoMediaDescriptor;
 use crate::types::{RecordingConfig, VideoSessionId, VideoStartOutcome, VideoStopOutcome};
 use iroh::PublicKey;

@@ -5,10 +5,10 @@ use crate::engine::Result;
 use crate::engine::call::slot::CallId;
 use crate::engine::error::{AudioStreamError, Error};
 use crate::engine::frontend_events::FrontendEvents;
-use crate::engine::media::audio::{
+use crate::engine::media::connections::{ConstConnection, audio_input, audio_output};
+use crate::engine::media::devices::{
     AudioDevices, AudioSession, InputHelper, OutputHelper, loopback,
 };
-use crate::engine::media::connections::{ConstConnection, audio_input, audio_output};
 use crate::engine::media::statistics::{StatisticsReporter, statistics_collector};
 use crate::engine::media::{EarlyCallState, StatisticsCollectorState};
 use crate::engine::runtime::{JoinHandle, spawn_task};

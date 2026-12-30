@@ -1,7 +1,7 @@
 use super::audio;
 use crate::engine::media::connections::audio_output;
 use crate::engine::media::connections::packet::{HEADER_SIZE, KEEP_ALIVE_TAG, prepare_packet};
-use crate::engine::video::call::tests::iroh_pair;
+use crate::engine::tests::iroh_pair;
 use bytes::Bytes;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};

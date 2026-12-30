@@ -34,7 +34,7 @@ const STALLING_WINDOW: u32 = 4;
 const OPEN_WINDOW: u32 = 64 * 1024;
 
 /// How long the caller waits for an answer (`HELLO_TIMEOUT` and `OFFER_ANSWER_MARGIN`
-/// in `internal.rs`), and a little more.
+/// in `engine/mod.rs`), and a little more.
 const PAST_THE_OFFER_WINDOW: Duration = Duration::from_millis(12_500);
 
 /// Bound on anything the client does without waiting for the peer.

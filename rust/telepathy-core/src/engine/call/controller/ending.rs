@@ -3,7 +3,7 @@
 use crate::engine::Result;
 use crate::engine::directory::{DirectoryHandle, SessionRelation};
 use crate::engine::error::{CallEndMessage, Error, ErrorKind};
-use crate::engine::messages::{GoodbyeReason, ProtocolMessage};
+use crate::engine::session::messages::{GoodbyeReason, ProtocolMessage};
 use crate::engine::session::{SessionIo, SessionState};
 use iroh::PublicKey;
 use tracing::{error, info};

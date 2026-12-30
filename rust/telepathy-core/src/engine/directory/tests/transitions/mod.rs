@@ -11,7 +11,7 @@ use crate::engine::directory::sessions::candidates::PendingSessionCandidateLease
 use crate::engine::directory::{Admission, CallStart, DirectoryState, IncomingReservation};
 use crate::engine::frontend_events::FrontendEvents;
 use crate::engine::media::AudioControls;
-use crate::engine::media::audio::StagedCallInput;
+use crate::engine::media::devices::StagedCallInput;
 use crate::engine::session::SessionState;
 use iroh::PublicKey;
 use std::future::Future;

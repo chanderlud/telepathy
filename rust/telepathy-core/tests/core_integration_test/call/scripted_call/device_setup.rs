@@ -115,7 +115,7 @@ async fn another_offer_is_refused_while_the_accepted_call_still_connects() {
 /// session waits for it.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_offer_that_waits_too_long_for_the_replaced_sessions_call_hears_busy() {
-    /// `SUPERSEDED_CALL_RELEASE_TIMEOUT` in `session/negotiation/incoming.rs`.
+    /// `SUPERSEDED_CALL_RELEASE_TIMEOUT` in `session/negotiation/incoming/claim.rs`.
     const RELEASE_WAIT: Duration = Duration::from_secs(2);
     let closing = OutputOpenGate::default();
     let mut call =

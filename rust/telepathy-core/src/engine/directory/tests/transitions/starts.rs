@@ -4,7 +4,7 @@ use crate::engine::directory::tests::{OFFER, notice};
 use crate::engine::directory::{
     CallStart, DirectoryState, IncomingReservation, Rearm, SessionRelation,
 };
-use crate::engine::media::audio::StagedCallInput;
+use crate::engine::media::devices::StagedCallInput;
 use futures_util::FutureExt;
 use iroh::SecretKey;
 

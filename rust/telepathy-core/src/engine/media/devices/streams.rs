@@ -6,7 +6,7 @@ use super::{ANSWER_LIMIT, AudioDevices, device_failure};
 use crate::engine::Result;
 use crate::engine::call::slot::CallId;
 use crate::engine::error::{AudioStreamDirection, AudioStreamError};
-use crate::engine::media::device_thread::DeviceStream;
+use crate::engine::media::devices::thread::DeviceStream;
 use crate::engine::media::{CapturePlan, CodecOptions, StatisticsCollectorState};
 use bytes::Bytes;
 use iroh::PublicKey;

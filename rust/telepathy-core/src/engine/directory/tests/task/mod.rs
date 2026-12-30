@@ -7,7 +7,7 @@ mod mailbox;
 use super::{OFFER, session};
 use crate::engine::call::slot::{CallId, CallSlot, IncomingClaim, PromptOffer};
 use crate::engine::directory::{Admission, CallStart, DirectoryHandle, IncomingReservation};
-use crate::engine::media::audio::StagedCallInput;
+use crate::engine::media::devices::StagedCallInput;
 use crate::engine::session::SessionState;
 use iroh::PublicKey;
 use std::future::Future;

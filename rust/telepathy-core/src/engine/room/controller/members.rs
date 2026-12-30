@@ -6,10 +6,12 @@ use crate::engine::Result;
 use crate::engine::error::{AudioStreamError, CallEndMessage};
 use crate::engine::media::EarlyCallState;
 use crate::engine::media::connections::audio_output;
-use crate::engine::media::{StatisticsCollectorState, audio::OutputHelper};
-use crate::engine::messages::{GoodbyeReason, RoomControl, RoomJoinAdmission, RoomMessage};
+use crate::engine::media::{StatisticsCollectorState, devices::OutputHelper};
 use crate::engine::room::RoomController;
 use crate::engine::runtime::spawn_task;
+use crate::engine::session::messages::{
+    GoodbyeReason, RoomControl, RoomJoinAdmission, RoomMessage,
+};
 use crate::types::CallState;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;

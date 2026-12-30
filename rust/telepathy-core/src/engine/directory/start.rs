@@ -1,6 +1,6 @@
 use super::{DirectoryHandle, DirectoryState};
 use crate::engine::call::slot::{CallId, StartedCall};
-use crate::engine::media::audio::StagedCallInput;
+use crate::engine::media::devices::StagedCallInput;
 use iroh::PublicKey;
 use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;

@@ -3,7 +3,7 @@
 use super::scripted_call::{DirectCall, write_message};
 use crate::engine::call::slot::CallSlotState;
 use crate::engine::error::ErrorKind;
-use crate::engine::messages::ProtocolMessage;
+use crate::engine::session::messages::ProtocolMessage;
 use crate::engine::session::read_message;
 use crate::engine::video::call::prepare_video_start;
 use crate::engine::video::call::tests::display;

@@ -1,6 +1,6 @@
 use super::*;
-use crate::engine::messages::AudioHeader;
-use crate::engine::video::call::tests::iroh_pair;
+use crate::engine::session::messages::AudioHeader;
+use crate::engine::tests::iroh_pair;
 use futures_util::poll;
 use std::pin::pin;
 use tokio::io::{AsyncReadExt, duplex};

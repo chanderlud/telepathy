@@ -3,7 +3,7 @@ use crate::engine::Result;
 use crate::engine::call::slot::{CallId, Exclusive};
 use crate::engine::error::ErrorKind;
 use crate::engine::media::CapturePlan;
-use crate::engine::messages::RoomMessage;
+use crate::engine::session::messages::RoomMessage;
 use iroh::PublicKey;
 use std::collections::HashSet;
 use std::sync::{Arc, atomic::Ordering::Relaxed};

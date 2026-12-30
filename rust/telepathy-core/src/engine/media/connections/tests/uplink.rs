@@ -4,7 +4,7 @@ use crate::engine::media::connections::packet::{KEEP_ALIVE_TAG, prepare_packet};
 use crate::engine::media::connections::{
     ConstConnection, DynamicConnection, SharedConnections, TelepathyConnection, audio_input,
 };
-use crate::engine::video::call::tests::iroh_pair;
+use crate::engine::tests::iroh_pair;
 use bytes::Bytes;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};

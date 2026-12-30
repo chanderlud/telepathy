@@ -5,8 +5,8 @@ use room::Room;
 pub(in crate::engine::room) use room::{Member, handle};
 pub(in crate::engine::room) use studio::Studio;
 
-use crate::engine::messages::{GoodbyeReason, RoomControl, RoomJoinAdmission};
 use crate::engine::room::timeout;
+use crate::engine::session::messages::{GoodbyeReason, RoomControl, RoomJoinAdmission};
 use crate::types::CallState;
 use iroh::endpoint::VarInt;
 use std::sync::atomic::Ordering::Relaxed;

@@ -65,7 +65,7 @@ fn a_chat_message_shows_local_time_and_is_exported_in_utc() {
         text: "Probe um sechs".into(),
         receiver: super::SecretKey::generate().public(),
         timestamp: evening,
-        attachments: vec![crate::engine::messages::Attachment {
+        attachments: vec![crate::engine::session::messages::Attachment {
             name: "Partitur.pdf".into(),
             data: vec![1, 2, 3],
         }],
@@ -146,7 +146,7 @@ fn clearing_attachments_frees_their_memory() {
         text: "Partitur".into(),
         receiver: super::SecretKey::generate().public(),
         timestamp: chrono::Local::now(),
-        attachments: vec![crate::engine::messages::Attachment {
+        attachments: vec![crate::engine::session::messages::Attachment {
             name: "clip.bin".into(),
             data: vec![0xa5; 1024 * 1024],
         }],

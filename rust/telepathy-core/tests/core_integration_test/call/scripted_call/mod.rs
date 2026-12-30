@@ -31,7 +31,7 @@ use telepathy_core::types::{CallState, CodecConfig, Contact, SessionStatus};
 use tokio::time::{Instant, sleep};
 
 /// How long an acceptance can be carried to a replacement session
-/// (`HELLO_TIMEOUT` in `internal.rs`).
+/// (`HELLO_TIMEOUT` in `engine/mod.rs`).
 const ACCEPTANCE_WINDOW: Duration = Duration::from_secs(10);
 
 /// Tags of `GoodbyeReason`.

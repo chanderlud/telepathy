@@ -31,10 +31,10 @@ use telepathy_core::types::{CallState, CodecConfig, Contact, SessionStatus};
 use tokio::time::{Instant, sleep};
 
 /// The callee's window for an offer, from the moment it first receives the
-/// `Hello` (`HELLO_TIMEOUT` in `internal.rs`).
+/// `Hello` (`HELLO_TIMEOUT` in `engine/mod.rs`).
 const CALLEE_OFFER_WINDOW: Duration = Duration::from_secs(10);
 
-/// `HELLO_TIMEOUT` in `internal.rs`.
+/// `HELLO_TIMEOUT` in `engine/mod.rs`.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How much longer than the callee the caller waits, so expiry is normally

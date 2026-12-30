@@ -1,7 +1,7 @@
 mod audio_stream;
 mod call_end;
 
-pub use crate::engine::messages::GoodbyeReason;
+pub use crate::engine::session::messages::GoodbyeReason;
 pub(crate) use audio_stream::AudioStreamDirection;
 pub use audio_stream::AudioStreamError;
 #[cfg(target_family = "wasm")]

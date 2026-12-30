@@ -1,6 +1,6 @@
 use super::*;
 use crate::engine::session::state::tests::session;
-use crate::engine::video::call::tests::iroh_pair;
+use crate::engine::tests::iroh_pair;
 use iroh::RelayUrl;
 
 /// The handshake has gone over the only path of a loopback connection.

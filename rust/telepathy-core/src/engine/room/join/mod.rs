@@ -4,7 +4,7 @@ use crate::engine::Result;
 use crate::engine::directory::RoomSessions;
 use crate::engine::error::ErrorKind;
 use crate::engine::frontend_events::FrontendEvents;
-use crate::engine::media::audio::AudioDevices;
+use crate::engine::media::devices::AudioDevices;
 use crate::engine::runtime::{JoinHandle, RuntimeIntent, spawn_task};
 use futures_util::FutureExt;
 use iroh::PublicKey;
