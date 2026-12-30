@@ -80,7 +80,7 @@ impl ControllerFactory for RelayWindowFactory {
                 sound_limit: AtomicUsize::new(usize::MAX),
             }),
             intervals_from: self.created_at,
-            interval: 0,
+            interval: adjustment_interval(self.created_at, now),
             rtt_sum: Duration::ZERO,
             rtt_samples: 0,
             acked_bytes: 0,
@@ -136,16 +136,17 @@ impl RelayWindow {
         self.rtt_sum += rtt;
         self.rtt_samples += 1;
         self.acked_bytes += bytes;
-        let elapsed = now.saturating_duration_since(self.intervals_from);
-        let interval = elapsed.as_nanos() / ADJUSTMENT_INTERVAL.as_nanos();
+        let interval = adjustment_interval(self.intervals_from, now);
         if interval == self.interval {
             return;
         }
+        // Intervals without an acknowledgement have passed unseen.
+        let intervals = interval.saturating_sub(self.interval).max(1);
         self.interval = interval;
         let mean_rtt = self.rtt_sum / self.rtt_samples;
         self.rtt_sum = Duration::ZERO;
         self.rtt_samples = 0;
-        let acked = std::mem::take(&mut self.acked_bytes) as f64;
+        let acked = std::mem::take(&mut self.acked_bytes) as f64 / intervals as f64;
         let average = self.bytes_per_interval.unwrap_or(acked);
         let bytes_per_interval = average + (acked - average) / 4.0;
         self.bytes_per_interval = Some(bytes_per_interval);
@@ -156,9 +157,9 @@ impl RelayWindow {
             self.limit = None;
         }
         let sound_limit = self.limit.map_or(usize::MAX, |_| {
-            let intervals = MAX_SOUND_WAIT.as_secs_f64() / ADJUSTMENT_INTERVAL.as_secs_f64();
+            let wait = MAX_SOUND_WAIT.as_secs_f64() / ADJUSTMENT_INTERVAL.as_secs_f64();
             // Less than a packet would leave packets half empty.
-            ((bytes_per_interval * intervals) as usize).max(self.mtu as usize)
+            ((bytes_per_interval * wait) as usize).max(self.mtu as usize)
         });
         self.path.sound_limit.store(sound_limit, Relaxed);
     }
@@ -288,6 +289,12 @@ impl SoundBacklog {
         // The connection can have changed to a direct path since the lookup.
         waiting > limit && relay_in_use(connection).is_some()
     }
+}
+
+/// The number of the adjustment interval that `now` is in.
+fn adjustment_interval(intervals_from: Instant, now: Instant) -> u128 {
+    let elapsed = now.saturating_duration_since(intervals_from);
+    elapsed.as_nanos() / ADJUSTMENT_INTERVAL.as_nanos()
 }
 
 /// Tells the congestion controller of a path that it leads through a relay, which the
@@ -482,6 +489,39 @@ mod tests {
             path.interval(&[BASE]);
         }
         assert_eq!(path.sound_limit(), usize::from(MTU));
+    }
+
+    #[test]
+    fn intervals_without_an_acknowledgement_do_not_let_more_sound_wait() {
+        let mut path = TestPath::new(true, true);
+        for _ in 0..12 {
+            path.interval(&[BASE * 20; 8]);
+        }
+        // Twice as many packets as usual, but the last of them comes four intervals later.
+        let now = path.interval_start + Duration::from_millis(1);
+        for _ in 0..15 {
+            path.window.observe_round_trip(now, now - BASE * 20, 1000);
+        }
+        path.interval_start += ADJUSTMENT_INTERVAL * 3;
+        path.interval(&[BASE * 20]);
+        assert!(path.sound_limit() <= 4000, "{}", path.sound_limit());
+    }
+
+    /// The endpoint has run for an hour, which says nothing of the path's rate.
+    #[test]
+    fn a_new_connection_starts_with_the_rate_of_its_first_interval() {
+        let factory = factory(true);
+        let now = factory.created_at + Duration::from_secs(3600);
+        let controller = factory.clone().build(now, MTU);
+        let window = *controller.into_any().downcast::<RelayWindow>().unwrap();
+        window.path.relayed.store(true, Relaxed);
+        let mut path = TestPath {
+            window,
+            interval_start: now,
+        };
+        path.window.observe_round_trip(now, now - BASE, 0);
+        path.interval(&[BASE * 20; 8]);
+        assert_eq!(path.sound_limit(), 4000);
     }
 
     /// Three members behind one relay that reads 50 kB/s, in a burst every 100 ms. Each has
