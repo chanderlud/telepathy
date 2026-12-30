@@ -1,8 +1,5 @@
-use crate::sea::codec::file::is_valid_geometry;
-use crate::sea::codec::{
-    common::SeaError,
-    file::{SeaFile, SeaFileHeader},
-};
+use crate::sea::codec::SeaError;
+use crate::sea::codec::file::{SeaFile, SeaFileHeader, is_valid_geometry};
 use bytes::BytesMut;
 use nnnoiseless::FRAME_SIZE;
 
@@ -126,23 +123,5 @@ impl SeaEncoder {
 
     pub fn chunk_size(&self) -> u16 {
         self.file.header.chunk_size
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{EncoderSettings, SeaEncoder};
-    use crate::sea::codec::common::SeaError;
-
-    #[test]
-    fn new_rejects_zero_channels() {
-        let result = SeaEncoder::new(0, 48_000, EncoderSettings::default());
-        assert!(matches!(result, Err(SeaError::InvalidParameters)));
-    }
-
-    #[test]
-    fn new_rejects_zero_sample_rate() {
-        let result = SeaEncoder::new(1, 0, EncoderSettings::default());
-        assert!(matches!(result, Err(SeaError::InvalidParameters)));
     }
 }

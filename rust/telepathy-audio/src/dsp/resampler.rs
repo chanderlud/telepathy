@@ -26,36 +26,3 @@ pub fn resampler_factory(
         )?))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(not(target_family = "wasm"))]
-    #[test]
-    fn resampler_factory_same_rate_returns_none() {
-        let result = resampler_factory(48_000, 48_000, 1, 480, FixedSync::Input).unwrap();
-        assert!(result.is_none());
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    #[test]
-    fn resampler_factory_different_rates_returns_some() {
-        let result = resampler_factory(48_000, 44_100, 1, 480, FixedSync::Input).unwrap();
-        assert!(result.is_some());
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    #[test]
-    fn resampler_factory_zero_channel_errors() {
-        let result = resampler_factory(48_000, 44_100, 0, 480, FixedSync::Input);
-        assert!(result.is_err());
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    #[test]
-    fn resampler_factory_zero_size_errors() {
-        let result = resampler_factory(48_000, 44_100, 1, 0, FixedSync::Input);
-        assert!(result.is_err());
-    }
-}

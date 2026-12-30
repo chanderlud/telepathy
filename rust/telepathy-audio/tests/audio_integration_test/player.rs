@@ -1,6 +1,6 @@
 //! Sounds on a scripted device, from the start of the stream to its end.
 
-use crate::scripted_device::{Failure, ScriptedDevice};
+use crate::doubles::{Failure, ScriptedDevice};
 use cpal::{DeviceId, SampleFormat};
 use std::sync::Arc;
 use std::time::Duration;

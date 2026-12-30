@@ -4,9 +4,7 @@ use super::streams::open_output_stream;
 use crate::devices::{AudioDeviceList, AudioHost, DeviceDirection, DeviceError, device_to_info};
 use crate::io::StreamErrorCallback;
 #[cfg(not(target_family = "wasm"))]
-use crate::io::input::RingBufferSender;
-#[cfg(not(target_family = "wasm"))]
-use crate::processor::{AudioInput, RingBufferInput};
+use crate::processor::{AudioInput, RingBufferInput, RingBufferSender};
 use crate::processor::{AudioOutput, RingBufferOutput, ring_frames};
 use cpal::traits::{DeviceTrait, HostTrait};
 use cpal::{Device, DeviceId, Stream};

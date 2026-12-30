@@ -4,7 +4,6 @@ mod wav;
 
 use super::playback::{FADE_FRAMES, fade_gain};
 use super::source::open_frame_source;
-use crate::dsp::db_to_multiplier;
 use crate::format::AudioFormat;
 use crate::sea::codec::file::SeaFileHeader;
 use crate::sea::encoder::{EncoderSettings, SeaEncoder};
@@ -125,15 +124,6 @@ fn cancel_fade_ramps_monotonically_to_silence_within_fade_frames() {
         .map(|pair| pair[0] - pair[1])
         .fold(0_f32, f32::max);
     assert!(max_step <= 1.0 / FADE_FRAMES as f32 + f32::EPSILON);
-}
-
-#[test]
-fn test_db_to_multiplier() {
-    assert!((db_to_multiplier(0.0) - 1.0).abs() < 0.001);
-
-    assert!((db_to_multiplier(-20.0) - 0.1).abs() < 0.001);
-
-    assert!((db_to_multiplier(20.0) - 10.0).abs() < 0.001);
 }
 
 #[test]

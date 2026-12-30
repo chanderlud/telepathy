@@ -60,6 +60,47 @@ impl AudioInput for RingBufferInput {
     }
 }
 
+/// Feeds the input ring from the device callback without taking a lock. Dropping
+/// it ends the stream.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) struct RingBufferSender {
+    producer: Option<rtrb::Producer<f32>>,
+    notify: Arc<Condvar>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl RingBufferSender {
+    pub(crate) fn new(producer: rtrb::Producer<f32>, notify: Arc<Condvar>) -> Self {
+        Self {
+            producer: Some(producer),
+            notify,
+        }
+    }
+
+    /// Writes as many of the `len` samples as fit in the ring and wakes the reader. The
+    /// rest are dropped.
+    pub(crate) fn write(&mut self, len: usize, samples: impl Iterator<Item = f32>) {
+        let Some(producer) = self.producer.as_mut() else {
+            return;
+        };
+        let Ok(chunk) = producer.write_chunk_uninit(len.min(producer.slots())) else {
+            return;
+        };
+        chunk.fill_from_iter(samples);
+        self.notify.notify_one();
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Drop for RingBufferSender {
+    fn drop(&mut self) {
+        // Abandon first, then notify: a reader woken in between would
+        // otherwise see a live producer and park again (audio-1).
+        drop(self.producer.take());
+        self.notify.notify_one();
+    }
+}
+
 /// Writes to a ring that the device callback drains. Samples that do not fit are
 /// dropped, because waiting for room would add latency.
 pub struct RingBufferOutput {

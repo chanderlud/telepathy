@@ -5,8 +5,10 @@ mod input;
 mod output;
 mod ring_buffer;
 
-pub use input::{InputProcessorState, input_processor};
+pub use input::{InputProcessorState, MINIMUM_SILENCE_LENGTH, input_processor};
 pub use output::{OutputProcessorState, output_processor};
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use ring_buffer::RingBufferSender;
 pub(crate) use ring_buffer::ring_frames;
 pub use ring_buffer::{RingBufferInput, RingBufferOutput};
 

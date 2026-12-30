@@ -1,5 +1,4 @@
 use super::{AudioInput, NETWORK_FRAME};
-use crate::constants::MINIMUM_SILENCE_LENGTH;
 use crate::dsp::{calculate_rms, f32_to_i16, resampler_factory, scale_to_i16_range};
 use crate::error::{ChannelError, Error};
 use crate::io::ProcessorEnd;
@@ -13,6 +12,10 @@ use rubato::{FixedSync, Resampler};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use tracing::warn;
+
+/// Consecutive silent frames that are still sent before silence is dropped. They
+/// last 400 ms at 48 kHz, so that pauses inside speech are not cut.
+pub const MINIMUM_SILENCE_LENGTH: u16 = 40;
 
 /// Largest captured sample magnitude that is passed on, 24 dB above full scale.
 const MAX_CAPTURED_SAMPLE: f32 = 16.0;

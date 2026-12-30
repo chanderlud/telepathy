@@ -1,11 +1,10 @@
 //! Opens streams on a cpal device, in whichever sample format the device uses.
 
 use super::{DeviceDirection, DeviceError};
-use crate::constants::TRANSITION_LENGTH;
 use crate::dsp::{hann_fade_in, hann_fade_out};
 use crate::io::StreamErrorCallback;
 #[cfg(not(target_family = "wasm"))]
-use crate::io::input::RingBufferSender;
+use crate::processor::RingBufferSender;
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{
     Device, FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig,
@@ -36,6 +35,10 @@ macro_rules! build_for_format {
         }
     };
 }
+
+/// Samples in the fade that hides the click when an output stream runs dry or
+/// recovers, 1 ms at 48 kHz.
+const TRANSITION_LENGTH: usize = 48;
 
 /// Starts to capture into `sender`.
 #[cfg(not(target_family = "wasm"))]
