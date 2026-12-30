@@ -16,12 +16,14 @@ abstract final class TpIcons {
   static const String dropdownUp = 'assets/icons/DropdownUp.svg';
   static const String edit = 'assets/icons/Edit.svg';
   static const String errorCircle = 'assets/icons/ErrorCircle.svg';
+  static const String externalLink = screenshare;
   static const String file = 'assets/icons/File.svg';
   static const String group = 'assets/icons/Group.svg';
   static const String hamburgerClosed = 'assets/icons/HamburgerClosed.svg';
   static const String hamburgerOpened = 'assets/icons/HamburgerOpened.svg';
   static const String image = 'assets/icons/Image.svg';
   static const String latency = 'assets/icons/Latency.svg';
+  static const String mail = 'assets/icons/Mail.svg';
   static const String microphone = 'assets/icons/Microphone.svg';
   static const String microphoneOff = 'assets/icons/MicrophoneOff.svg';
   static const String more = 'assets/icons/More.svg';

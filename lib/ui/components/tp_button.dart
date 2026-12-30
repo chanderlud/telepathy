@@ -33,6 +33,7 @@ class TpButton extends StatelessWidget {
     this.variant = TpButtonVariant.primary,
     this.width,
     this.height,
+    this.expand = false,
     this.density,
     this.disabledColor,
     this.icon,
@@ -51,6 +52,9 @@ class TpButton extends StatelessWidget {
   final TpButtonVariant variant;
   final double? width;
   final double? height;
+
+  /// Fill the available width, including inside a padded touch target.
+  final bool expand;
 
   /// Defaults to [TpDensity.platformDefault].
   final TpDensity? density;
@@ -148,7 +152,7 @@ class TpButton extends StatelessWidget {
             decoration: decoration,
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                minWidth: math.max(0, 64 + adjust),
+                minWidth: expand ? double.infinity : math.max(0, 64 + adjust),
                 minHeight: math.max(0, 40 + adjust),
               ),
               child: Padding(

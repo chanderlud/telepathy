@@ -72,7 +72,13 @@ class WebApp:
 
     @classmethod
     async def launch(
-        cls, name: str, context: BrowserContext, url: str, settings: dict[str, object]
+        cls,
+        name: str,
+        context: BrowserContext,
+        url: str,
+        settings: dict[str, object],
+        *,
+        first_launch: bool,
     ) -> "WebApp":
         # Seed settings only on the first load of this profile.
         await context.add_init_script(
@@ -85,12 +91,19 @@ class WebApp:
         page = await context.new_page()
         app = cls(name, context, page)
         await page.goto(url)
-        # Flutter builds its accessibility tree only once a user asks for it.
-        placeholder = page.locator("flt-semantics-placeholder")
-        await placeholder.wait_for(state="attached", timeout=APP_START_TIMEOUT_MS)
-        await placeholder.evaluate("element => element.click()")
+        await app.enable_semantics()
+        if first_launch:
+            await page.get_by_role("button", name="Agree and continue").click(
+                timeout=APP_START_TIMEOUT_MS
+            )
         await app.wait_for_manager_active()
         return app
+
+    async def enable_semantics(self) -> None:
+        # Flutter builds its accessibility tree only once a user asks for it.
+        placeholder = self.page.locator("flt-semantics-placeholder")
+        await placeholder.wait_for(state="attached", timeout=APP_START_TIMEOUT_MS)
+        await placeholder.evaluate("element => element.click()")
 
     async def wait_for_manager_active(self) -> None:
         await expect(self.page.get_by_role("img", name="Manager active icon")).to_be_visible(
