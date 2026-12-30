@@ -1,6 +1,6 @@
 ---
 name: system-tests
-description: Run and troubleshoot Telepathy's end-to-end system tests, which drive the CLI through network namespaces against Docker Compose relay and DNS services. Use when running the suite or when a runner fails to start. To diagnose a failed test from its debug.json, use system-test-artifact-analysis.
+description: Run and troubleshoot Telepathy's end-to-end system tests, which drive the CLI through network namespaces against Docker Compose relay and PKARR services. Use when running the suite or when a runner fails to start. To diagnose a failed test from its debug.json, use system-test-artifact-analysis.
 ---
 
 # System Tests

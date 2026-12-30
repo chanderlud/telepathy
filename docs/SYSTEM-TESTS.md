@@ -15,6 +15,10 @@ Both paths preserve nested client namespaces, veth pairs, forwarding rules,
 reachability probes, and `tc netem`. Both generate per-run relay certificates
 outside the checkout, capture Compose logs, and tear Compose down.
 
+`test_peer_lookup.py` records every packet of a client while it looks up a contact. It
+fails if the client asks a DNS server, or if a packet to anything but the relay and the
+PKARR server contains a Peer ID.
+
 Browser end-to-end tests share this Compose stack; see
 [BROWSER-TESTS.md](BROWSER-TESTS.md).
 
@@ -221,5 +225,6 @@ success.
   printed run directory. Do not replace it with host networking in local mode.
 - Compose startup failure: inspect `relay.log` and `dns.log`; check fixed ports
   `3340`, `3478`, `5300`, and `8080` and whether another run holds the lock.
+  `iroh-dns-server` needs its DNS port even though no test uses it.
 - Namespace forwarding failure: inspect live topology snapshots before cleanup;
   preserve `cleanup.json` semantics.

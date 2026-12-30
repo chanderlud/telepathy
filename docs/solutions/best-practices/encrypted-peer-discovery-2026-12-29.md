@@ -27,11 +27,14 @@ A self-hosted server must handle both PUT and GET at the configured path.
 
 - Run the [endpoint tests](../../../rust/telepathy-core/src/internal/runtime/endpoint/tests.rs)
   with `rtk cargo nextest run --manifest-path rust/Cargo.toml -p telepathy_core -E 'test(runtime::endpoint::tests)'`.
+- Run `system-tests/tests/test_peer_lookup.py` with the
+  [local system tests](../../SYSTEM-TESTS.md). It captures the packets of a CLI that looks
+  up a contact, also with the PKARR server unavailable.
 - For a device capture, use fresh test profiles. Start capturing before launch,
   connect to a saved contact, and join a Room with a different member. Confirm
   that the clients actually resolved those peers. Repeat with the discovery
   server unavailable and fresh IDs to avoid cached results.
 - Check for the raw public keys, hex IDs and z-base-32 IDs in plaintext,
   including DNS questions. DNS queries for server names are expected.
-  The [local system tests](../../SYSTEM-TESTS.md) intentionally use private HTTP
-  servers, so their traffic cannot demonstrate HTTPS confidentiality.
+  The system tests intentionally use private HTTP servers, so their traffic cannot
+  demonstrate HTTPS confidentiality.
