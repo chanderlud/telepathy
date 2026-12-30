@@ -100,7 +100,7 @@ adoption from being cancelled by a stale reaper.
   release (`release_if_match`) so a re-acquired slot is never clobbered.
 - Registry unit tests cover the park-replaces-park and `take_valid`
   invalidation branches (`park_replacing_previous_cancels_previous_prompt`,
-  `take_valid_*` in `core.rs`).
+  `take_valid_*`).
 
 ## Related Issues
 

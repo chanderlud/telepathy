@@ -11,8 +11,8 @@ symptoms:
 root_cause: async_timing
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/session/room_handshake.rs
-  - rust/telepathy-core/src/internal/room/controller.rs
+  - rust/telepathy-core/src/engine/session/room_handshake/mod.rs
+  - rust/telepathy-core/src/engine/room/controller/
 tags: [rooms, admission, cancellation, select]
 ---
 
@@ -42,4 +42,4 @@ Close the channel and read it again before giving up.
 - `session::room_handshake::tests::a_member_whose_session_stops_at_its_admission_leaves_the_room`
   plays the controller, so both events are ready when the handshake looks.
 - `session::room_handshake::tests::an_admission_that_races_with_the_end_of_a_session_is_refused_or_undone`
-- `room::tests::an_admission_that_nobody_takes_leaves_the_room_as_it_was`
+- `engine::room::controller::tests::an_admission_that_nobody_takes_leaves_the_room_as_it_was`

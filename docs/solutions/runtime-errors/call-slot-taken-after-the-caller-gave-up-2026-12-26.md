@@ -12,9 +12,9 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/call/slot.rs
-  - rust/telepathy-core/src/internal/directory/continuity.rs
-  - rust/telepathy-core/src/internal/frontend_events.rs
+  - rust/telepathy-core/src/engine/call/slot/
+  - rust/telepathy-core/src/engine/directory/offers/
+  - rust/telepathy-core/src/engine/frontend_events/mod.rs
 tags: [call-slot, offers, prompts, deadline, frontend-events]
 ---
 

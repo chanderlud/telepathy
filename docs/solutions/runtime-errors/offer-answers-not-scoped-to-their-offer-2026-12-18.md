@@ -34,7 +34,7 @@ ringing for ten seconds after the callee's prompt had closed.
 
 ## Fix
 
-The session protocol moved to `telepathy/session/3` (`ALPN` in `internal.rs`), and
+The session protocol moved to `telepathy/session/3` (`ALPN` in `engine/mod.rs`), and
 every message that answers or abandons an offer names it:
 
 - `HelloAck { audio_header, offer_id }`, `Reject { offer_id, reason }`,
@@ -62,7 +62,7 @@ Ship the app and the CLI together.
 
 ## Tests
 
-In `rust/telepathy-core/tests/core_integration_test/call/offer_protocol.rs`:
+In `rust/telepathy-core/tests/core_integration_test/call/offer_protocol/`:
 
 - `offer_protocol_late_answers_for_an_earlier_offer_leave_the_current_offer_ringing`
   (before the fix a stale `Reject` ended the live offer);

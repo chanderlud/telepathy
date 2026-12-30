@@ -80,11 +80,11 @@ several orderings where the offer was lost:
 
 ## Tests
 
-In `call/lifecycle.rs` unless noted, each built to force one ordering
+In `call/glare/winning_dial.rs` unless noted, each built to force one ordering
 deterministically:
 
 - `offer_protocol_caller_keeps_its_offer_until_a_slow_replacement_arrives` in
-  `call/offer_protocol.rs` (1)
+  `call/offer_protocol/` (1)
 - `accept_on_session_replaced_by_own_dial_answers_redriven_call` and
   `accept_on_session_replaced_by_caller_dial_answers_redriven_call` (2)
 - `caller_holds_hello_ack_while_its_winning_dial_connects` and

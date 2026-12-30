@@ -12,7 +12,7 @@ symptoms:
 root_cause: async_timing
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/room/join.rs
+  - rust/telepathy-core/src/engine/room/join/mod.rs
   - rust/telepathy-cli/src/runner/mod.rs
 tags: [shutdown, cancellation, join-handle, room-controller, cli, sigint]
 ---
@@ -49,7 +49,7 @@ SIGINT exits without waiting.
 
 ## Regression tests
 
-- `room_lifecycle::retried_shutdown_still_joins_a_room_controller_a_cancelled_shutdown_was_joining`
+- `room::ending::shutdown::retried_shutdown_still_joins_a_room_controller_a_cancelled_shutdown_was_joining`
   holds a room controller in `open_output`, drops the first shutdown once it
   logs `shutdown_joining_room_controllers`, and requires the retried shutdown
   to wait while the device is held and to return only after the slot is idle.

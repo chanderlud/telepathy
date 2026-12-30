@@ -23,7 +23,7 @@ Finding: [protocol_transport-3](../../findings/2026-12-01-core-race-hunt/protoco
 
 ## Problem
 
-`RoomConnectionRegistry` (`internal/connections.rs`) hands new room connections
+`RoomConnectionRegistry` (`engine/media/connections/room_uplink.rs`) hands new room connections
 to the shared audio uplink (`DynamicConnection`) and records removals as
 tombstones. The tombstones were `Connection::stable_id()` values kept in a
 `HashSet<usize>` for the life of the room. In noq, `stable_id()` is the heap

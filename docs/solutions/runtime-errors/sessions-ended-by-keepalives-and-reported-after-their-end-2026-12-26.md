@@ -12,10 +12,10 @@ symptoms:
 root_cause: async_timing
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/session/idle.rs
-  - rust/telepathy-core/src/internal/session/mod.rs
-  - rust/telepathy-core/src/internal/directory/mod.rs
-  - rust/telepathy-core/src/internal/room/registry.rs
+  - rust/telepathy-core/src/engine/session/idle.rs
+  - rust/telepathy-core/src/engine/session/state/
+  - rust/telepathy-core/src/engine/directory/current.rs
+  - rust/telepathy-core/src/engine/room/registry/
 tags: [sessions, keepalive, rooms, session-status, race]
 ---
 

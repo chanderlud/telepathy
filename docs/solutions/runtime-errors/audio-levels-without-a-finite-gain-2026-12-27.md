@@ -12,8 +12,8 @@ symptoms:
 root_cause: missing_validation
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/media/controls.rs
-  - rust/telepathy-audio/src/internal/utils.rs
+  - rust/telepathy-core/src/engine/media/controls/mod.rs
+  - rust/telepathy-audio/src/dsp/
   - rust/telepathy-audio/src/player/mod.rs
 tags: [audio, volume, decibel, nan, infinity, validation]
 ---

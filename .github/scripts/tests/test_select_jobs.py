@@ -93,7 +93,7 @@ class SelectionTest(unittest.TestCase):
         )
 
         self.assert_selects(
-            ["rust/telepathy-core/tests/core_integration_test/chat.rs"],
+            ["rust/telepathy-core/tests/core_integration_test/blocking.rs"],
             {"lint_rust", "test_rust"},
             set(),
         )
@@ -114,7 +114,7 @@ class SelectionTest(unittest.TestCase):
     def test_shared_and_unknown_paths_run_everything(self) -> None:
         for path in (
             "rust/telepathy-core/src/lib.rs",
-            "rust/telepathy-core/src/internal/tests/new.rs",
+            "rust/telepathy-core/src/engine/tests/new.rs",
             "rust/telepathy-audio/src/lib.rs",
             "rust/telepathy-new-crate/src/lib.rs",
             "rust/Cargo.lock",

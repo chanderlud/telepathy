@@ -13,9 +13,9 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/media/audio.rs
-  - rust/telepathy-core/src/internal/room/registry.rs
-  - rust/telepathy-audio/src/internal/thread.rs
+  - rust/telepathy-core/src/engine/media/devices/
+  - rust/telepathy-core/src/engine/room/registry/
+  - rust/telepathy-audio/src/platform/thread.rs
 tags: [audio, sample-rate, capture-plan, processor, rooms]
 ---
 

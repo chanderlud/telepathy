@@ -120,4 +120,4 @@ SYSTEM_TEST_ARTIFACTS_DIR="$HOME/.cache/telepathy-system-validation/replay-nodei
 - [Issue #91](https://github.com/chanderlud/telepathy/issues/91) and [issue #92](https://github.com/chanderlud/telepathy/issues/92) track follow-up product failures from this validation.
 - `system-tests/conftest.py` records each failed nodeid and its order seed.
 - `system-tests/harness/namespace_runner.py` records manifest evidence and classifies SIGINT as runner interruption.
-- `rust/telepathy-core/tests/core_integration_test/call/lifecycle.rs:2691-2747` and `rust/telepathy-core/tests/core_integration_test/session/lifecycle.rs:271-277` contain ignored real-path reproductions.
+- `rust/telepathy-core/tests/core_integration_test/call/glare/parked_prompt.rs` and `rust/telepathy-core/tests/core_integration_test/session/replacement.rs` contain ignored real-path reproductions.

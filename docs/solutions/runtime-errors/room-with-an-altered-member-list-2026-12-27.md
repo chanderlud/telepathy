@@ -11,9 +11,9 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/room/join.rs
-  - rust/telepathy-core/src/internal/room/registry.rs
-  - rust/telepathy-core/src/flutter/utils.rs
+  - rust/telepathy-core/src/engine/room/join/mod.rs
+  - rust/telepathy-core/src/engine/room/registry/
+  - rust/telepathy-core/src/flutter/peer_ids.rs
 tags: [rooms, room-hash, validation, telepathy-cli]
 ---
 
@@ -38,7 +38,7 @@ The app checks its input and removes repeats. `telepathy-cli` passes the list on
 
 ## Tests
 
-- `room::lifecycle::a_room_with_a_member_id_that_cannot_be_read_is_refused`
+- `room::members::limit::a_room_with_a_member_id_that_cannot_be_read_is_refused`
 - `room::registry::tests::a_member_listed_twice_does_not_change_the_room`
 - `room::registry::tests::the_hash_of_a_room_stays_what_other_versions_compute`
-- `flutter::utils::tests::a_saved_room_has_the_hash_of_the_room_that_is_joined`
+- `flutter::peer_ids::tests::a_saved_room_has_the_hash_of_the_room_that_is_joined`

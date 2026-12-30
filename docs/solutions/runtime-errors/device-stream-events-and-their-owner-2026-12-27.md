@@ -12,10 +12,10 @@ symptoms:
 root_cause: missing_validation
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-audio/src/error.rs
+  - rust/telepathy-audio/src/error/
   - rust/telepathy-audio/src/player/playback.rs
-  - rust/telepathy-core/src/internal/media/audio.rs
-  - rust/telepathy-core/src/internal/media/call_audio.rs
+  - rust/telepathy-core/src/engine/media/devices/
+  - rust/telepathy-core/src/engine/media/call_audio/mod.rs
 tags: [audio, cpal, device-loss, teardown, ringtone, ios, macos]
 ---
 

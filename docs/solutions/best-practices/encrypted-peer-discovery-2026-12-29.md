@@ -18,12 +18,12 @@ still discloses the ID because iroh queries its lookup services concurrently.
 
 ## Solution
 
-Start with the empty preset in [endpoint setup](../../../rust/telepathy-core/src/internal/runtime/endpoint.rs).
+Start with the empty preset in [endpoint setup](../../../rust/telepathy-core/src/engine/runtime/endpoint/mod.rs).
 Use the same PKARR server for publication and resolution. Older clients already
 publish signed packets there, so they remain discoverable without a DNS fallback.
 A self-hosted server must handle both PUT and GET at the configured path.
 
-Native builds use [a client of their own](../../../rust/telepathy-core/src/internal/runtime/endpoint/discovery.rs)
+Native builds use [a client of their own](../../../rust/telepathy-core/src/engine/runtime/endpoint/discovery/mod.rs)
 for this. iroh's follows a redirect to HTTP and connects to a plain HTTP relay that a contact names, and both
 show Peer IDs. See [the write-up](../runtime-errors/discovery-server-that-hangs-or-redirects-2026-12-30.md).
 
@@ -43,7 +43,7 @@ removed DNS flags, and ignores the removed DNS environment variables.
 
 ## Verification
 
-- Run the [endpoint tests](../../../rust/telepathy-core/src/internal/runtime/endpoint/tests.rs)
+- Run the [endpoint tests](../../../rust/telepathy-core/src/engine/runtime/endpoint/tests.rs)
   with `rtk cargo nextest run --manifest-path rust/Cargo.toml -p telepathy_core -E 'test(runtime::endpoint::tests)'`.
 - Run `system-tests/tests/sessions/test_peer_lookup.py` with the
   [local system tests](../../SYSTEM-TESTS.md). It captures the packets of a CLI that looks

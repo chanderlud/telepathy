@@ -13,10 +13,10 @@ symptoms:
 root_cause: async_timing
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/call/slot.rs
-  - rust/telepathy-core/src/internal/directory/continuity.rs
-  - rust/telepathy-core/src/internal/session/negotiation/incoming.rs
-  - rust/telepathy-core/src/internal/session/idle.rs
+  - rust/telepathy-core/src/engine/call/slot/
+  - rust/telepathy-core/src/engine/directory/offers/
+  - rust/telepathy-core/src/engine/session/negotiation/incoming/
+  - rust/telepathy-core/src/engine/session/idle.rs
 tags: [call-slot, prompts, held-calls, hang-up, collisions, race]
 ---
 
@@ -72,7 +72,7 @@ The call slot holds the call in one of five phases, each with only its own data.
 - Something handed to a session through a channel can go unread. `PendingAnswer` and `CarriedCall`
   give the call up when they are dropped, so it is held and not left without an owner.
 - An active or held call takes no microphone that opens late. Only the browser runs that code, so
-  every change to `call/slot.rs` needs the browser suite. The `too_late` tests cover both cases.
+  every change to `rust/telepathy-core/src/engine/call/slot/` needs the browser suite. The `too_late` tests cover both cases.
 - An offer that is over is discarded without a negotiation. Treating it as one would end the
   session of a room member who is not a contact.
 
@@ -84,7 +84,7 @@ The call slot holds the call in one of five phases, each with only its own data.
 
 ## Tests
 
-`call/slot/tests.rs` covers the phases. The `sess_01_*` tests and
+`rust/telepathy-core/src/engine/call/slot/tests/` covers the phases. The `sess_01_*` tests and
 `offer_protocol_hang_up_while_the_replacement_takes_over_is_always_withdrawn` replace real sessions.
 `every_new_session_withdraws_an_offer_the_peer_may_still_ring_for` lets one connection after the
 other fail, and `a_crossing_offer_withdrawn_before_the_held_answer_leaves_the_users_call` withdraws

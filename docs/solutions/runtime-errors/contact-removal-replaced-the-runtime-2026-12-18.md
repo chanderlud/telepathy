@@ -44,7 +44,7 @@ removed contact's in-flight dial and parked accept.
 
 ## Fix
 
-The revision mechanism is scoped to one peer (`runtime/intent.rs`):
+The revision mechanism is scoped to one peer (`rust/telepathy-core/src/engine/runtime/intent/`):
 
 - `RuntimeIntent` keeps a peer revision and a peer token per peer, the token a
   child of the runtime revision's token. `retire_contact` (called by
@@ -101,6 +101,6 @@ In `rust/telepathy-core/tests/core_integration_test/`:
   `contact_removal_with_a_dial_in_flight_then_re_add_connects` (C10) and
   `a_contact_removed_during_its_handshake_is_refused` in `session/admission.rs`
   (C11).
-- `a_session_whose_scope_was_cancelled_is_not_published` in `directory/tests.rs` (C12).
+- `a_session_whose_scope_was_cancelled_is_not_published` in `rust/telepathy-core/src/engine/directory/tests/task/answers.rs` (C12).
 - The unit test `retiring_a_contact_supersedes_only_its_own_recorded_start` in
-  `runtime/intent.rs`.
+  `rust/telepathy-core/src/engine/runtime/intent/`.

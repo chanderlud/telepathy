@@ -13,9 +13,9 @@ symptoms:
 root_cause: async_timing
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/runtime/endpoint/relay_window.rs
-  - rust/telepathy-core/src/internal/runtime/endpoint.rs
-  - rust/telepathy-core/src/internal/session/mod.rs
+  - rust/telepathy-core/src/engine/runtime/endpoint/relay_window/mod.rs
+  - rust/telepathy-core/src/engine/runtime/endpoint/mod.rs
+  - rust/telepathy-core/src/engine/session/state/
 tags: [relay, rate-limit, congestion-control, bufferbloat, datagrams, latency, rooms, iroh, quic]
 ---
 

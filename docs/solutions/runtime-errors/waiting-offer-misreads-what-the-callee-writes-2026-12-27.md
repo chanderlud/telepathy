@@ -13,8 +13,8 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/session/negotiation/outgoing.rs
-  - rust/telepathy-core/src/internal/call/controller/mod.rs
+  - rust/telepathy-core/src/engine/session/negotiation/outgoing/
+  - rust/telepathy-core/src/engine/call/controller/
 tags: [offer, hello, withdraw, deadline, chat, scripted-peer, mutation-campaign]
 ---
 
@@ -56,7 +56,7 @@ All in `offer_call` and `handle_outgoing_hello_response`.
 
 ## Test coverage
 
-In `call/offer_protocol.rs`, with a scripted callee:
+In `call/offer_protocol/`, with a scripted callee:
 
 - `ms_calls_01_messages_of_the_previous_call_leave_the_next_offer_waiting`
 - `ms_calls_02_an_offer_expires_while_the_callee_keeps_writing`

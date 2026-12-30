@@ -19,7 +19,7 @@ root_cause: logic_error
 resolution_type: code_fix
 related_components:
   - lib/controllers/statistics_controller.dart
-  - lib/controllers/chat_controller.dart
+  - lib/controllers/chat/chat_controller.dart
   - lib/controllers/network_settings_controller.dart
   - lib/widgets/contacts/sorted_contacts_list.dart
   - lib/widgets/contacts/contact_widget.dart
@@ -29,7 +29,7 @@ related_components:
   - lib/screens/settings/sections/general.dart
   - lib/screens/settings/sections/overlay/overlay_position_widget.dart
   - lib/screens/settings/sections/screenshare_settings.dart
-  - lib/core/utils/format_utils.dart
+  - lib/core/formatting.dart
 tags: [flutter, boundary, sorting, layout-overflow, validation, stored-data, mutation-testing]
 ---
 

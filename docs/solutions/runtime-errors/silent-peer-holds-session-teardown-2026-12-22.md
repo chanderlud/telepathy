@@ -13,7 +13,7 @@ symptoms:
 root_cause: async_timing
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/session/idle.rs
+  - rust/telepathy-core/src/engine/session/idle.rs
 tags: [session, teardown, shutdown, quic, control-stream, cancellation]
 ---
 

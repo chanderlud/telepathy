@@ -12,8 +12,8 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/runtime/room_dials.rs
-  - rust/telepathy-core/src/internal/session/connect.rs
+  - rust/telepathy-core/src/engine/runtime/room_dials/mod.rs
+  - rust/telepathy-core/src/engine/session/connect.rs
 tags: [rooms, room-dial-scheduler, retry-budget, fairness, backoff, dial-timeout]
 ---
 
@@ -60,4 +60,4 @@ The scheduler tests reconcile before every launch, as the manager does.
 - `an_absent_member_is_dialed_at_the_longest_backoff_until_it_comes`
 - `every_member_is_dialed_before_an_unreachable_one_is_dialed_again`
 - `a_member_of_the_largest_room_is_dialed_within_three_minutes`
-- `room::lifecycle::a_silent_room_member_is_given_up_before_its_connection_times_out`
+- `room::members::dialing::a_silent_room_member_is_given_up_before_its_connection_times_out`

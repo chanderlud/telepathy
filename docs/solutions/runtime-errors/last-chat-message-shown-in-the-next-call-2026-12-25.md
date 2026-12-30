@@ -12,8 +12,8 @@ symptoms:
 root_cause: async_timing
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/flutter.rs
-  - rust/telepathy-core/src/internal/frontend_events.rs
+  - rust/telepathy-core/src/flutter/mod.rs
+  - rust/telepathy-core/src/engine/frontend_events/mod.rs
 tags: [flutter-rust-bridge, callbacks, ordering, chat, dispatcher]
 ---
 

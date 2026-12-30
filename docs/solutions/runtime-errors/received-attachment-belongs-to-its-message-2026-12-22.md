@@ -14,10 +14,10 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - lib/controllers/chat_controller.dart
-  - lib/core/utils/file_name.dart
-  - lib/core/utils/file_utils_native.dart
-  - lib/core/utils/file_utils_web.dart
+  - lib/controllers/chat/chat_controller.dart
+  - lib/core/files/file_name.dart
+  - lib/core/files/saved_files_native.dart
+  - lib/core/files/saved_files_web.dart
 tags: [flutter, chat, attachments, file-names, bidi, downloads]
 ---
 
@@ -44,7 +44,7 @@ Nothing limited how much one contact could have saved.
 - Each `ChatEntry` holds its message and one `ChatAttachment` per file. Clearing the chat or
   dropping the oldest of 500 messages frees everything. A late save writes to a record nobody
   shows.
-- `sanitizeFileName` in `lib/core/utils/file_name.dart` is used for native saves, web
+- `sanitizeFileName` in `lib/core/files/file_name.dart` is used for native saves, web
   downloads and the chat row. It removes folders, control characters and direction marks,
   replaces the characters Windows forbids, prefixes its device names, falls back to "attachment"
   when nothing is left (the base name of `/` is `/`), and shortens to 200
@@ -64,7 +64,7 @@ Nothing limited how much one contact could have saved.
 
 ## Tests
 
-`test/controllers/chat_controller_test.dart`, `test/core/utils/file_name_test.dart`,
-`test/core/utils/file_utils_native_test.dart` and `test/widgets/chat/received_attachment_test.dart`.
-`test/core/utils/file_utils_web_test.dart` and `test/widgets/chat/received_attachment_web_test.dart` run in
+`test/controllers/chat/chat_controller_test.dart`, `test/core/files/file_name_test.dart`,
+`test/core/files/saved_files_native_test.dart` and `test/widgets/chat/attachments/received_attachment_test.dart`.
+`test/core/files/saved_files_web_test.dart` and `test/widgets/chat/attachments/received_attachment_web_test.dart` run in
 Chrome.

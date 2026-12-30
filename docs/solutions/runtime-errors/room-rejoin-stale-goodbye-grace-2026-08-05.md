@@ -57,7 +57,7 @@ were rejected as duplicate joins.
 
 Outgoing room negotiations hold goodbyes in a short grace window instead of
 terminating on the first one (`negotiate_outgoing_call` in
-`rust/telepathy-core/src/internal/core.rs`):
+`rust/telepathy-core/src/engine/session/negotiation/outgoing/`):
 
 ```rust
 const ROOM_GOODBYE_NEGOTIATION_GRACE: Duration = Duration::from_millis(500);
@@ -90,7 +90,7 @@ fired.
 
 Since MS-AUDIO-20 of the mutation and stress campaign, a session reads its stream while it
 waits for its admission, so nothing parks it there and that test is gone. The grace is tested
-by `a_room_offer_waits_for_the_answer_behind_a_goodbye` in `call/accepted_offers.rs`, where a
+by `a_room_offer_waits_for_the_answer_behind_a_goodbye` in `call/scripted_call/room_offers.rs`, where a
 scripted peer writes the goodbye and then the answer.
 
 ## Why This Works

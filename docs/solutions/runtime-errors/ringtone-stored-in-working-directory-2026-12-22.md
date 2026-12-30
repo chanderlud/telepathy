@@ -16,9 +16,9 @@ root_cause: wrong_api
 resolution_type: code_fix
 related_components:
   - rust/telepathy-core/src/player.rs
-  - rust/telepathy-core/src/internal/media/controls.rs
+  - rust/telepathy-core/src/engine/media/controls/mod.rs
   - lib/controllers/preferences_controller.dart
-  - lib/core/utils/file_utils_native.dart
+  - lib/core/files/saved_files_native.dart
 tags: [ringtone, storage, working-directory, symlink, preferences, upgrade]
 ---
 

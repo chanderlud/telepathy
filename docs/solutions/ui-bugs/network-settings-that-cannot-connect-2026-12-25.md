@@ -12,10 +12,10 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - lib/screens/settings/sections/networking.dart
+  - lib/screens/settings/sections/networking/networking.dart
   - lib/controllers/network_settings_controller.dart
-  - rust/telepathy-core/src/internal/runtime/manager/mod.rs
-  - rust/telepathy-core/src/flutter.rs
+  - rust/telepathy-core/src/engine/runtime/manager/mod.rs
+  - rust/telepathy-core/src/flutter/mod.rs
 tags: [flutter, networking, settings, restart, relay, offline]
 ---
 

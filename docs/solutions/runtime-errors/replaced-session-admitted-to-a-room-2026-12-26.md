@@ -11,8 +11,8 @@ symptoms:
 root_cause: async_timing
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/room/controller.rs
-  - rust/telepathy-core/src/internal/room/registry.rs
+  - rust/telepathy-core/src/engine/room/controller/
+  - rust/telepathy-core/src/engine/room/registry/
 tags: [rooms, collisions, race, teardown]
 ---
 
@@ -47,5 +47,5 @@ Check who owns a resource after the last wait before using it, not only before t
 
 ## Test coverage
 
-- `roomx_03_a_session_replaced_while_its_speaker_opens_is_not_admitted` in `room/join_races.rs`.
-- `a_new_room_drops_the_handles_of_finished_ones` in `room/join.rs`.
+- `roomx_03_a_session_replaced_while_its_speaker_opens_is_not_admitted` in `room/members/replaced_session.rs`.
+- `a_new_room_drops_the_handles_of_finished_ones` in `rust/telepathy-core/src/engine/room/join/mod.rs`.

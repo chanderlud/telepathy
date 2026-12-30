@@ -12,8 +12,8 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/room/controller.rs
-  - rust/telepathy-core/src/internal/call/controller/mod.rs
+  - rust/telepathy-core/src/engine/room/controller/
+  - rust/telepathy-core/src/engine/call/controller/
 tags: [rooms, direct-calls, call-slot, panic, audio-devices, teardown]
 ---
 

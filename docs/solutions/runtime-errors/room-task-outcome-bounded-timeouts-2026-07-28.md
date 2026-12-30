@@ -38,7 +38,7 @@ That classification was too aggressive for the most common cause of the timeout:
 
 ## Solution
 
-In `rust/telepathy-core/src/internal/helpers.rs`, reclassify the bounded-join timeout verdict.
+In `rust/telepathy-core/src/engine/room/mod.rs`, reclassify the bounded-join timeout verdict.
 
 Before:
 

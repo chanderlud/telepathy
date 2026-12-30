@@ -14,9 +14,9 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/session/negotiation/crossing.rs
-  - rust/telepathy-core/src/internal/session/negotiation/outgoing.rs
-  - rust/telepathy-core/src/internal/session/idle.rs
+  - rust/telepathy-core/src/engine/session/negotiation/crossing/mod.rs
+  - rust/telepathy-core/src/engine/session/negotiation/outgoing/
+  - rust/telepathy-core/src/engine/session/idle.rs
 tags: [negotiation, offers, rooms, race, compatibility]
 ---
 
@@ -34,7 +34,7 @@ A `Withdraw` read while dialing ended the user's own call, although it named the
 
 ## Solution
 
-`negotiation/crossing.rs` holds the decision, without a transport, slot or clock.
+`rust/telepathy-core/src/engine/session/negotiation/crossing/mod.rs` holds the decision, without a transport, slot or clock.
 
 - `refusal_for` compares the kind of call and the room hash. Both negotiation paths use it.
 - Two offers for the same call are settled by the public keys, as before.

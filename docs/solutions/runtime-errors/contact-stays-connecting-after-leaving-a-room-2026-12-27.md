@@ -12,7 +12,7 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/session/connect.rs
+  - rust/telepathy-core/src/engine/session/connect.rs
   - lib/widgets/contacts/contact_widget.dart
 tags: [rooms, session-status, dial, cancellation]
 ---
@@ -41,5 +41,5 @@ then.
 
 ## Tests
 
-- `room::lifecycle::leaving_a_room_ends_the_connecting_status_of_a_member_still_being_dialed`
-- `room::lifecycle::a_member_that_answers_after_the_user_left_ends_its_connecting_status`
+- `room::members::pending_dials::leaving_a_room_ends_the_connecting_status_of_a_member_still_being_dialed`
+- `room::members::pending_dials::a_member_that_answers_after_the_user_left_ends_its_connecting_status`

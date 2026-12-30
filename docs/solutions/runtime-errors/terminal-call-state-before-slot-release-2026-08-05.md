@@ -57,7 +57,7 @@ caller's terminal states.
 
 **Correction (2026-12-18).** The `setup_call` error branch was not changed:
 it still emitted `CallEnded` before `release_pending`
-(`session/negotiation/outgoing.rs`, the device-setup failure). It now releases
+(`rust/telepathy-core/src/engine/session/negotiation/outgoing/mod.rs`, the device-setup failure). It now releases
 first, and `frontend_events_outgoing_setup_failure_releases_slot_before_call_ended`
 reads the slot when the frontend is invoked with `CallEnded`. Terminal states
 are also no longer awaited: they go through `FrontendEvents` after the release

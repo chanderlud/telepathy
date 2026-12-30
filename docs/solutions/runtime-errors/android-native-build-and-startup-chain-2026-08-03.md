@@ -20,7 +20,7 @@ related_components:
   - rust_builder/cargokit
   - telepathy-core JNI_OnLoad
   - telepathy-core tracing setup
-  - window_manager usage in lib/main.dart and lib/app.dart
+  - window_manager usage in lib/main.dart and lib/app/app.dart
 tags: [android, cargokit, flutter-rust-bridge, jni, aaudio, cpal, minsdk, window-manager, tracing, startup-crash, untested-platform]
 ---
 
@@ -123,7 +123,7 @@ ensureInitialized on channel window_manager)` at `main.dart`.
 `setPreventClose` on every non-web platform.
 
 **Fix (PR #76).** Added `isDesktopPlatform` to the io shim
-(`lib/core/utils/io_shim_native.dart` real check, `io_shim_stub.dart` `false`
+(`lib/core/platform/io_shim_native.dart` real check, `io_shim_stub.dart` `false`
 for web) and gated every `windowManager` call on it. Rule for future platform
 checks: guard on the platforms a feature SUPPORTS (allowlist), not on the ones
 it doesn't (`!kIsWeb` blocklist) — new platforms then fail safe.
@@ -134,7 +134,7 @@ it doesn't (`!kIsWeb` blocklist) — new platforms then fail safe.
 InitError { context: "failed to create log file", source: Os { code: 30, kind:
 ReadOnlyFilesystem } })` from `rustSetUp` during startup.
 
-**Root cause.** `rust/telepathy-core/src/flutter/logging.rs` created
+**Root cause.** `rust/telepathy-core/src/flutter/logging/mod.rs` created
 `tracing_appender::rolling::daily(".", "telepathy-trace.log")` in the process
 working directory. On Android the working directory is `/` — read-only (EROFS).
 

@@ -14,10 +14,10 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-audio/src/internal/traits.rs
+  - rust/telepathy-audio/src/processor/ring_buffer/mod.rs
   - rust/telepathy-audio/src/io/input.rs
   - rust/telepathy-audio/src/devices/cpal_host.rs
-  - rust/telepathy-core/src/internal/media/connections.rs
+  - rust/telepathy-core/src/engine/media/connections/
 tags: [audio, ring-buffer, sample-rate, underrun, jitter-buffer, packet-loss]
 ---
 

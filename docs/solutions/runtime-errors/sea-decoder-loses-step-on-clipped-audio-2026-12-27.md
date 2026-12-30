@@ -12,8 +12,8 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-audio/src/sea/codec/encoder_base.rs
-  - rust/telepathy-audio/src/sea/codec/encoder_vbr.rs
+  - rust/telepathy-audio/src/sea/codec/encoder/scale_factor_search.rs
+  - rust/telepathy-audio/src/sea/codec/encoder/vbr/
   - rust/telepathy-audio/src/sea/codec/chunk.rs
 tags: [audio, sea, codec, encoder, predictor, vbr, overflow]
 ---
