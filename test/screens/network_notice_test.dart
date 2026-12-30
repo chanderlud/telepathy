@@ -11,6 +11,7 @@ import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/frb_generated.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/models/index.dart';
+import 'package:telepathy/screens/settings/sections/general.dart';
 import 'package:telepathy/screens/settings/sections/networking.dart';
 import 'package:telepathy/screens/settings/view.dart';
 
@@ -351,6 +352,25 @@ void main() {
     expect(find.byType(SettingsPage), findsNothing);
     expect(find.text('Custom Ringtone Removed'), findsOneWidget);
   });
+
+  testWidgets(
+      'the settings button opens the general section, and the page ends '
+      'above the keyboard', (WidgetTester tester) async {
+    setCanvasSize(tester, const Size(411, 915));
+    final MockApp app = await MockApp.create('empty');
+    await launch(tester, app);
+    expect(find.text(_title), findsNothing);
+
+    await tester.tap(find.bySemanticsLabel('Settings'));
+    await settle(tester);
+    expect(find.byType(GeneralSettings), findsOneWidget);
+    expect(find.byType(NetworkSettingsSection), findsNothing);
+    expect(tester.getRect(find.byType(SettingsPage)).bottom, 915);
+
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await settle(tester);
+    expect(tester.getRect(find.byType(SettingsPage)).bottom, 615);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   for (final Size window in const <Size>[
     Size(915, 411),

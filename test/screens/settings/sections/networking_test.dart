@@ -958,6 +958,73 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
   }, skip: kIsWeb);
 
+  testWidgets('a listen port typed with spaces around it is saved',
+      (WidgetTester tester) async {
+    final NetworkSettingsController controller = _controller();
+    await tester.pumpNetworkSettings(
+      controller: controller,
+      stateController: StateController(),
+      telepathy: _FakeTelepathy(),
+    );
+    await tester.enterText(textFieldLabelled('Listen Port'), ' 40199 ');
+    await tester.pump();
+    await tester.tap(buttonOf(find.text('Save Changes')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Listen port must be a number'), findsNothing);
+    expect(controller.networkSettings.listenPort, 40199);
+    await tester.pump(const Duration(seconds: 2));
+  }, skip: kIsWeb);
+
+  testWidgets(
+      'what is typed is checked on Save, and while typing only when servers '
+      'wait for a review', (WidgetTester tester) async {
+    await tester.pumpNetworkSettings(
+      controller: _controller(),
+      stateController: StateController(),
+      telepathy: _FakeTelepathy(),
+    );
+    await tester.enterText(textFieldLabelled('Bind Addresses'), ' , ');
+    await tester.pump();
+    expect(find.text('Enter at least one bind address'), findsNothing);
+    await tester.tap(buttonOf(find.text('Save Changes')));
+    await tester.pumpAndSettle();
+    expect(find.text('Enter at least one bind address'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+
+    await tester.pumpNetworkSettings(
+      controller: await withSkippedPkarr(),
+      stateController: StateController(),
+      telepathy: _FakeTelepathy(),
+    );
+    await tester.enterText(textFieldLabelled('Bind Addresses'), ' , ');
+    await tester.pump();
+    expect(find.text('Enter at least one bind address'), findsOneWidget);
+  }, skip: kIsWeb);
+
+  testWidgets('a failed save leaves no note of a saved one behind',
+      (WidgetTester tester) async {
+    final _FakeTelepathy telepathy = _FakeTelepathy()
+      ..refusal = const NetworkSettingsError(message: 'in a call');
+    await tester.pumpNetworkSettings(
+      controller: _controller(),
+      stateController: StateController(),
+      telepathy: telepathy,
+    );
+    final Finder port = textFieldLabelled('Listen Port');
+    await tester.enterText(port, '40199');
+    await tester.pump();
+    await tester.tap(buttonOf(find.text('Save Changes')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('in a call'), findsOneWidget);
+
+    // Back to what is saved, so nothing is left to save.
+    await tester.enterText(port, '40142');
+    await tester.pump();
+    expect(find.text('Save Changes'), findsNothing);
+    expect(find.text('Settings saved'), findsNothing);
+  }, skip: kIsWeb);
+
   testWidgets('nothing can be typed or switched while a save runs',
       (WidgetTester tester) async {
     final restart = Completer<void>();

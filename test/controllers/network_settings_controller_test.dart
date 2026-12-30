@@ -46,6 +46,33 @@ class _Backend extends Fake implements Telepathy {
   }
 }
 
+/// A store that fails to read [unreadable], as one that is busy does.
+final class _UnreadablePreferences extends InMemorySharedPreferencesAsync {
+  _UnreadablePreferences(this.unreadable) : super.empty();
+
+  final String unreadable;
+
+  Never _busy() => throw PlatformException(code: 'busy', message: unreadable);
+
+  @override
+  Future<bool?> getBool(String key, SharedPreferencesOptions options) async =>
+      key == unreadable ? _busy() : super.getBool(key, options);
+
+  @override
+  Future<int?> getInt(String key, SharedPreferencesOptions options) async =>
+      key == unreadable ? _busy() : super.getInt(key, options);
+
+  @override
+  Future<String?> getString(
+          String key, SharedPreferencesOptions options) async =>
+      key == unreadable ? _busy() : super.getString(key, options);
+
+  @override
+  Future<List<String>?> getStringList(
+          String key, SharedPreferencesOptions options) async =>
+      key == unreadable ? _busy() : super.getStringList(key, options);
+}
+
 class _ScreenshareConfig extends Fake implements ScreenshareConfig {
   @override
   Uint8List toBytes() => Uint8List.fromList(<int>[7, 60]);
@@ -207,6 +234,13 @@ void main() {
     await options.setBool('customPkarrEnabled', true);
     expectSettings(await controller.loadNetworkSettings(), defaults);
     expect(controller.skippedServers, isTrue);
+
+    // The stored servers were replaced behind the controller's back.
+    await options.setStringList('relays', [_relay]);
+    await options.setString('pkarrRelay', _pkarr);
+    controller.networkSettings = await controller.loadNetworkSettings();
+    expect(controller.skippedServers, isFalse);
+    expect(controller.savedNetworkSettings.relays, [_relay]);
   });
 
   test('a refused fix keeps the skipped addresses for editing after restart',
@@ -394,6 +428,31 @@ void main() {
     for (final String server in usable) {
       await options.setString('pkarrRelay', server);
       expect((await controller.loadNetworkSettings()).pkarrRelay, server);
+    }
+  });
+
+  test('a store that does not answer ends the start', () async {
+    for (final String key in <String>[
+      'listenPort',
+      'bindAddresses',
+      'customRelaysEnabled',
+      'relays',
+      'customPkarrEnabled',
+      'pkarrRelay',
+      'customDnsEnabled',
+    ]) {
+      final _UnreadablePreferences store = _UnreadablePreferences(key);
+      SharedPreferencesAsyncPlatform.instance = store;
+      final SharedPreferencesAsync busy = SharedPreferencesAsync();
+      await busy.setBool('customRelaysEnabled', true);
+      await busy.setBool('customPkarrEnabled', true);
+      final NetworkSettingsController starting =
+          NetworkSettingsController(options: busy);
+      addTearDown(starting.dispose);
+
+      await expectLater(
+          starting.loadNetworkSettings(), throwsA(isA<PlatformException>()),
+          reason: key);
     }
   });
 
