@@ -8,7 +8,7 @@ import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/lib.dart';
 import 'package:telepathy/core/rust/overlay.dart';
 import 'package:telepathy/core/rust/player.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/core/testing/mock_overlay.dart';
 

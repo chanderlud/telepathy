@@ -9,7 +9,7 @@ import 'package:telepathy/core/utils/dialog_utils.dart';
 import 'package:telepathy/core/utils/format_utils.dart';
 import 'package:telepathy/core/utils/room_format_utils.dart';
 import 'package:telepathy/core/rust/flutter.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/ui/ui.dart';
 

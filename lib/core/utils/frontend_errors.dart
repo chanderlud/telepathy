@@ -1,6 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:telepathy/core/rust/flutter/logging.dart' show FrontendLogLevel;
-import 'package:telepathy/core/rust/types.dart' show DartError;
+import 'package:telepathy/core/types.dart' show DartError;
 
 import 'console.dart';
 

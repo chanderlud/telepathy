@@ -1,6 +1,6 @@
 import 'dart:typed_data';
 
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 
 /// A chat message as the backend builds it for sending. [ChatMessage] is a Rust
 /// opaque type that cannot be built without the native bridge.

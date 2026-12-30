@@ -5,7 +5,7 @@ import 'package:flutter/widgets.dart' hide Overlay;
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/flutter.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/core/terms.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/screens/home/home_page.dart';

@@ -14,7 +14,7 @@ import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/overlay.dart';
 import 'package:telepathy/core/rust/flutter.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/core/rust_init.dart'
     if (dart.library.js_interop) 'package:telepathy/core/rust_init_web.dart';
 import 'package:telepathy/screens/terms/terms_gate.dart';

@@ -1,4 +1,4 @@
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 
 /// Stands in for the Rust-backed [Contact]. A real contact's id differs from
 /// its peer id, so pass [peerId] where a test looks a contact up by peer.

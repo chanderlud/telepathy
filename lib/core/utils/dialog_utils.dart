@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/widgets.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/core/utils/console.dart';
 import 'package:telepathy/core/utils/update_checker.dart';
 import 'package:telepathy/ui/ui.dart';

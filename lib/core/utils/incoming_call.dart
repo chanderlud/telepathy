@@ -1,5 +1,5 @@
 import 'package:flutter/widgets.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/core/utils/dialog_utils.dart';
 import 'package:telepathy/core/utils/microphone_permission.dart';
 

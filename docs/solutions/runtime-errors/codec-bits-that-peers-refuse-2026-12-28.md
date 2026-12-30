@@ -11,7 +11,7 @@ symptoms:
 root_cause: missing_validation
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/types.rs
+  - rust/telepathy-core/src/types/codec.rs
   - rust/telepathy-core/src/internal/messages.rs
 tags: [audio, codec, settings, validation, nan, handshake]
 ---

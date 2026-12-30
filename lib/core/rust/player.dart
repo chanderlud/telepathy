@@ -5,7 +5,7 @@
 
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
-import 'types.dart';
+import 'types/error.dart';
 
 /// Converts a WAV file to the SEA file that is sent to contacts as a ringtone. The caller
 /// stores the returned bytes.

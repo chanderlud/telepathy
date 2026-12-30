@@ -30,7 +30,9 @@
 use crate::flutter::*;
 use crate::overlay::*;
 use crate::player::*;
-use crate::types::*;
+use crate::types::chat::*;
+use crate::types::contact::*;
+use crate::types::screenshare::*;
 use flutter_rust_bridge::for_generated::byteorder::{NativeEndian, ReadBytesExt, WriteBytesExt};
 use flutter_rust_bridge::for_generated::{Lifetimeable, Lockable, transform_result_dco};
 use flutter_rust_bridge::{Handler, IntoIntoDart};
@@ -43,7 +45,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 405398261;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1525850477;
 
 // Section: executor
 
@@ -51,7 +53,7 @@ flutter_rust_bridge::frb_generated_default_handler!();
 
 // Section: wire_funcs
 
-fn wire__crate__types__Capabilities_default_impl(
+fn wire__crate__types__screenshare__Capabilities_default_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -76,14 +78,15 @@ fn wire__crate__types__Capabilities_default_impl(
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, ()>((move || {
-                    let output_ok = Ok::<_, ()>(crate::types::Capabilities::default())?;
+                    let output_ok =
+                        Ok::<_, ()>(crate::types::screenshare::Capabilities::default())?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
         },
     )
 }
-fn wire__crate__types__Capabilities_devices_impl(
+fn wire__crate__types__screenshare__Capabilities_devices_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -123,13 +126,15 @@ fn wire__crate__types__Capabilities_devices_impl(
                     }
                 }
                 let api_that_guard = api_that_guard.unwrap();
-                let output_ok = Ok::<_, ()>(crate::types::Capabilities::devices(&*api_that_guard))?;
+                let output_ok = Ok::<_, ()>(crate::types::screenshare::Capabilities::devices(
+                    &*api_that_guard,
+                ))?;
                 std::result::Result::Ok(output_ok)
             })())
         },
     )
 }
-fn wire__crate__types__Capabilities_encoders_impl(
+fn wire__crate__types__screenshare__Capabilities_encoders_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -169,14 +174,15 @@ fn wire__crate__types__Capabilities_encoders_impl(
                     }
                 }
                 let api_that_guard = api_that_guard.unwrap();
-                let output_ok =
-                    Ok::<_, ()>(crate::types::Capabilities::encoders(&*api_that_guard))?;
+                let output_ok = Ok::<_, ()>(crate::types::screenshare::Capabilities::encoders(
+                    &*api_that_guard,
+                ))?;
                 std::result::Result::Ok(output_ok)
             })())
         },
     )
 }
-fn wire__crate__types__ChatMessage_attachments_impl(
+fn wire__crate__types__chat__ChatMessage_attachments_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -216,14 +222,15 @@ fn wire__crate__types__ChatMessage_attachments_impl(
                     }
                 }
                 let api_that_guard = api_that_guard.unwrap();
-                let output_ok =
-                    Ok::<_, ()>(crate::types::ChatMessage::attachments(&*api_that_guard))?;
+                let output_ok = Ok::<_, ()>(crate::types::chat::ChatMessage::attachments(
+                    &*api_that_guard,
+                ))?;
                 std::result::Result::Ok(output_ok)
             })())
         },
     )
 }
-fn wire__crate__types__ChatMessage_auto_accessor_get_text_impl(
+fn wire__crate__types__chat__ChatMessage_auto_accessor_get_text_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -269,7 +276,7 @@ fn wire__crate__types__ChatMessage_auto_accessor_get_text_impl(
         },
     )
 }
-fn wire__crate__types__ChatMessage_auto_accessor_set_text_impl(
+fn wire__crate__types__chat__ChatMessage_auto_accessor_set_text_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -320,7 +327,7 @@ fn wire__crate__types__ChatMessage_auto_accessor_set_text_impl(
         },
     )
 }
-fn wire__crate__types__ChatMessage_clear_attachments_impl(
+fn wire__crate__types__chat__ChatMessage_clear_attachments_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -361,14 +368,14 @@ fn wire__crate__types__ChatMessage_clear_attachments_impl(
                 }
                 let mut api_that_guard = api_that_guard.unwrap();
                 let output_ok = Ok::<_, ()>({
-                    crate::types::ChatMessage::clear_attachments(&mut *api_that_guard);
+                    crate::types::chat::ChatMessage::clear_attachments(&mut *api_that_guard);
                 })?;
                 std::result::Result::Ok(output_ok)
             })())
         },
     )
 }
-fn wire__crate__types__ChatMessage_time_impl(
+fn wire__crate__types__chat__ChatMessage_time_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -408,13 +415,14 @@ fn wire__crate__types__ChatMessage_time_impl(
                     }
                 }
                 let api_that_guard = api_that_guard.unwrap();
-                let output_ok = Ok::<_, ()>(crate::types::ChatMessage::time(&*api_that_guard))?;
+                let output_ok =
+                    Ok::<_, ()>(crate::types::chat::ChatMessage::time(&*api_that_guard))?;
                 std::result::Result::Ok(output_ok)
             })())
         },
     )
 }
-fn wire__crate__types__Contact_from_parts_impl(
+fn wire__crate__types__contact__Contact_from_parts_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -440,8 +448,8 @@ fn wire__crate__types__Contact_from_parts_impl(
             let api_peer_id = <String>::sse_decode(&mut deserializer);
             let api_output_volume = <f32>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, crate::types::DartError>((move || {
-                let output_ok = crate::types::Contact::from_parts(
+            transform_result_sse::<_, crate::types::error::DartError>((move || {
+                let output_ok = crate::types::contact::Contact::from_parts(
                     api_id,
                     api_nickname,
                     api_peer_id,
@@ -452,7 +460,7 @@ fn wire__crate__types__Contact_from_parts_impl(
         },
     )
 }
-fn wire__crate__types__Contact_id_impl(
+fn wire__crate__types__contact__Contact_id_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -492,13 +500,13 @@ fn wire__crate__types__Contact_id_impl(
                     }
                 }
                 let api_that_guard = api_that_guard.unwrap();
-                let output_ok = Ok::<_, ()>(crate::types::Contact::id(&*api_that_guard))?;
+                let output_ok = Ok::<_, ()>(crate::types::contact::Contact::id(&*api_that_guard))?;
                 std::result::Result::Ok(output_ok)
             })())
         },
     )
 }
-fn wire__crate__types__Contact_new_impl(
+fn wire__crate__types__contact__Contact_new_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -522,14 +530,14 @@ fn wire__crate__types__Contact_new_impl(
             let api_nickname = <String>::sse_decode(&mut deserializer);
             let api_peer_id = <String>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, crate::types::DartError>((move || {
-                let output_ok = crate::types::Contact::new(api_nickname, api_peer_id)?;
+            transform_result_sse::<_, crate::types::error::DartError>((move || {
+                let output_ok = crate::types::contact::Contact::new(api_nickname, api_peer_id)?;
                 std::result::Result::Ok(output_ok)
             })())
         },
     )
 }
-fn wire__crate__types__Contact_nickname_impl(
+fn wire__crate__types__contact__Contact_nickname_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -569,13 +577,14 @@ fn wire__crate__types__Contact_nickname_impl(
                     }
                 }
                 let api_that_guard = api_that_guard.unwrap();
-                let output_ok = Ok::<_, ()>(crate::types::Contact::nickname(&*api_that_guard))?;
+                let output_ok =
+                    Ok::<_, ()>(crate::types::contact::Contact::nickname(&*api_that_guard))?;
                 std::result::Result::Ok(output_ok)
             })())
         },
     )
 }
-fn wire__crate__types__Contact_output_volume_impl(
+fn wire__crate__types__contact__Contact_output_volume_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -615,14 +624,15 @@ fn wire__crate__types__Contact_output_volume_impl(
                     }
                 }
                 let api_that_guard = api_that_guard.unwrap();
-                let output_ok =
-                    Ok::<_, ()>(crate::types::Contact::output_volume(&*api_that_guard))?;
+                let output_ok = Ok::<_, ()>(crate::types::contact::Contact::output_volume(
+                    &*api_that_guard,
+                ))?;
                 std::result::Result::Ok(output_ok)
             })())
         },
     )
 }
-fn wire__crate__types__Contact_peer_id_impl(
+fn wire__crate__types__contact__Contact_peer_id_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -662,13 +672,14 @@ fn wire__crate__types__Contact_peer_id_impl(
                     }
                 }
                 let api_that_guard = api_that_guard.unwrap();
-                let output_ok = Ok::<_, ()>(crate::types::Contact::peer_id(&*api_that_guard))?;
+                let output_ok =
+                    Ok::<_, ()>(crate::types::contact::Contact::peer_id(&*api_that_guard))?;
                 std::result::Result::Ok(output_ok)
             })())
         },
     )
 }
-fn wire__crate__types__Contact_pub_clone_impl(
+fn wire__crate__types__contact__Contact_pub_clone_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -708,13 +719,14 @@ fn wire__crate__types__Contact_pub_clone_impl(
                     }
                 }
                 let api_that_guard = api_that_guard.unwrap();
-                let output_ok = Ok::<_, ()>(crate::types::Contact::pub_clone(&*api_that_guard))?;
+                let output_ok =
+                    Ok::<_, ()>(crate::types::contact::Contact::pub_clone(&*api_that_guard))?;
                 std::result::Result::Ok(output_ok)
             })())
         },
     )
 }
-fn wire__crate__types__Contact_set_nickname_impl(
+fn wire__crate__types__contact__Contact_set_nickname_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -756,14 +768,17 @@ fn wire__crate__types__Contact_set_nickname_impl(
                 }
                 let mut api_that_guard = api_that_guard.unwrap();
                 let output_ok = Ok::<_, ()>({
-                    crate::types::Contact::set_nickname(&mut *api_that_guard, api_nickname);
+                    crate::types::contact::Contact::set_nickname(
+                        &mut *api_that_guard,
+                        api_nickname,
+                    );
                 })?;
                 std::result::Result::Ok(output_ok)
             })())
         },
     )
 }
-fn wire__crate__types__Contact_set_output_volume_impl(
+fn wire__crate__types__contact__Contact_set_output_volume_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -805,7 +820,10 @@ fn wire__crate__types__Contact_set_output_volume_impl(
                 }
                 let mut api_that_guard = api_that_guard.unwrap();
                 let output_ok = Ok::<_, ()>({
-                    crate::types::Contact::set_output_volume(&mut *api_that_guard, api_decibel);
+                    crate::types::contact::Contact::set_output_volume(
+                        &mut *api_that_guard,
+                        api_decibel,
+                    );
                 })?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -1451,7 +1469,7 @@ fn wire__crate__flutter__PreparedIdentitySwitch_commit_impl(
             >>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
-                transform_result_sse::<_, crate::types::DartError>(
+                transform_result_sse::<_, crate::types::error::DartError>(
                     (move || async move {
                         let mut api_that_guard = None;
                         let decode_indices_ =
@@ -1481,7 +1499,7 @@ fn wire__crate__flutter__PreparedIdentitySwitch_commit_impl(
         },
     )
 }
-fn wire__crate__types__RecordingConfig_bitrate_impl(
+fn wire__crate__types__screenshare__RecordingConfig_bitrate_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -1521,14 +1539,15 @@ fn wire__crate__types__RecordingConfig_bitrate_impl(
                     }
                 }
                 let api_that_guard = api_that_guard.unwrap();
-                let output_ok =
-                    Ok::<_, ()>(crate::types::RecordingConfig::bitrate(&*api_that_guard))?;
+                let output_ok = Ok::<_, ()>(crate::types::screenshare::RecordingConfig::bitrate(
+                    &*api_that_guard,
+                ))?;
                 std::result::Result::Ok(output_ok)
             })())
         },
     )
 }
-fn wire__crate__types__RecordingConfig_device_impl(
+fn wire__crate__types__screenshare__RecordingConfig_device_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -1568,14 +1587,15 @@ fn wire__crate__types__RecordingConfig_device_impl(
                     }
                 }
                 let api_that_guard = api_that_guard.unwrap();
-                let output_ok =
-                    Ok::<_, ()>(crate::types::RecordingConfig::device(&*api_that_guard))?;
+                let output_ok = Ok::<_, ()>(crate::types::screenshare::RecordingConfig::device(
+                    &*api_that_guard,
+                ))?;
                 std::result::Result::Ok(output_ok)
             })())
         },
     )
 }
-fn wire__crate__types__RecordingConfig_encoder_impl(
+fn wire__crate__types__screenshare__RecordingConfig_encoder_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -1615,14 +1635,15 @@ fn wire__crate__types__RecordingConfig_encoder_impl(
                     }
                 }
                 let api_that_guard = api_that_guard.unwrap();
-                let output_ok =
-                    Ok::<_, ()>(crate::types::RecordingConfig::encoder(&*api_that_guard))?;
+                let output_ok = Ok::<_, ()>(crate::types::screenshare::RecordingConfig::encoder(
+                    &*api_that_guard,
+                ))?;
                 std::result::Result::Ok(output_ok)
             })())
         },
     )
 }
-fn wire__crate__types__RecordingConfig_framerate_impl(
+fn wire__crate__types__screenshare__RecordingConfig_framerate_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -1662,14 +1683,15 @@ fn wire__crate__types__RecordingConfig_framerate_impl(
                     }
                 }
                 let api_that_guard = api_that_guard.unwrap();
-                let output_ok =
-                    Ok::<_, ()>(crate::types::RecordingConfig::framerate(&*api_that_guard))?;
+                let output_ok = Ok::<_, ()>(
+                    crate::types::screenshare::RecordingConfig::framerate(&*api_that_guard),
+                )?;
                 std::result::Result::Ok(output_ok)
             })())
         },
     )
 }
-fn wire__crate__types__RecordingConfig_height_impl(
+fn wire__crate__types__screenshare__RecordingConfig_height_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -1709,14 +1731,15 @@ fn wire__crate__types__RecordingConfig_height_impl(
                     }
                 }
                 let api_that_guard = api_that_guard.unwrap();
-                let output_ok =
-                    Ok::<_, ()>(crate::types::RecordingConfig::height(&*api_that_guard))?;
+                let output_ok = Ok::<_, ()>(crate::types::screenshare::RecordingConfig::height(
+                    &*api_that_guard,
+                ))?;
                 std::result::Result::Ok(output_ok)
             })())
         },
     )
 }
-fn wire__crate__types__ScreenshareConfig_capabilities_impl(
+fn wire__crate__types__screenshare__ScreenshareConfig_capabilities_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -1763,7 +1786,10 @@ fn wire__crate__types__ScreenshareConfig_capabilities_impl(
                         }
                         let api_that_guard = api_that_guard.unwrap();
                         let output_ok = Ok::<_, ()>(
-                            crate::types::ScreenshareConfig::capabilities(&*api_that_guard).await,
+                            crate::types::screenshare::ScreenshareConfig::capabilities(
+                                &*api_that_guard,
+                            )
+                            .await,
                         )?;
                         std::result::Result::Ok(output_ok)
                     })()
@@ -1773,7 +1799,7 @@ fn wire__crate__types__ScreenshareConfig_capabilities_impl(
         },
     )
 }
-fn wire__crate__types__ScreenshareConfig_default_impl(
+fn wire__crate__types__screenshare__ScreenshareConfig_default_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -1798,14 +1824,15 @@ fn wire__crate__types__ScreenshareConfig_default_impl(
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, ()>((move || {
-                    let output_ok = Ok::<_, ()>(crate::types::ScreenshareConfig::default())?;
+                    let output_ok =
+                        Ok::<_, ()>(crate::types::screenshare::ScreenshareConfig::default())?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
         },
     )
 }
-fn wire__crate__types__ScreenshareConfig_new_impl(
+fn wire__crate__types__screenshare__ScreenshareConfig_new_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -1832,8 +1859,9 @@ fn wire__crate__types__ScreenshareConfig_new_impl(
             move |context| async move {
                 transform_result_sse::<_, ()>(
                     (move || async move {
-                        let output_ok =
-                            Ok::<_, ()>(crate::types::ScreenshareConfig::new(api_buffer).await)?;
+                        let output_ok = Ok::<_, ()>(
+                            crate::types::screenshare::ScreenshareConfig::new(api_buffer).await,
+                        )?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -1842,7 +1870,7 @@ fn wire__crate__types__ScreenshareConfig_new_impl(
         },
     )
 }
-fn wire__crate__types__ScreenshareConfig_recording_config_impl(
+fn wire__crate__types__screenshare__ScreenshareConfig_recording_config_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -1889,8 +1917,10 @@ fn wire__crate__types__ScreenshareConfig_recording_config_impl(
                         }
                         let api_that_guard = api_that_guard.unwrap();
                         let output_ok = Ok::<_, ()>(
-                            crate::types::ScreenshareConfig::recording_config(&*api_that_guard)
-                                .await,
+                            crate::types::screenshare::ScreenshareConfig::recording_config(
+                                &*api_that_guard,
+                            )
+                            .await,
                         )?;
                         std::result::Result::Ok(output_ok)
                     })()
@@ -1900,7 +1930,7 @@ fn wire__crate__types__ScreenshareConfig_recording_config_impl(
         },
     )
 }
-fn wire__crate__types__ScreenshareConfig_to_bytes_impl(
+fn wire__crate__types__screenshare__ScreenshareConfig_to_bytes_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -1925,7 +1955,7 @@ fn wire__crate__types__ScreenshareConfig_to_bytes_impl(
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<ScreenshareConfig>,
             >>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, crate::types::DartError>((move || {
+            transform_result_sse::<_, crate::types::error::DartError>((move || {
                 let mut api_that_guard = None;
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -1940,13 +1970,14 @@ fn wire__crate__types__ScreenshareConfig_to_bytes_impl(
                     }
                 }
                 let api_that_guard = api_that_guard.unwrap();
-                let output_ok = crate::types::ScreenshareConfig::to_bytes(&*api_that_guard)?;
+                let output_ok =
+                    crate::types::screenshare::ScreenshareConfig::to_bytes(&*api_that_guard)?;
                 std::result::Result::Ok(output_ok)
             })())
         },
     )
 }
-fn wire__crate__types__ScreenshareConfig_update_recording_config_impl(
+fn wire__crate__types__screenshare__ScreenshareConfig_update_recording_config_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -1978,7 +2009,7 @@ fn wire__crate__types__ScreenshareConfig_update_recording_config_impl(
             let api_height = <Option<u32>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
-                transform_result_sse::<_, crate::types::DartError>(
+                transform_result_sse::<_, crate::types::error::DartError>(
                     (move || async move {
                         let mut api_that_guard = None;
                         let decode_indices_ =
@@ -1997,15 +2028,16 @@ fn wire__crate__types__ScreenshareConfig_update_recording_config_impl(
                             }
                         }
                         let api_that_guard = api_that_guard.unwrap();
-                        let output_ok = crate::types::ScreenshareConfig::update_recording_config(
-                            &*api_that_guard,
-                            api_encoder,
-                            api_device,
-                            api_bitrate,
-                            api_framerate,
-                            api_height,
-                        )
-                        .await?;
+                        let output_ok =
+                            crate::types::screenshare::ScreenshareConfig::update_recording_config(
+                                &*api_that_guard,
+                                api_encoder,
+                                api_device,
+                                api_bitrate,
+                                api_framerate,
+                                api_height,
+                            )
+                            .await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -2118,7 +2150,7 @@ fn wire__crate__player__SoundPlayer_play_impl(
             let api_bytes = <Vec<u8>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
-                transform_result_sse::<_, crate::types::DartError>(
+                transform_result_sse::<_, crate::types::error::DartError>(
                     (move || async move {
                         let mut api_that_guard = None;
                         let decode_indices_ =
@@ -2383,10 +2415,11 @@ fn wire__crate__flutter__Telepathy_apply_network_settings_impl(
             let api_that = <RustOpaqueMoi<
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Telepathy>,
             >>::sse_decode(&mut deserializer);
-            let api_settings = <crate::types::NetworkSettings>::sse_decode(&mut deserializer);
+            let api_settings =
+                <crate::types::network::NetworkSettings>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
-                transform_result_sse::<_, crate::types::NetworkSettingsError>(
+                transform_result_sse::<_, crate::types::network::NetworkSettingsError>(
                     (move || async move {
                         let mut api_that_guard = None;
                         let decode_indices_ =
@@ -2445,7 +2478,7 @@ fn wire__crate__flutter__Telepathy_audio_test_impl(
             >>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
-                transform_result_sse::<_, crate::types::DartError>(
+                transform_result_sse::<_, crate::types::error::DartError>(
                     (move || async move {
                         let mut api_that_guard = None;
                         let decode_indices_ =
@@ -2502,7 +2535,7 @@ fn wire__crate__flutter__Telepathy_block_peer_impl(
             let api_peer_id = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
-                transform_result_sse::<_, crate::types::DartError>(
+                transform_result_sse::<_, crate::types::error::DartError>(
                     (move || async move {
                         let mut api_that_guard = None;
                         let decode_indices_ =
@@ -2686,7 +2719,7 @@ fn wire__crate__flutter__Telepathy_join_room_impl(
             >>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
-                transform_result_sse::<_, crate::types::DartError>(
+                transform_result_sse::<_, crate::types::error::DartError>(
                     (move || async move {
                         let mut api_that_guard = None;
                         let mut api_operation_guard = None;
@@ -2759,7 +2792,7 @@ fn wire__crate__flutter__Telepathy_list_devices_impl(
             >>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, crate::types::DartError>((move || {
+                transform_result_sse::<_, crate::types::error::DartError>((move || {
                     let mut api_that_guard = None;
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -2852,14 +2885,15 @@ fn wire__crate__flutter__Telepathy_new_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_host = <Arc<Host>>::sse_decode(&mut deserializer);
             let api_network_settings =
-                <crate::types::NetworkSettings>::sse_decode(&mut deserializer);
+                <crate::types::network::NetworkSettings>::sse_decode(&mut deserializer);
             let api_screenshare_config = <RustOpaqueMoi<
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<ScreenshareConfig>,
             >>::sse_decode(&mut deserializer);
             let api_overlay = <RustOpaqueMoi<
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Overlay>,
             >>::sse_decode(&mut deserializer);
-            let api_codec_config = <crate::types::CodecConfig>::sse_decode(&mut deserializer);
+            let api_codec_config =
+                <crate::types::codec::CodecConfig>::sse_decode(&mut deserializer);
             let api_on_event = decode_DartFn_Inputs_core_event_Output_unit_AnyhowException(
                 <flutter_rust_bridge::DartOpaque>::sse_decode(&mut deserializer),
             );
@@ -3031,7 +3065,7 @@ fn wire__crate__flutter__Telepathy_prepare_identity_switch_impl(
             let api_target_blocked = <Vec<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
-                transform_result_sse::<_, crate::types::DartError>(
+                transform_result_sse::<_, crate::types::error::DartError>(
                     (move || async move {
                         let mut api_that_guard = None;
                         let decode_indices_ =
@@ -3093,7 +3127,7 @@ fn wire__crate__flutter__Telepathy_request_video_source_impl(
             let api_contact = <RustOpaqueMoi<
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Contact>,
             >>::sse_decode(&mut deserializer);
-            let api_source = <crate::types::VideoSource>::sse_decode(&mut deserializer);
+            let api_source = <crate::types::video::VideoSource>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, ()>(
@@ -3171,7 +3205,7 @@ fn wire__crate__flutter__Telepathy_restart_manager_impl(
             >>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
-                transform_result_sse::<_, crate::types::DartError>(
+                transform_result_sse::<_, crate::types::error::DartError>(
                     (move || async move {
                         let mut api_that_guard = None;
                         let decode_indices_ =
@@ -3278,7 +3312,7 @@ fn wire__crate__flutter__Telepathy_send_chat_impl(
             >>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
-                transform_result_sse::<_, crate::types::DartError>(
+                transform_result_sse::<_, crate::types::error::DartError>(
                     (move || async move {
                         let mut api_that_guard = None;
                         let mut api_message_guard = None;
@@ -3347,7 +3381,7 @@ fn wire__crate__flutter__Telepathy_set_codec_config_impl(
             let api_that = <RustOpaqueMoi<
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Telepathy>,
             >>::sse_decode(&mut deserializer);
-            let api_config = <crate::types::CodecConfig>::sse_decode(&mut deserializer);
+            let api_config = <crate::types::codec::CodecConfig>::sse_decode(&mut deserializer);
             deserializer.end();
             transform_result_sse::<_, ()>((move || {
                 let mut api_that_guard = None;
@@ -3400,7 +3434,7 @@ fn wire__crate__flutter__Telepathy_set_contact_output_volume_impl(
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Contact>,
             >>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, crate::types::DartError>((move || {
+            transform_result_sse::<_, crate::types::error::DartError>((move || {
                 let mut api_that_guard = None;
                 let mut api_contact_guard = None;
                 let decode_indices_ =
@@ -3458,7 +3492,7 @@ fn wire__crate__flutter__Telepathy_set_custom_ringtone_impl(
             >>::sse_decode(&mut deserializer);
             let api_ringtone = <Option<Vec<u8>>>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, crate::types::DartError>((move || {
+            transform_result_sse::<_, crate::types::error::DartError>((move || {
                 let mut api_that_guard = None;
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -3657,7 +3691,7 @@ fn wire__crate__flutter__Telepathy_set_identity_impl(
             let api_blocked = <Vec<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
-                transform_result_sse::<_, crate::types::DartError>(
+                transform_result_sse::<_, crate::types::error::DartError>(
                     (move || async move {
                         let mut api_that_guard = None;
                         let decode_indices_ =
@@ -3830,7 +3864,7 @@ fn wire__crate__flutter__Telepathy_set_model_impl(
             let api_model = <Option<Vec<u8>>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
-                transform_result_sse::<_, crate::types::DartError>(
+                transform_result_sse::<_, crate::types::error::DartError>(
                     (move || async move {
                         let mut api_that_guard = None;
                         let decode_indices_ =
@@ -3997,7 +4031,7 @@ fn wire__crate__flutter__Telepathy_set_output_volume_impl(
             >>::sse_decode(&mut deserializer);
             let api_decibel = <f32>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, crate::types::DartError>((move || {
+            transform_result_sse::<_, crate::types::error::DartError>((move || {
                 let mut api_that_guard = None;
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -4210,7 +4244,7 @@ fn wire__crate__flutter__Telepathy_start_call_impl(
             >>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
-                transform_result_sse::<_, crate::types::DartError>(
+                transform_result_sse::<_, crate::types::error::DartError>(
                     (move || async move {
                         let mut api_that_guard = None;
                         let mut api_contact_guard = None;
@@ -4354,7 +4388,7 @@ fn wire__crate__flutter__Telepathy_start_session_impl(
             >>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
-                transform_result_sse::<_, crate::types::DartError>(
+                transform_result_sse::<_, crate::types::error::DartError>(
                     (move || async move {
                         let mut api_that_guard = None;
                         let mut api_contact_guard = None;
@@ -4501,7 +4535,8 @@ fn wire__crate__flutter__Telepathy_stop_video_source_impl(
             let api_that = <RustOpaqueMoi<
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Telepathy>,
             >>::sse_decode(&mut deserializer);
-            let api_identity = <crate::types::VideoSessionIdentity>::sse_decode(&mut deserializer);
+            let api_identity =
+                <crate::types::video::VideoSessionIdentity>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, ()>(
@@ -4564,7 +4599,7 @@ fn wire__crate__flutter__Telepathy_unblock_peer_impl(
             >>::sse_decode(&mut deserializer);
             let api_peer_id = <String>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, crate::types::DartError>((move || {
+            transform_result_sse::<_, crate::types::error::DartError>((move || {
                 let mut api_that_guard = None;
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -4648,7 +4683,7 @@ fn wire__crate__flutter__Telepathy_update_contact_impl(
         },
     )
 }
-fn wire__crate__types__codec_config_default_impl(
+fn wire__crate__types__codec__codec_config_default_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -4673,7 +4708,7 @@ fn wire__crate__types__codec_config_default_impl(
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, ()>((move || {
-                    let output_ok = Ok::<_, ()>(crate::types::CodecConfig::default())?;
+                    let output_ok = Ok::<_, ()>(crate::types::codec::CodecConfig::default())?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -4744,7 +4779,7 @@ fn wire__crate__flutter__utils__generate_keys_impl(
         },
     )
 }
-fn wire__crate__types__is_allowed_server_url_impl(
+fn wire__crate__types__network__is_allowed_server_url_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -4768,7 +4803,7 @@ fn wire__crate__types__is_allowed_server_url_impl(
             let api_url = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             transform_result_sse::<_, ()>((move || {
-                let output_ok = Ok::<_, ()>(crate::types::is_allowed_server_url(api_url))?;
+                let output_ok = Ok::<_, ()>(crate::types::network::is_allowed_server_url(api_url))?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -4799,7 +4834,7 @@ fn wire__crate__player__load_ringtone_impl(
             let api_path = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
-                transform_result_sse::<_, crate::types::DartError>(
+                transform_result_sse::<_, crate::types::error::DartError>(
                     (move || async move {
                         let output_ok = crate::player::load_ringtone(api_path).await?;
                         std::result::Result::Ok(output_ok)
@@ -4844,7 +4879,7 @@ fn wire__crate__flutter__logging__log_frontend_impl(
         },
     )
 }
-fn wire__crate__types__network_settings_default_impl(
+fn wire__crate__types__network__network_settings_default_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -4869,7 +4904,7 @@ fn wire__crate__types__network_settings_default_impl(
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, ()>((move || {
-                    let output_ok = Ok::<_, ()>(crate::types::NetworkSettings::default())?;
+                    let output_ok = Ok::<_, ()>(crate::types::network::NetworkSettings::default())?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -4899,7 +4934,7 @@ fn wire__crate__flutter__utils__peer_id_from_key_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_key = <Vec<u8>>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, crate::types::DartError>((move || {
+            transform_result_sse::<_, crate::types::error::DartError>((move || {
                 let output_ok = crate::flutter::utils::peer_id_from_key(api_key)?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -4929,7 +4964,7 @@ fn wire__crate__flutter__utils__room_hash_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_peers = <Vec<String>>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, crate::types::DartError>((move || {
+            transform_result_sse::<_, crate::types::error::DartError>((move || {
                 let output_ok = crate::flutter::utils::room_hash(api_peers)?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -4967,7 +5002,7 @@ fn wire__crate__flutter__logging__rust_set_up_impl(
         },
     )
 }
-fn wire__crate__types__statistics_default_impl(
+fn wire__crate__types__event__statistics_default_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -4992,7 +5027,7 @@ fn wire__crate__types__statistics_default_impl(
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, ()>((move || {
-                    let output_ok = Ok::<_, ()>(crate::types::Statistics::default())?;
+                    let output_ok = Ok::<_, ()>(crate::types::event::Statistics::default())?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -5035,7 +5070,7 @@ fn wire__crate__flutter__utils__validate_peer_id_impl(
 fn decode_DartFn_Inputs_core_event_Output_unit_AnyhowException(
     dart_opaque: flutter_rust_bridge::DartOpaque,
 ) -> impl Fn(
-    crate::types::CoreEvent,
+    crate::types::event::CoreEvent,
 ) -> flutter_rust_bridge::DartFnFuture<
     std::result::Result<(), flutter_rust_bridge::for_generated::anyhow::Error>,
 > {
@@ -5043,7 +5078,7 @@ fn decode_DartFn_Inputs_core_event_Output_unit_AnyhowException(
 
     async fn body(
         dart_opaque: flutter_rust_bridge::DartOpaque,
-        arg0: crate::types::CoreEvent,
+        arg0: crate::types::event::CoreEvent,
     ) -> std::result::Result<(), flutter_rust_bridge::for_generated::anyhow::Error> {
         let args = vec![arg0.into_into_dart().into_dart()];
         let message = FLUTTER_RUST_BRIDGE_HANDLER
@@ -5063,7 +5098,7 @@ fn decode_DartFn_Inputs_core_event_Output_unit_AnyhowException(
         ans
     }
 
-    move |arg0: crate::types::CoreEvent| {
+    move |arg0: crate::types::event::CoreEvent| {
         flutter_rust_bridge::for_generated::convert_into_dart_fn_future(body(
             dart_opaque.clone(),
             arg0,
@@ -5379,12 +5414,12 @@ impl SseDecode for String {
     }
 }
 
-impl SseDecode for crate::types::AppliedNetworkSettings {
+impl SseDecode for crate::types::network::AppliedNetworkSettings {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut var_settings = <crate::types::NetworkSettings>::sse_decode(deserializer);
+        let mut var_settings = <crate::types::network::NetworkSettings>::sse_decode(deserializer);
         let mut var_connectionError = <Option<String>>::sse_decode(deserializer);
-        return crate::types::AppliedNetworkSettings {
+        return crate::types::network::AppliedNetworkSettings {
             settings: var_settings,
             connection_error: var_connectionError,
         };
@@ -5410,29 +5445,29 @@ impl SseDecode for bool {
     }
 }
 
-impl SseDecode for crate::types::CallState {
+impl SseDecode for crate::types::event::CallState {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut tag_ = <i32>::sse_decode(deserializer);
         match tag_ {
             0 => {
-                return crate::types::CallState::Connected;
+                return crate::types::event::CallState::Connected;
             }
             1 => {
-                return crate::types::CallState::Waiting;
+                return crate::types::event::CallState::Waiting;
             }
             2 => {
                 let mut var_field0 = <String>::sse_decode(deserializer);
-                return crate::types::CallState::RoomJoin(var_field0);
+                return crate::types::event::CallState::RoomJoin(var_field0);
             }
             3 => {
                 let mut var_field0 = <String>::sse_decode(deserializer);
-                return crate::types::CallState::RoomLeave(var_field0);
+                return crate::types::event::CallState::RoomLeave(var_field0);
             }
             4 => {
                 let mut var_field0 = <String>::sse_decode(deserializer);
                 let mut var_field1 = <bool>::sse_decode(deserializer);
-                return crate::types::CallState::CallEnded(var_field0, var_field1);
+                return crate::types::event::CallState::CallEnded(var_field0, var_field1);
             }
             _ => {
                 unimplemented!("");
@@ -5441,26 +5476,26 @@ impl SseDecode for crate::types::CallState {
     }
 }
 
-impl SseDecode for crate::types::ChatFile {
+impl SseDecode for crate::types::chat::ChatFile {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_name = <String>::sse_decode(deserializer);
         let mut var_data = <Vec<u8>>::sse_decode(deserializer);
-        return crate::types::ChatFile {
+        return crate::types::chat::ChatFile {
             name: var_name,
             data: var_data,
         };
     }
 }
 
-impl SseDecode for crate::types::CodecConfig {
+impl SseDecode for crate::types::codec::CodecConfig {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_enabled = <bool>::sse_decode(deserializer);
         let mut var_vbr = <bool>::sse_decode(deserializer);
         let mut var_residualBits = <f32>::sse_decode(deserializer);
         let mut var_vbrEffort = <u8>::sse_decode(deserializer);
-        return crate::types::CodecConfig {
+        return crate::types::codec::CodecConfig {
             enabled: var_enabled,
             vbr: var_vbr,
             residual_bits: var_residualBits,
@@ -5469,52 +5504,53 @@ impl SseDecode for crate::types::CodecConfig {
     }
 }
 
-impl SseDecode for crate::types::CoreEvent {
+impl SseDecode for crate::types::event::CoreEvent {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut tag_ = <i32>::sse_decode(deserializer);
         match tag_ {
             0 => {
-                let mut var_field0 = <crate::types::ManagerState>::sse_decode(deserializer);
-                return crate::types::CoreEvent::Manager(var_field0);
+                let mut var_field0 = <crate::types::event::ManagerState>::sse_decode(deserializer);
+                return crate::types::event::CoreEvent::Manager(var_field0);
             }
             1 => {
                 let mut var_peerId = <String>::sse_decode(deserializer);
-                let mut var_status = <crate::types::SessionStatus>::sse_decode(deserializer);
-                return crate::types::CoreEvent::Session {
+                let mut var_status = <crate::types::event::SessionStatus>::sse_decode(deserializer);
+                return crate::types::event::CoreEvent::Session {
                     peer_id: var_peerId,
                     status: var_status,
                 };
             }
             2 => {
                 let mut var_callId = <u32>::sse_decode(deserializer);
-                let mut var_state = <crate::types::CallState>::sse_decode(deserializer);
-                return crate::types::CoreEvent::Call {
+                let mut var_state = <crate::types::event::CallState>::sse_decode(deserializer);
+                return crate::types::event::CoreEvent::Call {
                     call_id: var_callId,
                     state: var_state,
                 };
             }
             3 => {
-                let mut var_field0 = <crate::types::IncomingCall>::sse_decode(deserializer);
-                return crate::types::CoreEvent::IncomingCall(var_field0);
+                let mut var_field0 = <crate::types::event::IncomingCall>::sse_decode(deserializer);
+                return crate::types::event::CoreEvent::IncomingCall(var_field0);
             }
             4 => {
                 let mut var_promptId = <u32>::sse_decode(deserializer);
-                return crate::types::CoreEvent::IncomingCallClosed {
+                return crate::types::event::CoreEvent::IncomingCallClosed {
                     prompt_id: var_promptId,
                 };
             }
             5 => {
-                let mut var_field0 = <crate::types::ReceivedChat>::sse_decode(deserializer);
-                return crate::types::CoreEvent::Chat(var_field0);
+                let mut var_field0 = <crate::types::chat::ReceivedChat>::sse_decode(deserializer);
+                return crate::types::event::CoreEvent::Chat(var_field0);
             }
             6 => {
-                let mut var_field0 = <crate::types::VideoLifecycleEvent>::sse_decode(deserializer);
-                return crate::types::CoreEvent::Video(var_field0);
+                let mut var_field0 =
+                    <crate::types::video::VideoLifecycleEvent>::sse_decode(deserializer);
+                return crate::types::event::CoreEvent::Video(var_field0);
             }
             7 => {
-                let mut var_field0 = <crate::types::Statistics>::sse_decode(deserializer);
-                return crate::types::CoreEvent::Statistics(var_field0);
+                let mut var_field0 = <crate::types::event::Statistics>::sse_decode(deserializer);
+                return crate::types::event::CoreEvent::Statistics(var_field0);
             }
             _ => {
                 unimplemented!("");
@@ -5523,11 +5559,11 @@ impl SseDecode for crate::types::CoreEvent {
     }
 }
 
-impl SseDecode for crate::types::DartError {
+impl SseDecode for crate::types::error::DartError {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_message = <String>::sse_decode(deserializer);
-        return crate::types::DartError {
+        return crate::types::error::DartError {
             message: var_message,
         };
     }
@@ -5559,13 +5595,13 @@ impl SseDecode for i32 {
     }
 }
 
-impl SseDecode for crate::types::IncomingCall {
+impl SseDecode for crate::types::event::IncomingCall {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_promptId = <u32>::sse_decode(deserializer);
         let mut var_peerId = <String>::sse_decode(deserializer);
         let mut var_ringtone = <Option<Vec<u8>>>::sse_decode(deserializer);
-        return crate::types::IncomingCall {
+        return crate::types::event::IncomingCall {
             prompt_id: var_promptId,
             peer_id: var_peerId,
             ringtone: var_ringtone,
@@ -5616,13 +5652,13 @@ impl SseDecode for Vec<crate::AudioDevice> {
     }
 }
 
-impl SseDecode for Vec<crate::types::ChatFile> {
+impl SseDecode for Vec<crate::types::chat::ChatFile> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut len_ = <i32>::sse_decode(deserializer);
         let mut ans_ = Vec::with_capacity(len_ as usize);
         for idx_ in 0..len_ {
-            ans_.push(<crate::types::ChatFile>::sse_decode(deserializer));
+            ans_.push(<crate::types::chat::ChatFile>::sse_decode(deserializer));
         }
         return ans_;
     }
@@ -5652,28 +5688,28 @@ impl SseDecode for Vec<(String, Vec<u8>)> {
     }
 }
 
-impl SseDecode for crate::types::ManagerState {
+impl SseDecode for crate::types::event::ManagerState {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut inner = <i32>::sse_decode(deserializer);
         return match inner {
-            0 => crate::types::ManagerState::Stopped,
-            1 => crate::types::ManagerState::Starting,
-            2 => crate::types::ManagerState::Active,
-            3 => crate::types::ManagerState::Failed,
+            0 => crate::types::event::ManagerState::Stopped,
+            1 => crate::types::event::ManagerState::Starting,
+            2 => crate::types::event::ManagerState::Active,
+            3 => crate::types::event::ManagerState::Failed,
             _ => unreachable!("Invalid variant for ManagerState: {}", inner),
         };
     }
 }
 
-impl SseDecode for crate::types::NetworkSettings {
+impl SseDecode for crate::types::network::NetworkSettings {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_listenPort = <u16>::sse_decode(deserializer);
         let mut var_bindAddresses = <Vec<String>>::sse_decode(deserializer);
         let mut var_relays = <Option<Vec<String>>>::sse_decode(deserializer);
         let mut var_pkarrRelay = <Option<String>>::sse_decode(deserializer);
-        return crate::types::NetworkSettings {
+        return crate::types::network::NetworkSettings {
             listen_port: var_listenPort,
             bind_addresses: var_bindAddresses,
             relays: var_relays,
@@ -5682,26 +5718,27 @@ impl SseDecode for crate::types::NetworkSettings {
     }
 }
 
-impl SseDecode for crate::types::NetworkSettingsError {
+impl SseDecode for crate::types::network::NetworkSettingsError {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut var_field = <Option<crate::types::NetworkSettingsField>>::sse_decode(deserializer);
+        let mut var_field =
+            <Option<crate::types::network::NetworkSettingsField>>::sse_decode(deserializer);
         let mut var_message = <String>::sse_decode(deserializer);
-        return crate::types::NetworkSettingsError {
+        return crate::types::network::NetworkSettingsError {
             field: var_field,
             message: var_message,
         };
     }
 }
 
-impl SseDecode for crate::types::NetworkSettingsField {
+impl SseDecode for crate::types::network::NetworkSettingsField {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut inner = <i32>::sse_decode(deserializer);
         return match inner {
-            0 => crate::types::NetworkSettingsField::BindAddresses,
-            1 => crate::types::NetworkSettingsField::Relays,
-            2 => crate::types::NetworkSettingsField::PkarrRelay,
+            0 => crate::types::network::NetworkSettingsField::BindAddresses,
+            1 => crate::types::network::NetworkSettingsField::Relays,
+            2 => crate::types::network::NetworkSettingsField::PkarrRelay,
             _ => unreachable!("Invalid variant for NetworkSettingsField: {}", inner),
         };
     }
@@ -5729,11 +5766,11 @@ impl SseDecode for Option<RecordingConfig> {
     }
 }
 
-impl SseDecode for Option<crate::types::NetworkSettingsField> {
+impl SseDecode for Option<crate::types::network::NetworkSettingsField> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
-            return Some(<crate::types::NetworkSettingsField>::sse_decode(
+            return Some(<crate::types::network::NetworkSettingsField>::sse_decode(
                 deserializer,
             ));
         } else {
@@ -5753,11 +5790,11 @@ impl SseDecode for Option<u32> {
     }
 }
 
-impl SseDecode for Option<crate::types::VideoTerminalReason> {
+impl SseDecode for Option<crate::types::video::VideoTerminalReason> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
-            return Some(<crate::types::VideoTerminalReason>::sse_decode(
+            return Some(<crate::types::video::VideoTerminalReason>::sse_decode(
                 deserializer,
             ));
         } else {
@@ -5788,15 +5825,15 @@ impl SseDecode for Option<Vec<u8>> {
     }
 }
 
-impl SseDecode for crate::types::ReceivedChat {
+impl SseDecode for crate::types::chat::ReceivedChat {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_callId = <u32>::sse_decode(deserializer);
         let mut var_peerId = <String>::sse_decode(deserializer);
         let mut var_text = <String>::sse_decode(deserializer);
         let mut var_time = <String>::sse_decode(deserializer);
-        let mut var_attachments = <Vec<crate::types::ChatFile>>::sse_decode(deserializer);
-        return crate::types::ReceivedChat {
+        let mut var_attachments = <Vec<crate::types::chat::ChatFile>>::sse_decode(deserializer);
+        return crate::types::chat::ReceivedChat {
             call_id: var_callId,
             peer_id: var_peerId,
             text: var_text,
@@ -5833,27 +5870,27 @@ impl SseDecode for (String, Vec<u8>) {
     }
 }
 
-impl SseDecode for crate::types::SessionStatus {
+impl SseDecode for crate::types::event::SessionStatus {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut tag_ = <i32>::sse_decode(deserializer);
         match tag_ {
             0 => {
-                return crate::types::SessionStatus::Connecting;
+                return crate::types::event::SessionStatus::Connecting;
             }
             1 => {
                 let mut var_relayed = <bool>::sse_decode(deserializer);
                 let mut var_remoteAddress = <String>::sse_decode(deserializer);
-                return crate::types::SessionStatus::Connected {
+                return crate::types::event::SessionStatus::Connected {
                     relayed: var_relayed,
                     remote_address: var_remoteAddress,
                 };
             }
             2 => {
-                return crate::types::SessionStatus::Inactive;
+                return crate::types::event::SessionStatus::Inactive;
             }
             3 => {
-                return crate::types::SessionStatus::Unknown;
+                return crate::types::event::SessionStatus::Unknown;
             }
             _ => {
                 unimplemented!("");
@@ -5862,7 +5899,7 @@ impl SseDecode for crate::types::SessionStatus {
     }
 }
 
-impl SseDecode for crate::types::Statistics {
+impl SseDecode for crate::types::event::Statistics {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_inputLevel = <f32>::sse_decode(deserializer);
@@ -5871,7 +5908,7 @@ impl SseDecode for crate::types::Statistics {
         let mut var_uploadBandwidth = <usize>::sse_decode(deserializer);
         let mut var_downloadBandwidth = <usize>::sse_decode(deserializer);
         let mut var_loss = <usize>::sse_decode(deserializer);
-        return crate::types::Statistics {
+        return crate::types::event::Statistics {
             input_level: var_inputLevel,
             output_level: var_outputLevel,
             latency: var_latency,
@@ -5923,29 +5960,30 @@ impl SseDecode for usize {
     }
 }
 
-impl SseDecode for crate::types::VideoCodec {
+impl SseDecode for crate::types::video::VideoCodec {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut inner = <i32>::sse_decode(deserializer);
         return match inner {
-            0 => crate::types::VideoCodec::H264,
-            1 => crate::types::VideoCodec::Hevc,
-            2 => crate::types::VideoCodec::Av1,
+            0 => crate::types::video::VideoCodec::H264,
+            1 => crate::types::video::VideoCodec::Hevc,
+            2 => crate::types::video::VideoCodec::Av1,
             _ => unreachable!("Invalid variant for VideoCodec: {}", inner),
         };
     }
 }
 
-impl SseDecode for crate::types::VideoLifecycleEvent {
+impl SseDecode for crate::types::video::VideoLifecycleEvent {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut var_identity = <crate::types::VideoSessionIdentity>::sse_decode(deserializer);
-        let mut var_role = <crate::types::VideoRole>::sse_decode(deserializer);
-        let mut var_source = <crate::types::VideoSource>::sse_decode(deserializer);
-        let mut var_phase = <crate::types::VideoPhase>::sse_decode(deserializer);
+        let mut var_identity =
+            <crate::types::video::VideoSessionIdentity>::sse_decode(deserializer);
+        let mut var_role = <crate::types::video::VideoRole>::sse_decode(deserializer);
+        let mut var_source = <crate::types::video::VideoSource>::sse_decode(deserializer);
+        let mut var_phase = <crate::types::video::VideoPhase>::sse_decode(deserializer);
         let mut var_terminalReason =
-            <Option<crate::types::VideoTerminalReason>>::sse_decode(deserializer);
-        return crate::types::VideoLifecycleEvent {
+            <Option<crate::types::video::VideoTerminalReason>>::sse_decode(deserializer);
+        return crate::types::video::VideoLifecycleEvent {
             identity: var_identity,
             role: var_role,
             source: var_source,
@@ -5955,14 +5993,14 @@ impl SseDecode for crate::types::VideoLifecycleEvent {
     }
 }
 
-impl SseDecode for crate::types::VideoMediaFormat {
+impl SseDecode for crate::types::video::VideoMediaFormat {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut tag_ = <i32>::sse_decode(deserializer);
         match tag_ {
             0 => {
-                let mut var_field0 = <crate::types::VideoCodec>::sse_decode(deserializer);
-                return crate::types::VideoMediaFormat::MpegTs(var_field0);
+                let mut var_field0 = <crate::types::video::VideoCodec>::sse_decode(deserializer);
+                return crate::types::video::VideoMediaFormat::MpegTs(var_field0);
             }
             _ => {
                 unimplemented!("");
@@ -5971,85 +6009,88 @@ impl SseDecode for crate::types::VideoMediaFormat {
     }
 }
 
-impl SseDecode for crate::types::VideoPhase {
+impl SseDecode for crate::types::video::VideoPhase {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut inner = <i32>::sse_decode(deserializer);
         return match inner {
-            0 => crate::types::VideoPhase::Offering,
-            1 => crate::types::VideoPhase::Starting,
-            2 => crate::types::VideoPhase::Active,
-            3 => crate::types::VideoPhase::Terminal,
+            0 => crate::types::video::VideoPhase::Offering,
+            1 => crate::types::video::VideoPhase::Starting,
+            2 => crate::types::video::VideoPhase::Active,
+            3 => crate::types::video::VideoPhase::Terminal,
             _ => unreachable!("Invalid variant for VideoPhase: {}", inner),
         };
     }
 }
 
-impl SseDecode for crate::types::VideoRole {
+impl SseDecode for crate::types::video::VideoRole {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut inner = <i32>::sse_decode(deserializer);
         return match inner {
-            0 => crate::types::VideoRole::Sender,
-            1 => crate::types::VideoRole::Receiver,
+            0 => crate::types::video::VideoRole::Sender,
+            1 => crate::types::video::VideoRole::Receiver,
             _ => unreachable!("Invalid variant for VideoRole: {}", inner),
         };
     }
 }
 
-impl SseDecode for crate::types::VideoSessionId {
+impl SseDecode for crate::types::video::VideoSessionId {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_field0 = <[u8; 16]>::sse_decode(deserializer);
-        return crate::types::VideoSessionId(var_field0);
+        return crate::types::video::VideoSessionId(var_field0);
     }
 }
 
-impl SseDecode for crate::types::VideoSessionIdentity {
+impl SseDecode for crate::types::video::VideoSessionIdentity {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_peerId = <String>::sse_decode(deserializer);
-        let mut var_sessionId = <crate::types::VideoSessionId>::sse_decode(deserializer);
-        return crate::types::VideoSessionIdentity {
+        let mut var_sessionId = <crate::types::video::VideoSessionId>::sse_decode(deserializer);
+        return crate::types::video::VideoSessionIdentity {
             peer_id: var_peerId,
             session_id: var_sessionId,
         };
     }
 }
 
-impl SseDecode for crate::types::VideoSource {
+impl SseDecode for crate::types::video::VideoSource {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut inner = <i32>::sse_decode(deserializer);
         return match inner {
-            0 => crate::types::VideoSource::Display,
+            0 => crate::types::video::VideoSource::Display,
             _ => unreachable!("Invalid variant for VideoSource: {}", inner),
         };
     }
 }
 
-impl SseDecode for crate::types::VideoStartOutcome {
+impl SseDecode for crate::types::video::VideoStartOutcome {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut tag_ = <i32>::sse_decode(deserializer);
         match tag_ {
             0 => {
-                let mut var_field0 = <crate::types::VideoSessionIdentity>::sse_decode(deserializer);
-                return crate::types::VideoStartOutcome::Requested(var_field0);
+                let mut var_field0 =
+                    <crate::types::video::VideoSessionIdentity>::sse_decode(deserializer);
+                return crate::types::video::VideoStartOutcome::Requested(var_field0);
             }
             1 => {
-                let mut var_field0 = <crate::types::VideoUnavailable>::sse_decode(deserializer);
-                return crate::types::VideoStartOutcome::Unavailable(var_field0);
+                let mut var_field0 =
+                    <crate::types::video::VideoUnavailable>::sse_decode(deserializer);
+                return crate::types::video::VideoStartOutcome::Unavailable(var_field0);
             }
             2 => {
-                return crate::types::VideoStartOutcome::NoSession;
+                return crate::types::video::VideoStartOutcome::NoSession;
             }
             3 => {
-                return crate::types::VideoStartOutcome::AlreadyActive;
+                return crate::types::video::VideoStartOutcome::AlreadyActive;
             }
             4 => {
-                let mut var_field0 = <crate::types::VideoTerminalReason>::sse_decode(deserializer);
-                return crate::types::VideoStartOutcome::Failed(var_field0);
+                let mut var_field0 =
+                    <crate::types::video::VideoTerminalReason>::sse_decode(deserializer);
+                return crate::types::video::VideoStartOutcome::Failed(var_field0);
             }
             _ => {
                 unimplemented!("");
@@ -6058,54 +6099,55 @@ impl SseDecode for crate::types::VideoStartOutcome {
     }
 }
 
-impl SseDecode for crate::types::VideoStopOutcome {
+impl SseDecode for crate::types::video::VideoStopOutcome {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut inner = <i32>::sse_decode(deserializer);
         return match inner {
-            0 => crate::types::VideoStopOutcome::Stopped,
-            1 => crate::types::VideoStopOutcome::NotFound,
+            0 => crate::types::video::VideoStopOutcome::Stopped,
+            1 => crate::types::video::VideoStopOutcome::NotFound,
             _ => unreachable!("Invalid variant for VideoStopOutcome: {}", inner),
         };
     }
 }
 
-impl SseDecode for crate::types::VideoTerminalReason {
+impl SseDecode for crate::types::video::VideoTerminalReason {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut inner = <i32>::sse_decode(deserializer);
         return match inner {
-            0 => crate::types::VideoTerminalReason::Stopped,
-            1 => crate::types::VideoTerminalReason::Rejected,
-            2 => crate::types::VideoTerminalReason::Failed,
-            3 => crate::types::VideoTerminalReason::TransportEnded,
-            4 => crate::types::VideoTerminalReason::Teardown,
+            0 => crate::types::video::VideoTerminalReason::Stopped,
+            1 => crate::types::video::VideoTerminalReason::Rejected,
+            2 => crate::types::video::VideoTerminalReason::Failed,
+            3 => crate::types::video::VideoTerminalReason::TransportEnded,
+            4 => crate::types::video::VideoTerminalReason::Teardown,
             _ => unreachable!("Invalid variant for VideoTerminalReason: {}", inner),
         };
     }
 }
 
-impl SseDecode for crate::types::VideoUnavailable {
+impl SseDecode for crate::types::video::VideoUnavailable {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut tag_ = <i32>::sse_decode(deserializer);
         match tag_ {
             0 => {
-                return crate::types::VideoUnavailable::PlatformUnsupported;
+                return crate::types::video::VideoUnavailable::PlatformUnsupported;
             }
             1 => {
-                return crate::types::VideoUnavailable::RuntimeUnavailable;
+                return crate::types::video::VideoUnavailable::RuntimeUnavailable;
             }
             2 => {
-                let mut var_field0 = <crate::types::VideoSource>::sse_decode(deserializer);
-                return crate::types::VideoUnavailable::SourceUnavailable(var_field0);
+                let mut var_field0 = <crate::types::video::VideoSource>::sse_decode(deserializer);
+                return crate::types::video::VideoUnavailable::SourceUnavailable(var_field0);
             }
             3 => {
-                let mut var_field0 = <crate::types::VideoMediaFormat>::sse_decode(deserializer);
-                return crate::types::VideoUnavailable::FormatUnavailable(var_field0);
+                let mut var_field0 =
+                    <crate::types::video::VideoMediaFormat>::sse_decode(deserializer);
+                return crate::types::video::VideoUnavailable::FormatUnavailable(var_field0);
             }
             4 => {
-                return crate::types::VideoUnavailable::ConfigurationUnavailable;
+                return crate::types::video::VideoUnavailable::ConfigurationUnavailable;
             }
             _ => {
                 unimplemented!("");
@@ -6123,7 +6165,12 @@ fn pde_ffi_dispatcher_primary_impl(
 ) {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        1 => wire__crate__types__Capabilities_default_impl(port, ptr, rust_vec_len, data_len),
+        1 => wire__crate__types__screenshare__Capabilities_default_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
         19 => wire__crate__overlay__Overlay_default_impl(port, ptr, rust_vec_len, data_len),
         20 => wire__crate__overlay__Overlay_disable_impl(port, ptr, rust_vec_len, data_len),
         21 => wire__crate__overlay__Overlay_enable_impl(port, ptr, rust_vec_len, data_len),
@@ -6145,21 +6192,31 @@ fn pde_ffi_dispatcher_primary_impl(
             rust_vec_len,
             data_len,
         ),
-        36 => wire__crate__types__ScreenshareConfig_capabilities_impl(
+        36 => wire__crate__types__screenshare__ScreenshareConfig_capabilities_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        37 => wire__crate__types__ScreenshareConfig_default_impl(port, ptr, rust_vec_len, data_len),
-        38 => wire__crate__types__ScreenshareConfig_new_impl(port, ptr, rust_vec_len, data_len),
-        39 => wire__crate__types__ScreenshareConfig_recording_config_impl(
+        37 => wire__crate__types__screenshare__ScreenshareConfig_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        41 => wire__crate__types__ScreenshareConfig_update_recording_config_impl(
+        38 => wire__crate__types__screenshare__ScreenshareConfig_new_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        39 => wire__crate__types__screenshare__ScreenshareConfig_recording_config_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        41 => wire__crate__types__screenshare__ScreenshareConfig_update_recording_config_impl(
             port,
             ptr,
             rust_vec_len,
@@ -6221,10 +6278,17 @@ fn pde_ffi_dispatcher_primary_impl(
             rust_vec_len,
             data_len,
         ),
-        88 => wire__crate__types__codec_config_default_impl(port, ptr, rust_vec_len, data_len),
+        88 => {
+            wire__crate__types__codec__codec_config_default_impl(port, ptr, rust_vec_len, data_len)
+        }
         92 => wire__crate__player__load_ringtone_impl(port, ptr, rust_vec_len, data_len),
-        94 => wire__crate__types__network_settings_default_impl(port, ptr, rust_vec_len, data_len),
-        98 => wire__crate__types__statistics_default_impl(port, ptr, rust_vec_len, data_len),
+        94 => wire__crate__types__network__network_settings_default_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        98 => wire__crate__types__event__statistics_default_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -6237,34 +6301,72 @@ fn pde_ffi_dispatcher_sync_impl(
 ) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        2 => wire__crate__types__Capabilities_devices_impl(ptr, rust_vec_len, data_len),
-        3 => wire__crate__types__Capabilities_encoders_impl(ptr, rust_vec_len, data_len),
-        4 => wire__crate__types__ChatMessage_attachments_impl(ptr, rust_vec_len, data_len),
-        5 => {
-            wire__crate__types__ChatMessage_auto_accessor_get_text_impl(ptr, rust_vec_len, data_len)
+        2 => {
+            wire__crate__types__screenshare__Capabilities_devices_impl(ptr, rust_vec_len, data_len)
         }
-        6 => {
-            wire__crate__types__ChatMessage_auto_accessor_set_text_impl(ptr, rust_vec_len, data_len)
+        3 => {
+            wire__crate__types__screenshare__Capabilities_encoders_impl(ptr, rust_vec_len, data_len)
         }
-        7 => wire__crate__types__ChatMessage_clear_attachments_impl(ptr, rust_vec_len, data_len),
-        8 => wire__crate__types__ChatMessage_time_impl(ptr, rust_vec_len, data_len),
-        9 => wire__crate__types__Contact_from_parts_impl(ptr, rust_vec_len, data_len),
-        10 => wire__crate__types__Contact_id_impl(ptr, rust_vec_len, data_len),
-        11 => wire__crate__types__Contact_new_impl(ptr, rust_vec_len, data_len),
-        12 => wire__crate__types__Contact_nickname_impl(ptr, rust_vec_len, data_len),
-        13 => wire__crate__types__Contact_output_volume_impl(ptr, rust_vec_len, data_len),
-        14 => wire__crate__types__Contact_peer_id_impl(ptr, rust_vec_len, data_len),
-        15 => wire__crate__types__Contact_pub_clone_impl(ptr, rust_vec_len, data_len),
-        16 => wire__crate__types__Contact_set_nickname_impl(ptr, rust_vec_len, data_len),
-        17 => wire__crate__types__Contact_set_output_volume_impl(ptr, rust_vec_len, data_len),
+        4 => wire__crate__types__chat__ChatMessage_attachments_impl(ptr, rust_vec_len, data_len),
+        5 => wire__crate__types__chat__ChatMessage_auto_accessor_get_text_impl(
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        6 => wire__crate__types__chat__ChatMessage_auto_accessor_set_text_impl(
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        7 => wire__crate__types__chat__ChatMessage_clear_attachments_impl(
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        8 => wire__crate__types__chat__ChatMessage_time_impl(ptr, rust_vec_len, data_len),
+        9 => wire__crate__types__contact__Contact_from_parts_impl(ptr, rust_vec_len, data_len),
+        10 => wire__crate__types__contact__Contact_id_impl(ptr, rust_vec_len, data_len),
+        11 => wire__crate__types__contact__Contact_new_impl(ptr, rust_vec_len, data_len),
+        12 => wire__crate__types__contact__Contact_nickname_impl(ptr, rust_vec_len, data_len),
+        13 => wire__crate__types__contact__Contact_output_volume_impl(ptr, rust_vec_len, data_len),
+        14 => wire__crate__types__contact__Contact_peer_id_impl(ptr, rust_vec_len, data_len),
+        15 => wire__crate__types__contact__Contact_pub_clone_impl(ptr, rust_vec_len, data_len),
+        16 => wire__crate__types__contact__Contact_set_nickname_impl(ptr, rust_vec_len, data_len),
+        17 => {
+            wire__crate__types__contact__Contact_set_output_volume_impl(ptr, rust_vec_len, data_len)
+        }
         18 => wire__crate__player__FlutterSoundHandle_cancel_impl(ptr, rust_vec_len, data_len),
         25 => wire__crate__overlay__Overlay_screen_resolution_impl(ptr, rust_vec_len, data_len),
-        31 => wire__crate__types__RecordingConfig_bitrate_impl(ptr, rust_vec_len, data_len),
-        32 => wire__crate__types__RecordingConfig_device_impl(ptr, rust_vec_len, data_len),
-        33 => wire__crate__types__RecordingConfig_encoder_impl(ptr, rust_vec_len, data_len),
-        34 => wire__crate__types__RecordingConfig_framerate_impl(ptr, rust_vec_len, data_len),
-        35 => wire__crate__types__RecordingConfig_height_impl(ptr, rust_vec_len, data_len),
-        40 => wire__crate__types__ScreenshareConfig_to_bytes_impl(ptr, rust_vec_len, data_len),
+        31 => wire__crate__types__screenshare__RecordingConfig_bitrate_impl(
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        32 => wire__crate__types__screenshare__RecordingConfig_device_impl(
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        33 => wire__crate__types__screenshare__RecordingConfig_encoder_impl(
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        34 => wire__crate__types__screenshare__RecordingConfig_framerate_impl(
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        35 => wire__crate__types__screenshare__RecordingConfig_height_impl(
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        40 => wire__crate__types__screenshare__ScreenshareConfig_to_bytes_impl(
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
         42 => wire__crate__player__SoundPlayer_host_impl(ptr, rust_vec_len, data_len),
         43 => wire__crate__player__SoundPlayer_new_impl(ptr, rust_vec_len, data_len),
         46 => {
@@ -6301,7 +6403,7 @@ fn pde_ffi_dispatcher_sync_impl(
         87 => wire__crate__flutter__Telepathy_update_contact_impl(ptr, rust_vec_len, data_len),
         89 => wire__crate__flutter__logging__create_log_stream_impl(ptr, rust_vec_len, data_len),
         90 => wire__crate__flutter__utils__generate_keys_impl(ptr, rust_vec_len, data_len),
-        91 => wire__crate__types__is_allowed_server_url_impl(ptr, rust_vec_len, data_len),
+        91 => wire__crate__types__network__is_allowed_server_url_impl(ptr, rust_vec_len, data_len),
         93 => wire__crate__flutter__logging__log_frontend_impl(ptr, rust_vec_len, data_len),
         95 => wire__crate__flutter__utils__peer_id_from_key_impl(ptr, rust_vec_len, data_len),
         96 => wire__crate__flutter__utils__room_hash_impl(ptr, rust_vec_len, data_len),
@@ -6502,7 +6604,7 @@ impl flutter_rust_bridge::IntoIntoDart<FrbWrapper<Telepathy>> for Telepathy {
 }
 
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::AppliedNetworkSettings {
+impl flutter_rust_bridge::IntoDart for crate::types::network::AppliedNetworkSettings {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
             self.settings.into_into_dart().into_dart(),
@@ -6512,13 +6614,13 @@ impl flutter_rust_bridge::IntoDart for crate::types::AppliedNetworkSettings {
     }
 }
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
-    for crate::types::AppliedNetworkSettings
+    for crate::types::network::AppliedNetworkSettings
 {
 }
-impl flutter_rust_bridge::IntoIntoDart<crate::types::AppliedNetworkSettings>
-    for crate::types::AppliedNetworkSettings
+impl flutter_rust_bridge::IntoIntoDart<crate::types::network::AppliedNetworkSettings>
+    for crate::types::network::AppliedNetworkSettings
 {
-    fn into_into_dart(self) -> crate::types::AppliedNetworkSettings {
+    fn into_into_dart(self) -> crate::types::network::AppliedNetworkSettings {
         self
     }
 }
@@ -6539,18 +6641,18 @@ impl flutter_rust_bridge::IntoIntoDart<crate::AudioDevice> for crate::AudioDevic
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::CallState {
+impl flutter_rust_bridge::IntoDart for crate::types::event::CallState {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
-            crate::types::CallState::Connected => [0.into_dart()].into_dart(),
-            crate::types::CallState::Waiting => [1.into_dart()].into_dart(),
-            crate::types::CallState::RoomJoin(field0) => {
+            crate::types::event::CallState::Connected => [0.into_dart()].into_dart(),
+            crate::types::event::CallState::Waiting => [1.into_dart()].into_dart(),
+            crate::types::event::CallState::RoomJoin(field0) => {
                 [2.into_dart(), field0.into_into_dart().into_dart()].into_dart()
             }
-            crate::types::CallState::RoomLeave(field0) => {
+            crate::types::event::CallState::RoomLeave(field0) => {
                 [3.into_dart(), field0.into_into_dart().into_dart()].into_dart()
             }
-            crate::types::CallState::CallEnded(field0, field1) => [
+            crate::types::event::CallState::CallEnded(field0, field1) => [
                 4.into_dart(),
                 field0.into_into_dart().into_dart(),
                 field1.into_into_dart().into_dart(),
@@ -6562,14 +6664,19 @@ impl flutter_rust_bridge::IntoDart for crate::types::CallState {
         }
     }
 }
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::types::CallState {}
-impl flutter_rust_bridge::IntoIntoDart<crate::types::CallState> for crate::types::CallState {
-    fn into_into_dart(self) -> crate::types::CallState {
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::types::event::CallState
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::types::event::CallState>
+    for crate::types::event::CallState
+{
+    fn into_into_dart(self) -> crate::types::event::CallState {
         self
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::ChatFile {
+impl flutter_rust_bridge::IntoDart for crate::types::chat::ChatFile {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
             self.name.into_into_dart().into_dart(),
@@ -6578,14 +6685,16 @@ impl flutter_rust_bridge::IntoDart for crate::types::ChatFile {
         .into_dart()
     }
 }
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::types::ChatFile {}
-impl flutter_rust_bridge::IntoIntoDart<crate::types::ChatFile> for crate::types::ChatFile {
-    fn into_into_dart(self) -> crate::types::ChatFile {
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::types::chat::ChatFile {}
+impl flutter_rust_bridge::IntoIntoDart<crate::types::chat::ChatFile>
+    for crate::types::chat::ChatFile
+{
+    fn into_into_dart(self) -> crate::types::chat::ChatFile {
         self
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::CodecConfig {
+impl flutter_rust_bridge::IntoDart for crate::types::codec::CodecConfig {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
             self.enabled.into_into_dart().into_dart(),
@@ -6596,44 +6705,49 @@ impl flutter_rust_bridge::IntoDart for crate::types::CodecConfig {
         .into_dart()
     }
 }
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::types::CodecConfig {}
-impl flutter_rust_bridge::IntoIntoDart<crate::types::CodecConfig> for crate::types::CodecConfig {
-    fn into_into_dart(self) -> crate::types::CodecConfig {
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::types::codec::CodecConfig
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::types::codec::CodecConfig>
+    for crate::types::codec::CodecConfig
+{
+    fn into_into_dart(self) -> crate::types::codec::CodecConfig {
         self
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::CoreEvent {
+impl flutter_rust_bridge::IntoDart for crate::types::event::CoreEvent {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
-            crate::types::CoreEvent::Manager(field0) => {
+            crate::types::event::CoreEvent::Manager(field0) => {
                 [0.into_dart(), field0.into_into_dart().into_dart()].into_dart()
             }
-            crate::types::CoreEvent::Session { peer_id, status } => [
+            crate::types::event::CoreEvent::Session { peer_id, status } => [
                 1.into_dart(),
                 peer_id.into_into_dart().into_dart(),
                 status.into_into_dart().into_dart(),
             ]
             .into_dart(),
-            crate::types::CoreEvent::Call { call_id, state } => [
+            crate::types::event::CoreEvent::Call { call_id, state } => [
                 2.into_dart(),
                 call_id.into_into_dart().into_dart(),
                 state.into_into_dart().into_dart(),
             ]
             .into_dart(),
-            crate::types::CoreEvent::IncomingCall(field0) => {
+            crate::types::event::CoreEvent::IncomingCall(field0) => {
                 [3.into_dart(), field0.into_into_dart().into_dart()].into_dart()
             }
-            crate::types::CoreEvent::IncomingCallClosed { prompt_id } => {
+            crate::types::event::CoreEvent::IncomingCallClosed { prompt_id } => {
                 [4.into_dart(), prompt_id.into_into_dart().into_dart()].into_dart()
             }
-            crate::types::CoreEvent::Chat(field0) => {
+            crate::types::event::CoreEvent::Chat(field0) => {
                 [5.into_dart(), field0.into_into_dart().into_dart()].into_dart()
             }
-            crate::types::CoreEvent::Video(field0) => {
+            crate::types::event::CoreEvent::Video(field0) => {
                 [6.into_dart(), field0.into_into_dart().into_dart()].into_dart()
             }
-            crate::types::CoreEvent::Statistics(field0) => {
+            crate::types::event::CoreEvent::Statistics(field0) => {
                 [7.into_dart(), field0.into_into_dart().into_dart()].into_dart()
             }
             _ => {
@@ -6642,21 +6756,31 @@ impl flutter_rust_bridge::IntoDart for crate::types::CoreEvent {
         }
     }
 }
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::types::CoreEvent {}
-impl flutter_rust_bridge::IntoIntoDart<crate::types::CoreEvent> for crate::types::CoreEvent {
-    fn into_into_dart(self) -> crate::types::CoreEvent {
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::types::event::CoreEvent
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::types::event::CoreEvent>
+    for crate::types::event::CoreEvent
+{
+    fn into_into_dart(self) -> crate::types::event::CoreEvent {
         self
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::DartError {
+impl flutter_rust_bridge::IntoDart for crate::types::error::DartError {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [self.message.into_into_dart().into_dart()].into_dart()
     }
 }
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::types::DartError {}
-impl flutter_rust_bridge::IntoIntoDart<crate::types::DartError> for crate::types::DartError {
-    fn into_into_dart(self) -> crate::types::DartError {
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::types::error::DartError
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::types::error::DartError>
+    for crate::types::error::DartError
+{
+    fn into_into_dart(self) -> crate::types::error::DartError {
         self
     }
 }
@@ -6682,7 +6806,7 @@ impl flutter_rust_bridge::IntoIntoDart<crate::flutter::logging::FrontendLogLevel
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::IncomingCall {
+impl flutter_rust_bridge::IntoDart for crate::types::event::IncomingCall {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
             self.prompt_id.into_into_dart().into_dart(),
@@ -6692,14 +6816,19 @@ impl flutter_rust_bridge::IntoDart for crate::types::IncomingCall {
         .into_dart()
     }
 }
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::types::IncomingCall {}
-impl flutter_rust_bridge::IntoIntoDart<crate::types::IncomingCall> for crate::types::IncomingCall {
-    fn into_into_dart(self) -> crate::types::IncomingCall {
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::types::event::IncomingCall
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::types::event::IncomingCall>
+    for crate::types::event::IncomingCall
+{
+    fn into_into_dart(self) -> crate::types::event::IncomingCall {
         self
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::ManagerState {
+impl flutter_rust_bridge::IntoDart for crate::types::event::ManagerState {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
             Self::Stopped => 0.into_dart(),
@@ -6710,14 +6839,19 @@ impl flutter_rust_bridge::IntoDart for crate::types::ManagerState {
         }
     }
 }
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::types::ManagerState {}
-impl flutter_rust_bridge::IntoIntoDart<crate::types::ManagerState> for crate::types::ManagerState {
-    fn into_into_dart(self) -> crate::types::ManagerState {
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::types::event::ManagerState
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::types::event::ManagerState>
+    for crate::types::event::ManagerState
+{
+    fn into_into_dart(self) -> crate::types::event::ManagerState {
         self
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::NetworkSettings {
+impl flutter_rust_bridge::IntoDart for crate::types::network::NetworkSettings {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
             self.listen_port.into_into_dart().into_dart(),
@@ -6728,16 +6862,19 @@ impl flutter_rust_bridge::IntoDart for crate::types::NetworkSettings {
         .into_dart()
     }
 }
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::types::NetworkSettings {}
-impl flutter_rust_bridge::IntoIntoDart<crate::types::NetworkSettings>
-    for crate::types::NetworkSettings
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::types::network::NetworkSettings
 {
-    fn into_into_dart(self) -> crate::types::NetworkSettings {
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::types::network::NetworkSettings>
+    for crate::types::network::NetworkSettings
+{
+    fn into_into_dart(self) -> crate::types::network::NetworkSettings {
         self
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::NetworkSettingsError {
+impl flutter_rust_bridge::IntoDart for crate::types::network::NetworkSettingsError {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
             self.field.into_into_dart().into_dart(),
@@ -6747,18 +6884,18 @@ impl flutter_rust_bridge::IntoDart for crate::types::NetworkSettingsError {
     }
 }
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
-    for crate::types::NetworkSettingsError
+    for crate::types::network::NetworkSettingsError
 {
 }
-impl flutter_rust_bridge::IntoIntoDart<crate::types::NetworkSettingsError>
-    for crate::types::NetworkSettingsError
+impl flutter_rust_bridge::IntoIntoDart<crate::types::network::NetworkSettingsError>
+    for crate::types::network::NetworkSettingsError
 {
-    fn into_into_dart(self) -> crate::types::NetworkSettingsError {
+    fn into_into_dart(self) -> crate::types::network::NetworkSettingsError {
         self
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::NetworkSettingsField {
+impl flutter_rust_bridge::IntoDart for crate::types::network::NetworkSettingsField {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
             Self::BindAddresses => 0.into_dart(),
@@ -6769,18 +6906,18 @@ impl flutter_rust_bridge::IntoDart for crate::types::NetworkSettingsField {
     }
 }
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
-    for crate::types::NetworkSettingsField
+    for crate::types::network::NetworkSettingsField
 {
 }
-impl flutter_rust_bridge::IntoIntoDart<crate::types::NetworkSettingsField>
-    for crate::types::NetworkSettingsField
+impl flutter_rust_bridge::IntoIntoDart<crate::types::network::NetworkSettingsField>
+    for crate::types::network::NetworkSettingsField
 {
-    fn into_into_dart(self) -> crate::types::NetworkSettingsField {
+    fn into_into_dart(self) -> crate::types::network::NetworkSettingsField {
         self
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::ReceivedChat {
+impl flutter_rust_bridge::IntoDart for crate::types::chat::ReceivedChat {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
             self.call_id.into_into_dart().into_dart(),
@@ -6792,18 +6929,23 @@ impl flutter_rust_bridge::IntoDart for crate::types::ReceivedChat {
         .into_dart()
     }
 }
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::types::ReceivedChat {}
-impl flutter_rust_bridge::IntoIntoDart<crate::types::ReceivedChat> for crate::types::ReceivedChat {
-    fn into_into_dart(self) -> crate::types::ReceivedChat {
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::types::chat::ReceivedChat
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::types::chat::ReceivedChat>
+    for crate::types::chat::ReceivedChat
+{
+    fn into_into_dart(self) -> crate::types::chat::ReceivedChat {
         self
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::SessionStatus {
+impl flutter_rust_bridge::IntoDart for crate::types::event::SessionStatus {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
-            crate::types::SessionStatus::Connecting => [0.into_dart()].into_dart(),
-            crate::types::SessionStatus::Connected {
+            crate::types::event::SessionStatus::Connecting => [0.into_dart()].into_dart(),
+            crate::types::event::SessionStatus::Connected {
                 relayed,
                 remote_address,
             } => [
@@ -6812,24 +6954,27 @@ impl flutter_rust_bridge::IntoDart for crate::types::SessionStatus {
                 remote_address.into_into_dart().into_dart(),
             ]
             .into_dart(),
-            crate::types::SessionStatus::Inactive => [2.into_dart()].into_dart(),
-            crate::types::SessionStatus::Unknown => [3.into_dart()].into_dart(),
+            crate::types::event::SessionStatus::Inactive => [2.into_dart()].into_dart(),
+            crate::types::event::SessionStatus::Unknown => [3.into_dart()].into_dart(),
             _ => {
                 unimplemented!("");
             }
         }
     }
 }
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::types::SessionStatus {}
-impl flutter_rust_bridge::IntoIntoDart<crate::types::SessionStatus>
-    for crate::types::SessionStatus
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::types::event::SessionStatus
 {
-    fn into_into_dart(self) -> crate::types::SessionStatus {
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::types::event::SessionStatus>
+    for crate::types::event::SessionStatus
+{
+    fn into_into_dart(self) -> crate::types::event::SessionStatus {
         self
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::Statistics {
+impl flutter_rust_bridge::IntoDart for crate::types::event::Statistics {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
             self.input_level.into_into_dart().into_dart(),
@@ -6842,14 +6987,19 @@ impl flutter_rust_bridge::IntoDart for crate::types::Statistics {
         .into_dart()
     }
 }
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::types::Statistics {}
-impl flutter_rust_bridge::IntoIntoDart<crate::types::Statistics> for crate::types::Statistics {
-    fn into_into_dart(self) -> crate::types::Statistics {
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::types::event::Statistics
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::types::event::Statistics>
+    for crate::types::event::Statistics
+{
+    fn into_into_dart(self) -> crate::types::event::Statistics {
         self
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::VideoCodec {
+impl flutter_rust_bridge::IntoDart for crate::types::video::VideoCodec {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
             Self::H264 => 0.into_dart(),
@@ -6859,14 +7009,19 @@ impl flutter_rust_bridge::IntoDart for crate::types::VideoCodec {
         }
     }
 }
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::types::VideoCodec {}
-impl flutter_rust_bridge::IntoIntoDart<crate::types::VideoCodec> for crate::types::VideoCodec {
-    fn into_into_dart(self) -> crate::types::VideoCodec {
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::types::video::VideoCodec
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::types::video::VideoCodec>
+    for crate::types::video::VideoCodec
+{
+    fn into_into_dart(self) -> crate::types::video::VideoCodec {
         self
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::VideoLifecycleEvent {
+impl flutter_rust_bridge::IntoDart for crate::types::video::VideoLifecycleEvent {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
             self.identity.into_into_dart().into_dart(),
@@ -6879,21 +7034,21 @@ impl flutter_rust_bridge::IntoDart for crate::types::VideoLifecycleEvent {
     }
 }
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
-    for crate::types::VideoLifecycleEvent
+    for crate::types::video::VideoLifecycleEvent
 {
 }
-impl flutter_rust_bridge::IntoIntoDart<crate::types::VideoLifecycleEvent>
-    for crate::types::VideoLifecycleEvent
+impl flutter_rust_bridge::IntoIntoDart<crate::types::video::VideoLifecycleEvent>
+    for crate::types::video::VideoLifecycleEvent
 {
-    fn into_into_dart(self) -> crate::types::VideoLifecycleEvent {
+    fn into_into_dart(self) -> crate::types::video::VideoLifecycleEvent {
         self
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::VideoMediaFormat {
+impl flutter_rust_bridge::IntoDart for crate::types::video::VideoMediaFormat {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
-            crate::types::VideoMediaFormat::MpegTs(field0) => {
+            crate::types::video::VideoMediaFormat::MpegTs(field0) => {
                 [0.into_dart(), field0.into_into_dart().into_dart()].into_dart()
             }
             _ => {
@@ -6903,18 +7058,18 @@ impl flutter_rust_bridge::IntoDart for crate::types::VideoMediaFormat {
     }
 }
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
-    for crate::types::VideoMediaFormat
+    for crate::types::video::VideoMediaFormat
 {
 }
-impl flutter_rust_bridge::IntoIntoDart<crate::types::VideoMediaFormat>
-    for crate::types::VideoMediaFormat
+impl flutter_rust_bridge::IntoIntoDart<crate::types::video::VideoMediaFormat>
+    for crate::types::video::VideoMediaFormat
 {
-    fn into_into_dart(self) -> crate::types::VideoMediaFormat {
+    fn into_into_dart(self) -> crate::types::video::VideoMediaFormat {
         self
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::VideoPhase {
+impl flutter_rust_bridge::IntoDart for crate::types::video::VideoPhase {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
             Self::Offering => 0.into_dart(),
@@ -6925,14 +7080,19 @@ impl flutter_rust_bridge::IntoDart for crate::types::VideoPhase {
         }
     }
 }
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::types::VideoPhase {}
-impl flutter_rust_bridge::IntoIntoDart<crate::types::VideoPhase> for crate::types::VideoPhase {
-    fn into_into_dart(self) -> crate::types::VideoPhase {
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::types::video::VideoPhase
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::types::video::VideoPhase>
+    for crate::types::video::VideoPhase
+{
+    fn into_into_dart(self) -> crate::types::video::VideoPhase {
         self
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::VideoRole {
+impl flutter_rust_bridge::IntoDart for crate::types::video::VideoRole {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
             Self::Sender => 0.into_dart(),
@@ -6941,28 +7101,36 @@ impl flutter_rust_bridge::IntoDart for crate::types::VideoRole {
         }
     }
 }
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::types::VideoRole {}
-impl flutter_rust_bridge::IntoIntoDart<crate::types::VideoRole> for crate::types::VideoRole {
-    fn into_into_dart(self) -> crate::types::VideoRole {
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::types::video::VideoRole
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::types::video::VideoRole>
+    for crate::types::video::VideoRole
+{
+    fn into_into_dart(self) -> crate::types::video::VideoRole {
         self
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::VideoSessionId {
+impl flutter_rust_bridge::IntoDart for crate::types::video::VideoSessionId {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [self.0.into_into_dart().into_dart()].into_dart()
     }
 }
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::types::VideoSessionId {}
-impl flutter_rust_bridge::IntoIntoDart<crate::types::VideoSessionId>
-    for crate::types::VideoSessionId
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::types::video::VideoSessionId
 {
-    fn into_into_dart(self) -> crate::types::VideoSessionId {
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::types::video::VideoSessionId>
+    for crate::types::video::VideoSessionId
+{
+    fn into_into_dart(self) -> crate::types::video::VideoSessionId {
         self
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::VideoSessionIdentity {
+impl flutter_rust_bridge::IntoDart for crate::types::video::VideoSessionIdentity {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
             self.peer_id.into_into_dart().into_dart(),
@@ -6972,18 +7140,18 @@ impl flutter_rust_bridge::IntoDart for crate::types::VideoSessionIdentity {
     }
 }
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
-    for crate::types::VideoSessionIdentity
+    for crate::types::video::VideoSessionIdentity
 {
 }
-impl flutter_rust_bridge::IntoIntoDart<crate::types::VideoSessionIdentity>
-    for crate::types::VideoSessionIdentity
+impl flutter_rust_bridge::IntoIntoDart<crate::types::video::VideoSessionIdentity>
+    for crate::types::video::VideoSessionIdentity
 {
-    fn into_into_dart(self) -> crate::types::VideoSessionIdentity {
+    fn into_into_dart(self) -> crate::types::video::VideoSessionIdentity {
         self
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::VideoSource {
+impl flutter_rust_bridge::IntoDart for crate::types::video::VideoSource {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
             Self::Display => 0.into_dart(),
@@ -6991,25 +7159,30 @@ impl flutter_rust_bridge::IntoDart for crate::types::VideoSource {
         }
     }
 }
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::types::VideoSource {}
-impl flutter_rust_bridge::IntoIntoDart<crate::types::VideoSource> for crate::types::VideoSource {
-    fn into_into_dart(self) -> crate::types::VideoSource {
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::types::video::VideoSource
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::types::video::VideoSource>
+    for crate::types::video::VideoSource
+{
+    fn into_into_dart(self) -> crate::types::video::VideoSource {
         self
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::VideoStartOutcome {
+impl flutter_rust_bridge::IntoDart for crate::types::video::VideoStartOutcome {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
-            crate::types::VideoStartOutcome::Requested(field0) => {
+            crate::types::video::VideoStartOutcome::Requested(field0) => {
                 [0.into_dart(), field0.into_into_dart().into_dart()].into_dart()
             }
-            crate::types::VideoStartOutcome::Unavailable(field0) => {
+            crate::types::video::VideoStartOutcome::Unavailable(field0) => {
                 [1.into_dart(), field0.into_into_dart().into_dart()].into_dart()
             }
-            crate::types::VideoStartOutcome::NoSession => [2.into_dart()].into_dart(),
-            crate::types::VideoStartOutcome::AlreadyActive => [3.into_dart()].into_dart(),
-            crate::types::VideoStartOutcome::Failed(field0) => {
+            crate::types::video::VideoStartOutcome::NoSession => [2.into_dart()].into_dart(),
+            crate::types::video::VideoStartOutcome::AlreadyActive => [3.into_dart()].into_dart(),
+            crate::types::video::VideoStartOutcome::Failed(field0) => {
                 [4.into_dart(), field0.into_into_dart().into_dart()].into_dart()
             }
             _ => {
@@ -7019,18 +7192,18 @@ impl flutter_rust_bridge::IntoDart for crate::types::VideoStartOutcome {
     }
 }
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
-    for crate::types::VideoStartOutcome
+    for crate::types::video::VideoStartOutcome
 {
 }
-impl flutter_rust_bridge::IntoIntoDart<crate::types::VideoStartOutcome>
-    for crate::types::VideoStartOutcome
+impl flutter_rust_bridge::IntoIntoDart<crate::types::video::VideoStartOutcome>
+    for crate::types::video::VideoStartOutcome
 {
-    fn into_into_dart(self) -> crate::types::VideoStartOutcome {
+    fn into_into_dart(self) -> crate::types::video::VideoStartOutcome {
         self
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::VideoStopOutcome {
+impl flutter_rust_bridge::IntoDart for crate::types::video::VideoStopOutcome {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
             Self::Stopped => 0.into_dart(),
@@ -7040,18 +7213,18 @@ impl flutter_rust_bridge::IntoDart for crate::types::VideoStopOutcome {
     }
 }
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
-    for crate::types::VideoStopOutcome
+    for crate::types::video::VideoStopOutcome
 {
 }
-impl flutter_rust_bridge::IntoIntoDart<crate::types::VideoStopOutcome>
-    for crate::types::VideoStopOutcome
+impl flutter_rust_bridge::IntoIntoDart<crate::types::video::VideoStopOutcome>
+    for crate::types::video::VideoStopOutcome
 {
-    fn into_into_dart(self) -> crate::types::VideoStopOutcome {
+    fn into_into_dart(self) -> crate::types::video::VideoStopOutcome {
         self
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::VideoTerminalReason {
+impl flutter_rust_bridge::IntoDart for crate::types::video::VideoTerminalReason {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
             Self::Stopped => 0.into_dart(),
@@ -7064,29 +7237,35 @@ impl flutter_rust_bridge::IntoDart for crate::types::VideoTerminalReason {
     }
 }
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
-    for crate::types::VideoTerminalReason
+    for crate::types::video::VideoTerminalReason
 {
 }
-impl flutter_rust_bridge::IntoIntoDart<crate::types::VideoTerminalReason>
-    for crate::types::VideoTerminalReason
+impl flutter_rust_bridge::IntoIntoDart<crate::types::video::VideoTerminalReason>
+    for crate::types::video::VideoTerminalReason
 {
-    fn into_into_dart(self) -> crate::types::VideoTerminalReason {
+    fn into_into_dart(self) -> crate::types::video::VideoTerminalReason {
         self
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::VideoUnavailable {
+impl flutter_rust_bridge::IntoDart for crate::types::video::VideoUnavailable {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
-            crate::types::VideoUnavailable::PlatformUnsupported => [0.into_dart()].into_dart(),
-            crate::types::VideoUnavailable::RuntimeUnavailable => [1.into_dart()].into_dart(),
-            crate::types::VideoUnavailable::SourceUnavailable(field0) => {
+            crate::types::video::VideoUnavailable::PlatformUnsupported => {
+                [0.into_dart()].into_dart()
+            }
+            crate::types::video::VideoUnavailable::RuntimeUnavailable => {
+                [1.into_dart()].into_dart()
+            }
+            crate::types::video::VideoUnavailable::SourceUnavailable(field0) => {
                 [2.into_dart(), field0.into_into_dart().into_dart()].into_dart()
             }
-            crate::types::VideoUnavailable::FormatUnavailable(field0) => {
+            crate::types::video::VideoUnavailable::FormatUnavailable(field0) => {
                 [3.into_dart(), field0.into_into_dart().into_dart()].into_dart()
             }
-            crate::types::VideoUnavailable::ConfigurationUnavailable => [4.into_dart()].into_dart(),
+            crate::types::video::VideoUnavailable::ConfigurationUnavailable => {
+                [4.into_dart()].into_dart()
+            }
             _ => {
                 unimplemented!("");
             }
@@ -7094,13 +7273,13 @@ impl flutter_rust_bridge::IntoDart for crate::types::VideoUnavailable {
     }
 }
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
-    for crate::types::VideoUnavailable
+    for crate::types::video::VideoUnavailable
 {
 }
-impl flutter_rust_bridge::IntoIntoDart<crate::types::VideoUnavailable>
-    for crate::types::VideoUnavailable
+impl flutter_rust_bridge::IntoIntoDart<crate::types::video::VideoUnavailable>
+    for crate::types::video::VideoUnavailable
 {
-    fn into_into_dart(self) -> crate::types::VideoUnavailable {
+    fn into_into_dart(self) -> crate::types::video::VideoUnavailable {
         self
     }
 }
@@ -7352,10 +7531,10 @@ impl SseEncode for String {
     }
 }
 
-impl SseEncode for crate::types::AppliedNetworkSettings {
+impl SseEncode for crate::types::network::AppliedNetworkSettings {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <crate::types::NetworkSettings>::sse_encode(self.settings, serializer);
+        <crate::types::network::NetworkSettings>::sse_encode(self.settings, serializer);
         <Option<String>>::sse_encode(self.connection_error, serializer);
     }
 }
@@ -7375,25 +7554,25 @@ impl SseEncode for bool {
     }
 }
 
-impl SseEncode for crate::types::CallState {
+impl SseEncode for crate::types::event::CallState {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         match self {
-            crate::types::CallState::Connected => {
+            crate::types::event::CallState::Connected => {
                 <i32>::sse_encode(0, serializer);
             }
-            crate::types::CallState::Waiting => {
+            crate::types::event::CallState::Waiting => {
                 <i32>::sse_encode(1, serializer);
             }
-            crate::types::CallState::RoomJoin(field0) => {
+            crate::types::event::CallState::RoomJoin(field0) => {
                 <i32>::sse_encode(2, serializer);
                 <String>::sse_encode(field0, serializer);
             }
-            crate::types::CallState::RoomLeave(field0) => {
+            crate::types::event::CallState::RoomLeave(field0) => {
                 <i32>::sse_encode(3, serializer);
                 <String>::sse_encode(field0, serializer);
             }
-            crate::types::CallState::CallEnded(field0, field1) => {
+            crate::types::event::CallState::CallEnded(field0, field1) => {
                 <i32>::sse_encode(4, serializer);
                 <String>::sse_encode(field0, serializer);
                 <bool>::sse_encode(field1, serializer);
@@ -7405,7 +7584,7 @@ impl SseEncode for crate::types::CallState {
     }
 }
 
-impl SseEncode for crate::types::ChatFile {
+impl SseEncode for crate::types::chat::ChatFile {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.name, serializer);
@@ -7413,7 +7592,7 @@ impl SseEncode for crate::types::ChatFile {
     }
 }
 
-impl SseEncode for crate::types::CodecConfig {
+impl SseEncode for crate::types::codec::CodecConfig {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <bool>::sse_encode(self.enabled, serializer);
@@ -7423,43 +7602,43 @@ impl SseEncode for crate::types::CodecConfig {
     }
 }
 
-impl SseEncode for crate::types::CoreEvent {
+impl SseEncode for crate::types::event::CoreEvent {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         match self {
-            crate::types::CoreEvent::Manager(field0) => {
+            crate::types::event::CoreEvent::Manager(field0) => {
                 <i32>::sse_encode(0, serializer);
-                <crate::types::ManagerState>::sse_encode(field0, serializer);
+                <crate::types::event::ManagerState>::sse_encode(field0, serializer);
             }
-            crate::types::CoreEvent::Session { peer_id, status } => {
+            crate::types::event::CoreEvent::Session { peer_id, status } => {
                 <i32>::sse_encode(1, serializer);
                 <String>::sse_encode(peer_id, serializer);
-                <crate::types::SessionStatus>::sse_encode(status, serializer);
+                <crate::types::event::SessionStatus>::sse_encode(status, serializer);
             }
-            crate::types::CoreEvent::Call { call_id, state } => {
+            crate::types::event::CoreEvent::Call { call_id, state } => {
                 <i32>::sse_encode(2, serializer);
                 <u32>::sse_encode(call_id, serializer);
-                <crate::types::CallState>::sse_encode(state, serializer);
+                <crate::types::event::CallState>::sse_encode(state, serializer);
             }
-            crate::types::CoreEvent::IncomingCall(field0) => {
+            crate::types::event::CoreEvent::IncomingCall(field0) => {
                 <i32>::sse_encode(3, serializer);
-                <crate::types::IncomingCall>::sse_encode(field0, serializer);
+                <crate::types::event::IncomingCall>::sse_encode(field0, serializer);
             }
-            crate::types::CoreEvent::IncomingCallClosed { prompt_id } => {
+            crate::types::event::CoreEvent::IncomingCallClosed { prompt_id } => {
                 <i32>::sse_encode(4, serializer);
                 <u32>::sse_encode(prompt_id, serializer);
             }
-            crate::types::CoreEvent::Chat(field0) => {
+            crate::types::event::CoreEvent::Chat(field0) => {
                 <i32>::sse_encode(5, serializer);
-                <crate::types::ReceivedChat>::sse_encode(field0, serializer);
+                <crate::types::chat::ReceivedChat>::sse_encode(field0, serializer);
             }
-            crate::types::CoreEvent::Video(field0) => {
+            crate::types::event::CoreEvent::Video(field0) => {
                 <i32>::sse_encode(6, serializer);
-                <crate::types::VideoLifecycleEvent>::sse_encode(field0, serializer);
+                <crate::types::video::VideoLifecycleEvent>::sse_encode(field0, serializer);
             }
-            crate::types::CoreEvent::Statistics(field0) => {
+            crate::types::event::CoreEvent::Statistics(field0) => {
                 <i32>::sse_encode(7, serializer);
-                <crate::types::Statistics>::sse_encode(field0, serializer);
+                <crate::types::event::Statistics>::sse_encode(field0, serializer);
             }
             _ => {
                 unimplemented!("");
@@ -7468,7 +7647,7 @@ impl SseEncode for crate::types::CoreEvent {
     }
 }
 
-impl SseEncode for crate::types::DartError {
+impl SseEncode for crate::types::error::DartError {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.message, serializer);
@@ -7505,7 +7684,7 @@ impl SseEncode for i32 {
     }
 }
 
-impl SseEncode for crate::types::IncomingCall {
+impl SseEncode for crate::types::event::IncomingCall {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <u32>::sse_encode(self.prompt_id, serializer);
@@ -7554,12 +7733,12 @@ impl SseEncode for Vec<crate::AudioDevice> {
     }
 }
 
-impl SseEncode for Vec<crate::types::ChatFile> {
+impl SseEncode for Vec<crate::types::chat::ChatFile> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
-            <crate::types::ChatFile>::sse_encode(item, serializer);
+            <crate::types::chat::ChatFile>::sse_encode(item, serializer);
         }
     }
 }
@@ -7584,15 +7763,15 @@ impl SseEncode for Vec<(String, Vec<u8>)> {
     }
 }
 
-impl SseEncode for crate::types::ManagerState {
+impl SseEncode for crate::types::event::ManagerState {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <i32>::sse_encode(
             match self {
-                crate::types::ManagerState::Stopped => 0,
-                crate::types::ManagerState::Starting => 1,
-                crate::types::ManagerState::Active => 2,
-                crate::types::ManagerState::Failed => 3,
+                crate::types::event::ManagerState::Stopped => 0,
+                crate::types::event::ManagerState::Starting => 1,
+                crate::types::event::ManagerState::Active => 2,
+                crate::types::event::ManagerState::Failed => 3,
                 _ => {
                     unimplemented!("");
                 }
@@ -7602,7 +7781,7 @@ impl SseEncode for crate::types::ManagerState {
     }
 }
 
-impl SseEncode for crate::types::NetworkSettings {
+impl SseEncode for crate::types::network::NetworkSettings {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <u16>::sse_encode(self.listen_port, serializer);
@@ -7612,22 +7791,22 @@ impl SseEncode for crate::types::NetworkSettings {
     }
 }
 
-impl SseEncode for crate::types::NetworkSettingsError {
+impl SseEncode for crate::types::network::NetworkSettingsError {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <Option<crate::types::NetworkSettingsField>>::sse_encode(self.field, serializer);
+        <Option<crate::types::network::NetworkSettingsField>>::sse_encode(self.field, serializer);
         <String>::sse_encode(self.message, serializer);
     }
 }
 
-impl SseEncode for crate::types::NetworkSettingsField {
+impl SseEncode for crate::types::network::NetworkSettingsField {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <i32>::sse_encode(
             match self {
-                crate::types::NetworkSettingsField::BindAddresses => 0,
-                crate::types::NetworkSettingsField::Relays => 1,
-                crate::types::NetworkSettingsField::PkarrRelay => 2,
+                crate::types::network::NetworkSettingsField::BindAddresses => 0,
+                crate::types::network::NetworkSettingsField::Relays => 1,
+                crate::types::network::NetworkSettingsField::PkarrRelay => 2,
                 _ => {
                     unimplemented!("");
                 }
@@ -7657,12 +7836,12 @@ impl SseEncode for Option<RecordingConfig> {
     }
 }
 
-impl SseEncode for Option<crate::types::NetworkSettingsField> {
+impl SseEncode for Option<crate::types::network::NetworkSettingsField> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
-            <crate::types::NetworkSettingsField>::sse_encode(value, serializer);
+            <crate::types::network::NetworkSettingsField>::sse_encode(value, serializer);
         }
     }
 }
@@ -7677,12 +7856,12 @@ impl SseEncode for Option<u32> {
     }
 }
 
-impl SseEncode for Option<crate::types::VideoTerminalReason> {
+impl SseEncode for Option<crate::types::video::VideoTerminalReason> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
-            <crate::types::VideoTerminalReason>::sse_encode(value, serializer);
+            <crate::types::video::VideoTerminalReason>::sse_encode(value, serializer);
         }
     }
 }
@@ -7707,14 +7886,14 @@ impl SseEncode for Option<Vec<u8>> {
     }
 }
 
-impl SseEncode for crate::types::ReceivedChat {
+impl SseEncode for crate::types::chat::ReceivedChat {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <u32>::sse_encode(self.call_id, serializer);
         <String>::sse_encode(self.peer_id, serializer);
         <String>::sse_encode(self.text, serializer);
         <String>::sse_encode(self.time, serializer);
-        <Vec<crate::types::ChatFile>>::sse_encode(self.attachments, serializer);
+        <Vec<crate::types::chat::ChatFile>>::sse_encode(self.attachments, serializer);
     }
 }
 
@@ -7742,14 +7921,14 @@ impl SseEncode for (String, Vec<u8>) {
     }
 }
 
-impl SseEncode for crate::types::SessionStatus {
+impl SseEncode for crate::types::event::SessionStatus {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         match self {
-            crate::types::SessionStatus::Connecting => {
+            crate::types::event::SessionStatus::Connecting => {
                 <i32>::sse_encode(0, serializer);
             }
-            crate::types::SessionStatus::Connected {
+            crate::types::event::SessionStatus::Connected {
                 relayed,
                 remote_address,
             } => {
@@ -7757,10 +7936,10 @@ impl SseEncode for crate::types::SessionStatus {
                 <bool>::sse_encode(relayed, serializer);
                 <String>::sse_encode(remote_address, serializer);
             }
-            crate::types::SessionStatus::Inactive => {
+            crate::types::event::SessionStatus::Inactive => {
                 <i32>::sse_encode(2, serializer);
             }
-            crate::types::SessionStatus::Unknown => {
+            crate::types::event::SessionStatus::Unknown => {
                 <i32>::sse_encode(3, serializer);
             }
             _ => {
@@ -7770,7 +7949,7 @@ impl SseEncode for crate::types::SessionStatus {
     }
 }
 
-impl SseEncode for crate::types::Statistics {
+impl SseEncode for crate::types::event::Statistics {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <f32>::sse_encode(self.input_level, serializer);
@@ -7831,14 +8010,14 @@ impl SseEncode for usize {
     }
 }
 
-impl SseEncode for crate::types::VideoCodec {
+impl SseEncode for crate::types::video::VideoCodec {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <i32>::sse_encode(
             match self {
-                crate::types::VideoCodec::H264 => 0,
-                crate::types::VideoCodec::Hevc => 1,
-                crate::types::VideoCodec::Av1 => 2,
+                crate::types::video::VideoCodec::H264 => 0,
+                crate::types::video::VideoCodec::Hevc => 1,
+                crate::types::video::VideoCodec::Av1 => 2,
                 _ => {
                     unimplemented!("");
                 }
@@ -7848,24 +8027,27 @@ impl SseEncode for crate::types::VideoCodec {
     }
 }
 
-impl SseEncode for crate::types::VideoLifecycleEvent {
+impl SseEncode for crate::types::video::VideoLifecycleEvent {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <crate::types::VideoSessionIdentity>::sse_encode(self.identity, serializer);
-        <crate::types::VideoRole>::sse_encode(self.role, serializer);
-        <crate::types::VideoSource>::sse_encode(self.source, serializer);
-        <crate::types::VideoPhase>::sse_encode(self.phase, serializer);
-        <Option<crate::types::VideoTerminalReason>>::sse_encode(self.terminal_reason, serializer);
+        <crate::types::video::VideoSessionIdentity>::sse_encode(self.identity, serializer);
+        <crate::types::video::VideoRole>::sse_encode(self.role, serializer);
+        <crate::types::video::VideoSource>::sse_encode(self.source, serializer);
+        <crate::types::video::VideoPhase>::sse_encode(self.phase, serializer);
+        <Option<crate::types::video::VideoTerminalReason>>::sse_encode(
+            self.terminal_reason,
+            serializer,
+        );
     }
 }
 
-impl SseEncode for crate::types::VideoMediaFormat {
+impl SseEncode for crate::types::video::VideoMediaFormat {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         match self {
-            crate::types::VideoMediaFormat::MpegTs(field0) => {
+            crate::types::video::VideoMediaFormat::MpegTs(field0) => {
                 <i32>::sse_encode(0, serializer);
-                <crate::types::VideoCodec>::sse_encode(field0, serializer);
+                <crate::types::video::VideoCodec>::sse_encode(field0, serializer);
             }
             _ => {
                 unimplemented!("");
@@ -7874,15 +8056,15 @@ impl SseEncode for crate::types::VideoMediaFormat {
     }
 }
 
-impl SseEncode for crate::types::VideoPhase {
+impl SseEncode for crate::types::video::VideoPhase {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <i32>::sse_encode(
             match self {
-                crate::types::VideoPhase::Offering => 0,
-                crate::types::VideoPhase::Starting => 1,
-                crate::types::VideoPhase::Active => 2,
-                crate::types::VideoPhase::Terminal => 3,
+                crate::types::video::VideoPhase::Offering => 0,
+                crate::types::video::VideoPhase::Starting => 1,
+                crate::types::video::VideoPhase::Active => 2,
+                crate::types::video::VideoPhase::Terminal => 3,
                 _ => {
                     unimplemented!("");
                 }
@@ -7892,13 +8074,13 @@ impl SseEncode for crate::types::VideoPhase {
     }
 }
 
-impl SseEncode for crate::types::VideoRole {
+impl SseEncode for crate::types::video::VideoRole {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <i32>::sse_encode(
             match self {
-                crate::types::VideoRole::Sender => 0,
-                crate::types::VideoRole::Receiver => 1,
+                crate::types::video::VideoRole::Sender => 0,
+                crate::types::video::VideoRole::Receiver => 1,
                 _ => {
                     unimplemented!("");
                 }
@@ -7908,27 +8090,27 @@ impl SseEncode for crate::types::VideoRole {
     }
 }
 
-impl SseEncode for crate::types::VideoSessionId {
+impl SseEncode for crate::types::video::VideoSessionId {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <[u8; 16]>::sse_encode(self.0, serializer);
     }
 }
 
-impl SseEncode for crate::types::VideoSessionIdentity {
+impl SseEncode for crate::types::video::VideoSessionIdentity {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.peer_id, serializer);
-        <crate::types::VideoSessionId>::sse_encode(self.session_id, serializer);
+        <crate::types::video::VideoSessionId>::sse_encode(self.session_id, serializer);
     }
 }
 
-impl SseEncode for crate::types::VideoSource {
+impl SseEncode for crate::types::video::VideoSource {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <i32>::sse_encode(
             match self {
-                crate::types::VideoSource::Display => 0,
+                crate::types::video::VideoSource::Display => 0,
                 _ => {
                     unimplemented!("");
                 }
@@ -7938,27 +8120,27 @@ impl SseEncode for crate::types::VideoSource {
     }
 }
 
-impl SseEncode for crate::types::VideoStartOutcome {
+impl SseEncode for crate::types::video::VideoStartOutcome {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         match self {
-            crate::types::VideoStartOutcome::Requested(field0) => {
+            crate::types::video::VideoStartOutcome::Requested(field0) => {
                 <i32>::sse_encode(0, serializer);
-                <crate::types::VideoSessionIdentity>::sse_encode(field0, serializer);
+                <crate::types::video::VideoSessionIdentity>::sse_encode(field0, serializer);
             }
-            crate::types::VideoStartOutcome::Unavailable(field0) => {
+            crate::types::video::VideoStartOutcome::Unavailable(field0) => {
                 <i32>::sse_encode(1, serializer);
-                <crate::types::VideoUnavailable>::sse_encode(field0, serializer);
+                <crate::types::video::VideoUnavailable>::sse_encode(field0, serializer);
             }
-            crate::types::VideoStartOutcome::NoSession => {
+            crate::types::video::VideoStartOutcome::NoSession => {
                 <i32>::sse_encode(2, serializer);
             }
-            crate::types::VideoStartOutcome::AlreadyActive => {
+            crate::types::video::VideoStartOutcome::AlreadyActive => {
                 <i32>::sse_encode(3, serializer);
             }
-            crate::types::VideoStartOutcome::Failed(field0) => {
+            crate::types::video::VideoStartOutcome::Failed(field0) => {
                 <i32>::sse_encode(4, serializer);
-                <crate::types::VideoTerminalReason>::sse_encode(field0, serializer);
+                <crate::types::video::VideoTerminalReason>::sse_encode(field0, serializer);
             }
             _ => {
                 unimplemented!("");
@@ -7967,13 +8149,13 @@ impl SseEncode for crate::types::VideoStartOutcome {
     }
 }
 
-impl SseEncode for crate::types::VideoStopOutcome {
+impl SseEncode for crate::types::video::VideoStopOutcome {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <i32>::sse_encode(
             match self {
-                crate::types::VideoStopOutcome::Stopped => 0,
-                crate::types::VideoStopOutcome::NotFound => 1,
+                crate::types::video::VideoStopOutcome::Stopped => 0,
+                crate::types::video::VideoStopOutcome::NotFound => 1,
                 _ => {
                     unimplemented!("");
                 }
@@ -7983,16 +8165,16 @@ impl SseEncode for crate::types::VideoStopOutcome {
     }
 }
 
-impl SseEncode for crate::types::VideoTerminalReason {
+impl SseEncode for crate::types::video::VideoTerminalReason {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <i32>::sse_encode(
             match self {
-                crate::types::VideoTerminalReason::Stopped => 0,
-                crate::types::VideoTerminalReason::Rejected => 1,
-                crate::types::VideoTerminalReason::Failed => 2,
-                crate::types::VideoTerminalReason::TransportEnded => 3,
-                crate::types::VideoTerminalReason::Teardown => 4,
+                crate::types::video::VideoTerminalReason::Stopped => 0,
+                crate::types::video::VideoTerminalReason::Rejected => 1,
+                crate::types::video::VideoTerminalReason::Failed => 2,
+                crate::types::video::VideoTerminalReason::TransportEnded => 3,
+                crate::types::video::VideoTerminalReason::Teardown => 4,
                 _ => {
                     unimplemented!("");
                 }
@@ -8002,25 +8184,25 @@ impl SseEncode for crate::types::VideoTerminalReason {
     }
 }
 
-impl SseEncode for crate::types::VideoUnavailable {
+impl SseEncode for crate::types::video::VideoUnavailable {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         match self {
-            crate::types::VideoUnavailable::PlatformUnsupported => {
+            crate::types::video::VideoUnavailable::PlatformUnsupported => {
                 <i32>::sse_encode(0, serializer);
             }
-            crate::types::VideoUnavailable::RuntimeUnavailable => {
+            crate::types::video::VideoUnavailable::RuntimeUnavailable => {
                 <i32>::sse_encode(1, serializer);
             }
-            crate::types::VideoUnavailable::SourceUnavailable(field0) => {
+            crate::types::video::VideoUnavailable::SourceUnavailable(field0) => {
                 <i32>::sse_encode(2, serializer);
-                <crate::types::VideoSource>::sse_encode(field0, serializer);
+                <crate::types::video::VideoSource>::sse_encode(field0, serializer);
             }
-            crate::types::VideoUnavailable::FormatUnavailable(field0) => {
+            crate::types::video::VideoUnavailable::FormatUnavailable(field0) => {
                 <i32>::sse_encode(3, serializer);
-                <crate::types::VideoMediaFormat>::sse_encode(field0, serializer);
+                <crate::types::video::VideoMediaFormat>::sse_encode(field0, serializer);
             }
-            crate::types::VideoUnavailable::ConfigurationUnavailable => {
+            crate::types::video::VideoUnavailable::ConfigurationUnavailable => {
                 <i32>::sse_encode(4, serializer);
             }
             _ => {
@@ -8041,7 +8223,9 @@ mod io {
     use crate::flutter::*;
     use crate::overlay::*;
     use crate::player::*;
-    use crate::types::*;
+    use crate::types::chat::*;
+    use crate::types::contact::*;
+    use crate::types::screenshare::*;
     use flutter_rust_bridge::for_generated::byteorder::{
         NativeEndian, ReadBytesExt, WriteBytesExt,
     };
@@ -8235,7 +8419,9 @@ mod web {
     use crate::flutter::*;
     use crate::overlay::*;
     use crate::player::*;
-    use crate::types::*;
+    use crate::types::chat::*;
+    use crate::types::contact::*;
+    use crate::types::screenshare::*;
     use flutter_rust_bridge::for_generated::byteorder::{
         NativeEndian, ReadBytesExt, WriteBytesExt,
     };

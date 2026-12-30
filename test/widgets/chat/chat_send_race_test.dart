@@ -6,7 +6,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/chat_controller.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/screens/home/home_page.dart';
 import 'package:telepathy/widgets/chat/chat_widget.dart';

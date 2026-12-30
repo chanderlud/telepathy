@@ -7,7 +7,7 @@ import 'package:telepathy/core/constants/audio_constants.dart'
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/models/index.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/ui/ui.dart';
 
 class ScreenshareSettings extends StatefulWidget {

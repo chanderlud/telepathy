@@ -9,7 +9,7 @@ import 'package:telepathy/controllers/profiles_controller.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/flutter/utils.dart';
 import 'package:telepathy/core/rust/frb_generated.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/core/utils/console.dart';
 import 'package:telepathy/models/index.dart';
 

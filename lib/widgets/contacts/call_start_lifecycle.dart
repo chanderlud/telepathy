@@ -2,7 +2,7 @@ import 'package:flutter/widgets.dart';
 import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/player.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/core/utils/index.dart';
 
 /// Runs [startRequest] for the call or room that is pending on screen, then

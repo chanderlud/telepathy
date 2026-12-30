@@ -13,7 +13,7 @@ import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/constants/audio_constants.dart';
 import 'package:telepathy/core/rust/lib.dart';
 import 'package:telepathy/core/rust/overlay.dart' as rust;
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/core/testing/mock_backend.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/screens/home/home_page.dart';

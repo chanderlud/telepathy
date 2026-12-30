@@ -15,7 +15,7 @@ resolution_type: code_fix
 related_components:
   - rust/telepathy-core/src/internal/runtime/endpoint/discovery.rs
   - rust/telepathy-core/src/internal/runtime/endpoint.rs
-  - rust/telepathy-core/src/types.rs
+  - rust/telepathy-core/src/types/network.rs
 tags: [iroh, pkarr, discovery, relay, privacy, timeout, redirect, resource-limit]
 ---
 

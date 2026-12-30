@@ -1,6 +1,6 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/widgets/call/call_details_widget.dart';
 import 'package:telepathy/widgets/common/audio_level.dart';
 import 'package:telepathy/widgets/common/gradient_chart.dart';
