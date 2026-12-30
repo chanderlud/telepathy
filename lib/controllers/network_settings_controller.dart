@@ -45,19 +45,21 @@ class NetworkSettingsController with ChangeNotifier {
   /// without its values is left out, which means the defaults.
   Future<NetworkSettings> loadNetworkSettings() async {
     final List<String>? bindAddresses =
-        await options.getStringList('bindAddresses');
+        await _stored(options.getStringList, 'bindAddresses');
     final bool customRelays =
-        await options.getBool('customRelaysEnabled') ?? false;
+        await _stored(options.getBool, 'customRelaysEnabled') ?? false;
     final bool customPkarr =
-        await options.getBool('customPkarrEnabled') ?? false;
-    customDnsRemoved = await options.getBool('customDnsEnabled') ?? false;
+        await _stored(options.getBool, 'customPkarrEnabled') ?? false;
+    customDnsRemoved =
+        await _stored(options.getBool, 'customDnsEnabled') ?? false;
     final List<String>? relays =
-        customRelays ? await options.getStringList('relays') : null;
+        customRelays ? await _stored(options.getStringList, 'relays') : null;
     final String? pkarrRelay =
-        customPkarr ? await options.getString('pkarrRelay') : null;
+        customPkarr ? await _stored(options.getString, 'pkarrRelay') : null;
 
     final saved = NetworkSettings(
-      listenPort: await options.getInt('listenPort') ?? defaultListenPort,
+      listenPort:
+          await _stored(options.getInt, 'listenPort') ?? defaultListenPort,
       bindAddresses: bindAddresses == null || bindAddresses.isEmpty
           ? defaultBindAddresses
           : bindAddresses,
@@ -85,6 +87,18 @@ class NetworkSettingsController with ChangeNotifier {
           : null,
       pkarrRelay: allowedPkarr,
     );
+  }
+
+  /// A stored value of another type counts as not stored, or the app could
+  /// never start again. A store that fails to answer still ends the start.
+  Future<T?> _stored<T>(
+      Future<T?> Function(String key) read, String key) async {
+    try {
+      return await read(key);
+    } on TypeError catch (error) {
+      DebugConsole.warn('ignoring the stored $key: $error');
+      return null;
+    }
   }
 
   Future<void> acknowledgeDnsRemoval() async {
