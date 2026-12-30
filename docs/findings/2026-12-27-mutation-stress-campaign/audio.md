@@ -370,6 +370,27 @@ session.
 31 runs with delays of 310 to 430 ms hung. Whether an iPhone hangs the same way is not known. Its audio
 devices belong to a system process, and those of the Simulator to the app.
 
+**Stopping a sound does not hang.** The lock is not held while a sound's stream closes, which happens
+about a second after the sound was cancelled. PR #212 saw one abort during a call in the Simulator with
+"Stop: RPC timeout. Apparently deadlocked", so this was tried at `a9f776eb` on 2026-12-29, with a fresh
+app for each round. The place of the stop was read from the system log.
+
+| Round | Rounds | Sound closed within 30 ms of the change | Hung |
+|---|---|---|---|
+| A sound closes while an audio test activates the session | 60 | 41 | 0 |
+| A sound closes while the test deactivates it | 98 | 51 | 0 |
+| The outgoing sound closes at the hang-up of a call, 0 to 1.2 s after it connected | 50 | 7 | 0 |
+| A sound closes at the hang-up of a room without other members | 43 | 31 | 0 |
+| The test's streams close while a sound starts | 45 | | 0 |
+
+In the three rounds whose log was read line by line and whose stop began inside the change, the stop
+waited 131 to 188 ms, until the new device ran, and then returned. The code was left alone.
+
+**The abort of PR #212 is not explained.** That branch had neither the lock nor the fix of MS-AUDIO-09,
+so it deactivated the session before the call's streams closed. A build with both as they were there
+did not hang in 120 hang-ups. Starting a sound during the activation aborted that build in 12 of 14 runs, each time with
+"Start:" and never with "Stop:".
+
 ## Candidates that are not findings
 
 - **Trailing bytes after a SEA chunk are ignored** (Kimi A3). They change no decoded sample
