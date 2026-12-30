@@ -1,5 +1,6 @@
 pub(crate) mod chat;
 mod controller;
+pub(crate) mod messages;
 pub(crate) mod port;
 pub mod slot;
 
