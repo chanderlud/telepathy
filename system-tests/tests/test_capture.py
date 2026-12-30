@@ -11,10 +11,12 @@ from harness.capture import Packet, parse_packet
 PEER_ID = "cfb39b74c46d1a665b70b0c1bc0e8502997e1654ff04ba9310171bdfbf6c19db"
 Z_BASE_32 = "3633s7grpwpgcs5osdy5adwfykczhf1w9hnmiraonhp79x5cd8po"
 BASE_32 = "z6zzw5genungmw3qwda3ydufakmx4fsu74clveyqc4n57p3mdhnq"
+DNS_QUERY = struct.pack("!4H", 40142, 53, 20, 0) + b"_iroh\x03dns"
 
 
 def _ethernet(ethertype: int, body: bytes) -> bytes:
-    return bytes(12) + struct.pack("!H", ethertype) + body
+    addresses = bytes.fromhex("9a1c4be0720d" + "5e03d8f1a6c4")
+    return addresses + struct.pack("!H", ethertype) + body
 
 
 def _ipv4(protocol: int, body: bytes, options: bytes = b"") -> bytes:
@@ -30,14 +32,14 @@ def _ipv6(protocol: int, body: bytes) -> bytes:
 @pytest.mark.parametrize(
     ("frame", "expected"),
     [
-        (_ipv4(17, struct.pack("!2H", 40142, 53)), ("udp", "100.80.0.2", 40142, "192.168.254.2", 53)),
+        (_ipv4(17, DNS_QUERY), ("udp", "100.80.0.2", 40142, "192.168.254.2", 53)),
         (_ipv4(6, struct.pack("!2H", 51000, 8080)), ("tcp", "100.80.0.2", 51000, "192.168.254.2", 8080)),
         # The ports come after the options of the header.
         (
-            _ipv4(17, struct.pack("!2H", 40142, 53), options=bytes(8)),
+            _ipv4(17, DNS_QUERY, options=bytes(8)),
             ("udp", "100.80.0.2", 40142, "192.168.254.2", 53),
         ),
-        (_ipv6(17, struct.pack("!2H", 40142, 53)), ("udp", "fd00::2", 40142, "fd00::35", 53)),
+        (_ipv6(17, DNS_QUERY), ("udp", "fd00::2", 40142, "fd00::35", 53)),
         (_ipv4(1, b"\x08\x00\x00\x00"), ("1", "100.80.0.2", 0, "192.168.254.2", 0)),
         (_ethernet(0x0806, bytes(28)), ("", "", 0, "", 0)),
     ],
