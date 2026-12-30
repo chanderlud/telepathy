@@ -2580,8 +2580,8 @@ async fn wait_for_last_state_connected(call_states: &Arc<Mutex<Vec<CallState>>>,
 }
 
 /// Bob must wait for the superseded call to end with its session instead of answering
-/// Busy. His gated `open_output` keeps that call, and so his slot, until the re-driven
-/// offer waits for it.
+/// Busy. His microphone closes slowly, which keeps that call, and so his slot, until the
+/// re-driven offer waits for it.
 #[tokio::test(flavor = "multi_thread")]
 async fn redriven_call_waits_for_superseded_accepted_call_instead_of_busy() {
     init_test_tracing();
@@ -2608,10 +2608,10 @@ async fn redriven_call_waits_for_superseded_accepted_call_instead_of_busy() {
     let accept_probe_b = PendingAcceptProbe::default();
 
     let device_probe_b = DeviceSelectionProbe::default();
-    let output_gate_b = OutputOpenGate::default();
+    let microphone_b = OutputOpenGate::default();
     let host_b = CallbackCapturingAudioHost::new(StreamErrorProbe::new(), StreamErrorProbe::new())
         .with_device_selection_probe(device_probe_b.clone())
-        .with_output_open_gate(output_gate_b.clone());
+        .with_input_close_gate(microphone_b.clone());
     let output_opens = || {
         device_probe_b
             .snapshot()
@@ -2670,8 +2670,8 @@ async fn redriven_call_waits_for_superseded_accepted_call_instead_of_busy() {
     let opens_before_answer = output_opens();
     accept_probe_b.accept();
 
-    // Bob's accepted call on the losing session now holds his slot while it opens
-    // its output, and Alice holds his HelloAck for her in-flight winning dial.
+    // Bob's accepted call on the losing session holds his slot once it has opened its
+    // devices, and Alice holds his HelloAck for her in-flight winning dial.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     while output_opens() <= opens_before_answer {
         assert!(
@@ -2700,7 +2700,7 @@ async fn redriven_call_waits_for_superseded_accepted_call_instead_of_busy() {
         );
         sleep(Duration::from_millis(25)).await;
     }
-    output_gate_b.release();
+    microphone_b.release();
     let alice_states = call_state_snapshot(&call_states_a);
     assert!(
         !alice_ended(),

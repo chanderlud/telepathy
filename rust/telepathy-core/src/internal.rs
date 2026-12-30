@@ -598,9 +598,19 @@ where
                     sample_rate = audio_config.remote_configuration.sample_rate
                 );
                 async {
-                    let mut audio = devices
-                        .start_call_audio(call, &audio_config, None, end_call, events.clone())
-                        .await?;
+                    let opening = devices.start_call_audio(
+                        call,
+                        &audio_config,
+                        None,
+                        end_call,
+                        events.clone(),
+                    );
+                    // The user can end the test while a device still opens.
+                    let mut audio = tokio::select! {
+                        biased;
+                        audio = opening => audio?,
+                        _ = end_call.notified() => return Ok(()),
+                    };
                     let result = audio.loopback(end_call).await;
                     audio.stop().await?;
                     result

@@ -216,17 +216,24 @@ where
             warn!(event = "call_answer_failed", %error);
             return Ok(CallEnding::failed(&error));
         }
-        let mut audio = self
-            .devices
-            .start_call_audio(
-                owner,
-                &call_state,
-                Some(io.state),
-                // The controller hears of stream errors, and nobody needs one after it.
-                &Arc::default(),
-                self.events.clone(),
-            )
-            .await?;
+        // The controller hears of stream errors, and nobody needs one after it.
+        let end_call = Arc::default();
+        let opening = self.devices.start_call_audio(
+            owner,
+            &call_state,
+            Some(io.state),
+            &end_call,
+            self.events.clone(),
+        );
+        let mut audio = select! {
+            biased;
+
+            audio = opening => audio?,
+            // The controller does not listen yet, and the devices can take seconds.
+            _ = self.over_while_opening(owner, io.state) => {
+                return Ok(self.end_unconnected(io, owner, call_state.peer).await);
+            }
+        };
         if self.call_slot.is_withdrawn(owner) {
             info!(event = "call_withdrawn_while_its_audio_opened", peer.id = %call_state.peer);
             audio.stop().await?;
@@ -280,19 +287,7 @@ where
         }
 
         let ending = match outcome {
-            Ok(CallControllerOutcome::Notify { message, remote }) => {
-                info!(event = "call_controller_result", remote, message = %message);
-                CallEnding::notify(message, remote, CallClose::Ended)
-            }
-            Ok(CallControllerOutcome::PeerLostSession { message }) => {
-                info!(event = "call_controller_peer_lost_session", message = %message);
-                CallEnding::notify(message, true, CallClose::SessionLost)
-            }
-            Ok(CallControllerOutcome::Silent) => CallEnding::silent(CallClose::Ended),
-            Ok(CallControllerOutcome::Replaced) => {
-                let (message, remote) = session_stopped_notice();
-                CallEnding::notify(message, remote, CallClose::SessionLost)
-            }
+            Ok(outcome) => outcome.ending(),
             Err(error) => {
                 error!(event = "call_controller_error", error = %error);
                 // The session outlives a message it cannot read, so only a goodbye tells
@@ -313,6 +308,32 @@ where
         audio.stop().await?;
         info!(event = "call_controller_returned");
         Ok(ending)
+    }
+
+    /// Resolves when the call `owner` is over before its devices have opened: by a
+    /// hang-up, by the caller's withdrawal or with its session.
+    async fn over_while_opening(&self, owner: CallId, state: &SessionState) {
+        select! {
+            _ = self.call_slot.hang_up_requested(owner) => {}
+            _ = self.call_slot.withdrawal(owner) => {}
+            _ = state.stop_session.cancelled() => {}
+        }
+    }
+
+    /// Ends a call whose devices have not opened, as its controller would before it
+    /// reports `Connected`.
+    async fn end_unconnected(
+        &self,
+        io: &mut SessionIo<'_>,
+        owner: CallId,
+        peer: PublicKey,
+    ) -> CallEnding {
+        if self.call_slot.is_withdrawn(owner) {
+            info!(event = "call_withdrawn_while_its_audio_opened", peer.id = %peer);
+            return CallEnding::remote_hang_up();
+        }
+        info!(event = "call_over_while_its_audio_opened", peer.id = %peer);
+        leave_unconnected(io, peer).await.ending()
     }
 
     #[instrument(name = "call.controller", skip_all)]
@@ -342,9 +363,7 @@ where
                 event = "call_controller_teardown_during_connected",
                 peer.id = %peer
             );
-            _ = io.send.enqueue(&ProtocolMessage::goodbye());
-            state.expect_crossing_goodbye();
-            return Ok(session_teardown_outcome(directory, peer, state).await);
+            return Ok(leave_unconnected(io, peer).await);
         }
         // Chat the frontend has not answered yet, bounded because a remote peer
         // controls how much arrives.
@@ -498,6 +517,24 @@ impl CallControllerOutcome {
             remote: true,
         }
     }
+
+    fn ending(self) -> CallEnding {
+        match self {
+            Self::Notify { message, remote } => {
+                info!(event = "call_controller_result", remote, message = %message);
+                CallEnding::notify(message, remote, CallClose::Ended)
+            }
+            Self::PeerLostSession { message } => {
+                info!(event = "call_controller_peer_lost_session", message = %message);
+                CallEnding::notify(message, true, CallClose::SessionLost)
+            }
+            Self::Silent => CallEnding::silent(CallClose::Ended),
+            Self::Replaced => {
+                let (message, remote) = session_stopped_notice();
+                CallEnding::notify(message, remote, CallClose::SessionLost)
+            }
+        }
+    }
 }
 
 /// Why a direct call is over.
@@ -557,6 +594,14 @@ struct ControlledCall {
     owner: CallId,
     peer: PublicKey,
     accepted_offer: Option<u64>,
+}
+
+/// Tells the peer that this side leaves a call that the frontend has not seen connected,
+/// and returns what the frontend hears of it.
+async fn leave_unconnected(io: &mut SessionIo<'_>, peer: PublicKey) -> CallControllerOutcome {
+    _ = io.send.enqueue(&ProtocolMessage::goodbye());
+    io.state.expect_crossing_goodbye();
+    session_teardown_outcome(io.directory, peer, io.state).await
 }
 
 /// How a call ends when a teardown signal won over the controller. The frontend hears of

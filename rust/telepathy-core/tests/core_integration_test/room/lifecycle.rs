@@ -219,8 +219,8 @@ async fn stale_incoming_prompt_transport_stop_releases_slot_before_room_join() {
 }
 
 /// Bob's goodbye for the previous room reaches Alice's fresh room negotiation, which must
-/// keep waiting for his answer. Bob's gated `open_output` keeps his session from reading
-/// Alice's goodbye and her new offer until he hangs up. The short sleep lets her
+/// keep waiting for his answer. Bob's speaker, which does not open, keeps his session from
+/// reading Alice's goodbye and her new offer until he hangs up. The short sleep lets her
 /// negotiation start, and the log assertion fails if his goodbye misses it.
 #[tokio::test(flavor = "multi_thread")]
 async fn stale_room_goodbye_during_rejoin_negotiation_survives_until_peer_affirms() {
@@ -309,19 +309,12 @@ async fn stale_room_goodbye_during_rejoin_negotiation_survives_until_peer_affirm
         .expect("alice should immediately rejoin after ending the room");
     sleep(Duration::from_millis(50)).await;
 
-    // The first poll raises the hang-up, which the controller sees once the device opens,
-    // before it admits the leg.
-    let mut end_call_b = Box::pin(client_b.telepathy.end_call());
-    assert!(
-        tokio::time::timeout(Duration::ZERO, end_call_b.as_mut())
-            .await
-            .is_err(),
-        "precondition: bob's end_call waits while his room controller holds the slot"
-    );
-    output_gate_b.release();
-    tokio::time::timeout(Duration::from_secs(10), end_call_b)
+    // The controller hears the hang-up while the speaker still opens, before it admits
+    // the leg.
+    tokio::time::timeout(Duration::from_secs(10), client_b.telepathy.end_call())
         .await
-        .expect("bob's end_call returns once his room releases the slot");
+        .expect("bob's end_call returns while his speaker still opens");
+    output_gate_b.release();
     client_b
         .telepathy
         .join_room(members)
@@ -407,8 +400,8 @@ async fn aborted_room_admission_discards_latched_start_call_permit() {
     join_a.expect("alice should join the room");
     join_b.expect("bob should join the room");
     wait_for_room_join_count(&call_states_a, &peer_b, 1).await;
-    // Bob's controller is blocked opening the output before it admits the
-    // leg, so Bob's session handshake is waiting on admission.
+    // Bob's controller waits for the speaker before it admits the leg, so Bob's
+    // session handshake is waiting on admission.
     let entered = output_gate_b.clone();
     tokio::task::spawn_blocking(move || entered.wait_until_entered())
         .await
@@ -425,17 +418,10 @@ async fn aborted_room_admission_discards_latched_start_call_permit() {
     let room_slot_b = client_b.telepathy.call_slot().snapshot();
     assert_eq!(room_slot_b.state, CallSlotState::RoomCall);
 
-    let mut end_call_b = Box::pin(client_b.telepathy.end_call());
-    assert!(
-        tokio::time::timeout(Duration::ZERO, end_call_b.as_mut())
-            .await
-            .is_err(),
-        "precondition: bob's end_call waits while his room controller holds the slot"
-    );
-    output_gate_b.release();
-    tokio::time::timeout(Duration::from_secs(10), end_call_b)
+    tokio::time::timeout(Duration::from_secs(10), client_b.telepathy.end_call())
         .await
-        .expect("bob's end_call returns once his room releases the slot");
+        .expect("bob's end_call returns while his speaker still opens");
+    output_gate_b.release();
 
     assert_slot_remains_outside_direct_call_states(
         &client_b,
@@ -3859,9 +3845,9 @@ async fn six_peer_room_builds_the_canonical_mesh() {
     }
 }
 
-/// Bob's gated `open_output` pins his first shutdown in the controller join, where it is
-/// dropped, as a frontend does when it times out. The retried one must still wait for the
-/// controller.
+/// Bob's microphone closes slowly, which keeps his room controller in its teardown. His
+/// first shutdown is dropped while it joins the controller, as a frontend does when it
+/// times out. The retried one must still wait for the controller.
 #[tokio::test(flavor = "multi_thread")]
 async fn retried_shutdown_still_joins_a_room_controller_a_cancelled_shutdown_was_joining() {
     init_test_tracing();
@@ -3878,15 +3864,15 @@ async fn retried_shutdown_still_joins_a_room_controller_a_cancelled_shutdown_was
 
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
-    let output_gate_b = OutputOpenGate::default();
-    // Opens the device if an assertion fails, so the shutdown guard can finish.
+    let microphone_b = OutputOpenGate::default();
+    // Closes the device if an assertion fails, so the shutdown guard can finish.
     struct ReleaseOnDrop(OutputOpenGate);
     impl Drop for ReleaseOnDrop {
         fn drop(&mut self) {
             self.0.release();
         }
     }
-    let _release_gate = ReleaseOnDrop(output_gate_b.clone());
+    let _release_gate = ReleaseOnDrop(microphone_b.clone());
     let client_a = build_client(
         relay_map,
         key_a,
@@ -3907,7 +3893,7 @@ async fn retried_shutdown_still_joins_a_room_controller_a_cancelled_shutdown_was
         vec![contact_a.clone()],
         &codec_config,
         CallbackCapturingAudioHost::new(StreamErrorProbe::new(), StreamErrorProbe::new())
-            .with_output_open_gate(output_gate_b.clone()),
+            .with_input_close_gate(microphone_b.clone()),
         call_states_b.clone(),
     )
     .await;
@@ -3916,7 +3902,7 @@ async fn retried_shutdown_still_joins_a_room_controller_a_cancelled_shutdown_was
         b: &client_b,
         dropped: AtomicBool::new(false),
     };
-    // Declared after the guard so it drops first: the gate opens before the
+    // Declared after the guard so it drops first: the microphone closes before the
     // guard's shutdown waits on the controller.
     let _release_gate = _release_gate;
 
@@ -3930,10 +3916,6 @@ async fn retried_shutdown_still_joins_a_room_controller_a_cancelled_shutdown_was
     join_a.expect("alice should join the room");
     join_b.expect("bob should join the room");
     wait_for_room_join_count(&call_states_a, &peer_b, 1).await;
-    let entered = output_gate_b.clone();
-    tokio::task::spawn_blocking(move || entered.wait_until_entered())
-        .await
-        .unwrap();
 
     // Bob's first shutdown reaches the controller join and is dropped there.
     let joins_before = log_lines_containing(&["shutdown_joining_room_controllers"]).len();
@@ -3942,7 +3924,7 @@ async fn retried_shutdown_still_joins_a_room_controller_a_cancelled_shutdown_was
     let first = Box::pin(client_b.telepathy.shutdown());
     tokio::select! {
         () = first => {
-            panic!("precondition: bob's shutdown waits for his room controller held in open_output")
+            panic!("precondition: bob's shutdown waits for his room controller to close the microphone")
         }
         () = wait_for_log_line_count(
             &["shutdown_joining_room_controllers"],
@@ -3950,17 +3932,21 @@ async fn retried_shutdown_still_joins_a_room_controller_a_cancelled_shutdown_was
             "bob's shutdown must reach the room controller join",
         ) => {}
     }
+    let closing = microphone_b.clone();
+    tokio::task::spawn_blocking(move || closing.wait_until_entered())
+        .await
+        .unwrap();
 
     let mut retried = Box::pin(client_b.telepathy.shutdown());
-    let early = tokio::time::timeout(Duration::from_secs(2), &mut retried).await;
+    let early = tokio::time::timeout(Duration::from_secs(1), &mut retried).await;
     assert!(
         early.is_err(),
         "BUG: a retried shutdown returned while the room controller that the cancelled \
-         shutdown was joining was still held in open_output; bob's call slot is {:?}",
+         shutdown was joining still closed its microphone; bob's call slot is {:?}",
         client_b.telepathy.call_slot().current()
     );
 
-    output_gate_b.release();
+    microphone_b.release();
     tokio::time::timeout(Duration::from_secs(15), &mut retried)
         .await
         .expect("the retried shutdown returns once bob's room controller has finished");

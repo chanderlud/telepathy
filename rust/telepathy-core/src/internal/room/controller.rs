@@ -33,7 +33,7 @@ use tokio::sync::{
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, instrument, warn};
 
-struct RoomConnection<O> {
+struct RoomConnection<O: Send + 'static> {
     connection: Connection,
     /// Tells this leg from an earlier one on the same connection, which a member that
     /// left the room and rejoined on its session had.
@@ -45,7 +45,7 @@ struct RoomConnection<O> {
 }
 
 /// Resource-owning tasks registered before each cancellable wait.
-struct RoomWorkers<O> {
+struct RoomWorkers<O: Send + 'static> {
     input_handle: Option<JoinHandle<Result<()>>>,
     connections: HashMap<usize, RoomConnection<O>>,
     statistics_handle: Option<JoinHandle<()>>,
@@ -135,7 +135,20 @@ where
         if end_sessions.is_cancelled() || operation.is_cancelled() {
             return RoomControllerOutcome::Silent;
         }
-        workers.audio_session = Some(AudioSession::activate());
+        let activated = select! {
+            _ = end_sessions.cancelled() => return RoomControllerOutcome::Silent,
+            _ = operation.cancelled() => return RoomControllerOutcome::Silent,
+            activated = self.devices.activate_session() => activated,
+        };
+        match activated {
+            Ok(audio_session) => workers.audio_session = Some(audio_session),
+            Err(error) => {
+                drop(ready_sender);
+                let message = CallEndMessage::from_error(&error).into_string();
+                workers.terminal_error = Some(error);
+                return RoomControllerOutcome::Notify { message };
+            }
+        }
 
         let connection_sender = SharedConnections::default();
         let statistics_state = StatisticsCollectorState::new(None);
@@ -621,6 +634,7 @@ where
         }
         // If a stream still runs, iOS stops it and reports the deactivation as failed.
         drop(audio_session);
+        self.devices.streams_closed().await;
         debug!(event = "room_processing_teardown_done");
         if let Some(mut statistics_handle) = statistics_handle {
             match timeout(ROOM_TASK_JOIN_TIMEOUT, &mut statistics_handle).await {
@@ -681,7 +695,7 @@ impl DerefMut for PendingRoomJoinGuard {
 /// `close_reason` closes its connection, which ends the member's session. Without one the
 /// member can rejoin on that session. Returns whether the room had the leg, or the error
 /// of a task whose failure ends the room.
-async fn retire_leg<O>(
+async fn retire_leg<O: Send + 'static>(
     connections: &mut HashMap<usize, RoomConnection<O>>,
     senders: &SharedConnections,
     connection_id: usize,
@@ -989,7 +1003,7 @@ pub(super) mod tests {
         )
     }
 
-    async fn wait_until(what: &str, done: impl Fn() -> bool) {
+    pub(in crate::internal::room) async fn wait_until(what: &str, done: impl Fn() -> bool) {
         let waiting = async {
             while !done() {
                 tokio::time::sleep(Duration::from_millis(5)).await;

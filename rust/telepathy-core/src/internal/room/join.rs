@@ -112,8 +112,8 @@ where
             capture = self.devices.plan_room_capture(room_owner) => capture?,
             _ = operation.cancelled() => return Ok(None),
         };
-        // The device query can block this worker. Yield once, so that a caller that gave
-        // up meanwhile drops the join here, before a controller opens the input device.
+        // Yield once, so that a caller that gave up while the device answered drops the
+        // join here, before a controller opens the input device.
         tokio::task::yield_now().await;
         if operation.is_cancelled() {
             return Ok(None);
@@ -149,6 +149,15 @@ where
         join.controller_spawned();
 
         let setup_has_stream_error = tokio::select! {
+            // The controller hears the cancellation too and gives up its setup. The join
+            // was cancelled all the same.
+            biased;
+            _ = operation.cancelled() => {
+                drop(join);
+                abort_room_generation(&cancel, &end_call, &mut controller_completion_receiver)
+                    .await;
+                return Ok(None);
+            }
             ready = ready_receiver => match ready {
                 Ok(value) => value,
                 Err(_) => {
@@ -157,12 +166,6 @@ where
                     return Ok(joined);
                 }
             },
-            _ = operation.cancelled() => {
-                drop(join);
-                abort_room_generation(&cancel, &end_call, &mut controller_completion_receiver)
-                    .await;
-                return Ok(None);
-            }
         };
 
         // Publish this generation before the controller can process stream errors.
@@ -254,7 +257,7 @@ mod tests {
     use crate::internal::call::slot::{CallSlot, CallSlotState};
     use crate::internal::directory::DirectoryHandle;
     use crate::internal::room::RoomRegistry;
-    use crate::internal::room::controller::tests::{Member, Studio, handle};
+    use crate::internal::room::controller::tests::{Member, Studio, handle, wait_until};
     use futures_util::poll;
     use std::pin::pin;
     use std::sync::atomic::Ordering::Relaxed;
@@ -325,16 +328,19 @@ mod tests {
         assert!(joins.controllers.lock().await.is_empty());
     }
 
-    /// Cancels the join after each of its steps, before and after the controller has seen
-    /// that step.
+    /// Cancels the join after each of its first steps, before and after the controller has
+    /// seen that step, and once the microphone has opened and the room is published. With
+    /// noise suppression the join does not wait for the microphone's rate, so its first
+    /// steps reach the controller.
     #[tokio::test]
     async fn a_join_cancelled_at_any_step_releases_the_slot_and_the_microphone() {
         let member = Member::new().await;
-        for round in 0..80 {
+        for round in 0..160 {
             let (steps, controller_runs) = (1 + round % 4, round % 8 < 4);
             let studio = Studio::default();
             let states = Arc::default();
             let handle = handle(&studio, &states, |_| {});
+            handle.set_denoise(round < 80);
             // It never answers, which holds the join while it tells the members.
             let (directory, _task) =
                 DirectoryHandle::new(handle.call_slot.clone(), Arc::clone(&handle.audio));
@@ -354,16 +360,29 @@ mod tests {
             if controller_runs {
                 yield_now().await;
             }
+            let waits_for_the_room = steps > 3;
+            while waits_for_the_room && handle.current_room_generation().await.is_none() {
+                assert!(poll!(join.as_mut()).is_pending());
+                yield_now().await;
+            }
 
             operation.cancel();
+            // In half of the rounds the controller hears of it before the join does.
+            if controller_runs {
+                yield_now().await;
+            }
             let joined = timeout(Duration::from_secs(5), join).await;
 
             let joined = joined.expect("the join goes on").unwrap();
-            let published = steps > 2;
+            let published = waits_for_the_room;
             assert_eq!(joined.is_some(), published, "after {steps} steps");
             assert_eq!(handle.call_slot.current(), CallSlotState::Idle);
             assert_eq!(handle.current_room_generation().await, None);
-            assert_eq!(studio.microphones_in_use.load(Relaxed), 0);
+            // A microphone that was still opening closes once it has opened.
+            wait_until("the microphone to close", || {
+                studio.microphones_in_use.load(Relaxed) == 0
+            })
+            .await;
             if steps < 2 || (steps == 2 && !controller_runs) {
                 assert_eq!(studio.microphones_opened.load(Relaxed), 0);
             }

@@ -1,13 +1,15 @@
-use crate::internal::Result;
 use crate::internal::call::slot::{CallId, CallSlot};
-use crate::internal::error::{AudioStreamDirection, AudioStreamError};
+use crate::internal::error::{AudioStreamDirection, AudioStreamError, ErrorKind};
+use crate::internal::media::device_thread::{DeviceStream, DeviceThread};
 use crate::internal::media::{AudioControls, CapturePlan, CodecOptions, StatisticsCollectorState};
 use crate::internal::messages::AudioHeader;
+use crate::internal::{HELLO_TIMEOUT, OFFER_ANSWER_MARGIN, Result};
 use bytes::Bytes;
 use iroh::PublicKey;
 use kanal::AsyncReceiver;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::time::Duration;
 #[cfg(target_family = "wasm")]
 use telepathy_audio::WebAudioWrapper;
 use telepathy_audio::devices::AudioHost;
@@ -31,23 +33,38 @@ const ROOM_CODEC: CodecOptions = (true, true, 5_f32);
 /// that peers refuse.
 const STANDARD_SAMPLE_RATE: u32 = 48_000;
 
+/// How long a device may take to answer. A Bluetooth headset that changes to its hands-free
+/// profile takes two or three seconds. A caller waits this long for its answer, and a
+/// setup that waits for the device still ends as an unanswered offer before it.
+const SPEAKER_LIMIT: Option<Duration> = Some(HELLO_TIMEOUT.saturating_add(OFFER_ANSWER_MARGIN));
+
+/// macOS holds the call that opens the microphone for as long as it asks the user for it.
+#[cfg(target_os = "macos")]
+const MICROPHONE_LIMIT: Option<Duration> = None;
+
+#[cfg(not(target_os = "macos"))]
+const MICROPHONE_LIMIT: Option<Duration> = SPEAKER_LIMIT;
+
 /// Device access for a call or room. Workers share live controls without
 /// retaining the runtime or session directory.
 #[derive(Clone)]
 pub(crate) struct AudioDevices<H> {
     host: H,
     pub(crate) controls: Arc<AudioControls>,
+    /// Opens and closes the streams, so that no call waits in the driver itself.
+    thread: DeviceThread,
     /// Holds the web build's microphone until the owning call's audio starts.
     #[cfg(target_family = "wasm")]
     call_slot: CallSlot,
 }
 
-impl<H: AudioHost> AudioDevices<H> {
+impl<H: AudioHost + Clone + Send + 'static> AudioDevices<H> {
     #[cfg_attr(not(target_family = "wasm"), expect(unused_variables))]
     pub(crate) fn new(host: H, controls: Arc<AudioControls>, call_slot: &CallSlot) -> Self {
         Self {
             host,
             controls,
+            thread: DeviceThread::default(),
             #[cfg(target_family = "wasm")]
             call_slot: call_slot.clone(),
         }
@@ -57,6 +74,28 @@ impl<H: AudioHost> AudioDevices<H> {
         Ok(self.host.list_all_devices()?)
     }
 
+    /// Activates the audio session for the streams of a call or room. Take it before they
+    /// open, so a failed setup gives it back.
+    pub(crate) async fn activate_session(&self) -> Result<AudioSession> {
+        let thread = self.thread.clone();
+        let activating = self.thread.run(MICROPHONE_LIMIT, move || {
+            #[cfg(target_os = "ios")]
+            configure_audio_session();
+            AudioSession { thread }
+        });
+        activating
+            .await
+            .map_err(|_| unresponsive(AudioStreamDirection::Input))
+    }
+
+    /// Resolves when the streams and sessions that were dropped so far are closed. It
+    /// gives up after three seconds, and does not wait for a driver that hangs.
+    pub(crate) async fn streams_closed(&self) {
+        self.thread.closed().await;
+    }
+
+    /// Opens the microphone on the device thread. When the caller stops waiting, a
+    /// microphone that opens later is closed there, and what it reports reaches nobody.
     #[cfg_attr(not(target_family = "wasm"), expect(unused_variables))]
     pub(crate) async fn setup_input(
         &self,
@@ -122,10 +161,18 @@ impl<H: AudioHost> AudioDevices<H> {
             builder = builder.web_audio_wrapper(wrapper);
         }
 
-        let handle = builder.build(&self.host)?;
-        Ok(InputHelper::new(retirement, handle, receiver))
+        let (host, thread) = (self.host.clone(), self.thread.clone());
+        let opening = self.thread.run(MICROPHONE_LIMIT, move || {
+            let handle = builder.build(&host)?;
+            Ok::<_, telepathy_audio::Error>(DeviceStream::new(handle, thread))
+        });
+        let stream = opening
+            .await
+            .map_err(|_| unresponsive(AudioStreamDirection::Input))??;
+        Ok(InputHelper::new(retirement, stream, receiver))
     }
 
+    /// Like [`Self::setup_input`], for the speaker.
     pub(crate) async fn setup_output(
         &self,
         peer: PublicKey,
@@ -142,7 +189,7 @@ impl<H: AudioHost> AudioDevices<H> {
         let reporter = StreamReporter::new(AudioStreamDirection::Output, stream_error, end_call);
         let exit_reporter = reporter.clone();
         let retirement = reporter.retirement();
-        let handle = AudioOutputBuilder::new()
+        let builder = AudioOutputBuilder::new()
             .source(KanalSource::new(receiver))
             .device(device_id)
             .sample_rate(remote_sample_rate as u32)
@@ -152,10 +199,17 @@ impl<H: AudioHost> AudioDevices<H> {
             .loss_shared(&statistics_state.loss)
             .codec(codec_enabled)
             .on_error(move |error| reporter.device_error(&error))
-            .on_exit(move |exit| exit_reporter.processor_exit(exit))
-            .build(&self.host)?;
+            .on_exit(move |exit| exit_reporter.processor_exit(exit));
 
-        Ok(OutputHelper::new(retirement, handle, sender))
+        let (host, thread) = (self.host.clone(), self.thread.clone());
+        let opening = self.thread.run(SPEAKER_LIMIT, move || {
+            let handle = builder.build(&host)?;
+            Ok::<_, telepathy_audio::Error>(DeviceStream::new(handle, thread))
+        });
+        let stream = opening
+            .await
+            .map_err(|_| unresponsive(AudioStreamDirection::Output))??;
+        Ok(OutputHelper::new(retirement, stream, sender))
     }
 
     /// Reads the microphone settings for a direct call or audio test.
@@ -204,7 +258,15 @@ impl<H: AudioHost> AudioDevices<H> {
             #[cfg(target_family = "wasm")]
             let device_rate = input_sample_rate;
             #[cfg(not(target_family = "wasm"))]
-            let device_rate = self.host.input_sample_rate(input_device.as_deref())?;
+            let device_rate = {
+                let (host, device) = (self.host.clone(), input_device.clone());
+                let asking = self.thread.run(MICROPHONE_LIMIT, move || {
+                    host.input_sample_rate(device.as_deref())
+                });
+                asking
+                    .await
+                    .map_err(|_| unresponsive(AudioStreamDirection::Input))??
+            };
             if AudioHeader::accepts_sample_rate(device_rate) {
                 device_rate
             } else {
@@ -353,22 +415,22 @@ impl Drop for StreamRetirement {
     }
 }
 
-pub(crate) struct OutputHelper<O> {
+pub(crate) struct OutputHelper<O: Send + 'static> {
     /// Declared first, so the stream is retired before its device closes.
     _retirement: StreamRetirement,
-    _handle: AudioOutputHandle<O>,
+    _stream: DeviceStream<AudioOutputHandle<O>>,
     sender: Option<kanal::Sender<Bytes>>,
 }
 
-impl<O> OutputHelper<O> {
+impl<O: Send + 'static> OutputHelper<O> {
     fn new(
         retirement: StreamRetirement,
-        handle: AudioOutputHandle<O>,
+        stream: DeviceStream<AudioOutputHandle<O>>,
         sender: kanal::Sender<Bytes>,
     ) -> Self {
         Self {
             _retirement: retirement,
-            _handle: handle,
+            _stream: stream,
             sender: Some(sender),
         }
     }
@@ -378,22 +440,22 @@ impl<O> OutputHelper<O> {
     }
 }
 
-pub(crate) struct InputHelper<I> {
+pub(crate) struct InputHelper<I: Send + 'static> {
     /// Declared first, so the stream is retired before its device closes.
     _retirement: StreamRetirement,
-    _handle: AudioInputHandle<I>,
+    _stream: DeviceStream<AudioInputHandle<I>>,
     receiver: Option<kanal::AsyncReceiver<Bytes>>,
 }
 
-impl<I> InputHelper<I> {
+impl<I: Send + 'static> InputHelper<I> {
     fn new(
         retirement: StreamRetirement,
-        handle: AudioInputHandle<I>,
+        stream: DeviceStream<AudioInputHandle<I>>,
         receiver: kanal::AsyncReceiver<Bytes>,
     ) -> Self {
         Self {
             _retirement: retirement,
-            _handle: handle,
+            _stream: stream,
             receiver: Some(receiver),
         }
     }
@@ -441,22 +503,27 @@ impl AudioDataSource for KanalSource {
     }
 }
 
-/// The device's audio session, which is active until this is dropped. Only iOS has
-/// one. Take it before the streams open, so a failed setup gives it back.
-pub(crate) struct AudioSession(());
-
-impl AudioSession {
-    pub(crate) fn activate() -> Self {
-        #[cfg(target_os = "ios")]
-        configure_audio_session();
-        Self(())
-    }
+/// The device's audio session, which is active until this is dropped. Only iOS has one.
+/// It changes on the device thread, behind the streams that still open or close there.
+pub(crate) struct AudioSession {
+    thread: DeviceThread,
 }
 
 impl Drop for AudioSession {
     fn drop(&mut self) {
-        #[cfg(target_os = "ios")]
-        deactivate_audio_session();
+        self.thread.post(|| {
+            #[cfg(target_os = "ios")]
+            deactivate_audio_session();
+        });
+    }
+}
+
+/// The error of a call whose device did not open in time.
+fn unresponsive(direction: AudioStreamDirection) -> crate::internal::error::Error {
+    error!(?direction, "audio_device_unresponsive");
+    match direction {
+        AudioStreamDirection::Input => ErrorKind::MicrophoneUnresponsive.into(),
+        AudioStreamDirection::Output => ErrorKind::SpeakerUnresponsive.into(),
     }
 }
 
@@ -855,6 +922,9 @@ mod tests {
         let devices = AudioDevices::new(host, controls, &CallSlot::default());
         let plan = devices.plan_call_capture(None).await.unwrap();
         let end_call = Arc::new(Notify::new());
+        // The reader has to be gone before the microphone opens, which is when it fails.
+        let (errors, nobody_reads) = unbounded_channel();
+        drop(nobody_reads);
 
         let _input = devices
             .setup_input(
@@ -863,7 +933,7 @@ mod tests {
                 (false, false, 5.0),
                 &StatisticsCollectorState::new(None),
                 &end_call,
-                unbounded_channel().0,
+                errors,
             )
             .await
             .unwrap();
