@@ -63,15 +63,27 @@ class CallService : Service() {
             val call = current ?: return
             if (call.channel !== channel || (generation != null && call.generation != generation)) return
             current = null
-            context.stopService(Intent(context, CallService::class.java))
-            call.ready?.error("cancelled", "Call ended during startup", null)
+            val waiting = call.ready
+            if (waiting == null) {
+                context.stopService(Intent(context, CallService::class.java))
+            } else {
+                // A service takes the call that is current at its creation. Stopped before then, it
+                // could take the next call, so it is left to stop itself at its first command.
+                waiting.error("cancelled", "Call ended during startup", null)
+            }
         }
     }
 
+    // The call that was current when Android created this service.
+    private var owner: Call? = null
     private var promoted: Call? = null
-    private var commanded = false
 
     override fun onBind(intent: Intent) = null
+
+    override fun onCreate() {
+        super.onCreate()
+        owner = current
+    }
 
     override fun onDestroy() {
         val call = current
@@ -79,8 +91,7 @@ class CallService : Service() {
         if (call != null && call === promoted) {
             current = null
             call.channel.invokeMethod(HANG_UP, call.generation)
-        } else if (waiting != null && !commanded) {
-            // No command arrived, so the call that waits was to run in this service.
+        } else if (call != null && call === owner && waiting != null) {
             current = null
             waiting.error("cancelled", "The call service stopped during startup", null)
         }
@@ -88,7 +99,6 @@ class CallService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        commanded = true
         val call = current
         if (call == null) {
             stopSelf(startId)
