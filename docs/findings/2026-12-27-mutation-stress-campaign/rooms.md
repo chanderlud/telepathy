@@ -43,6 +43,8 @@ Base: `origin/master` a485f97b. Branch: `codex/msc-rooms`. Scope: `internal/room
 | MS-ROOMS-24 | Bug | Medium | Fixed | An audio driver that panics in a room keeps the call slot taken until the app is restarted |
 | MS-ROOMS-25 | Bug | Medium | Fixed | So does one that panics as a direct call opens its devices |
 | MS-ROOMS-26 | Flaky test | Low | Fixed | A test of a cancelled join waits for a status that another one can overtake |
+| MS-ROOMS-27 | Bug | Medium | Fixed | A member that gives up before the answer to its offer arrives stays on the list and cannot join again |
+| MS-ROOMS-28 | Bug | Medium | Open | Over the public relay the sound of a room arrives later and later |
 
 ### MS-ROOMS-01: a room published between two manager lifetimes holds shutdown forever
 
@@ -481,6 +483,47 @@ before the test looked, if the dial had failed before the room announced itself.
 The member now has a socket that never answers, which leaves the dial open as the test describes it.
 0 of 120 runs hung under the same load, 0 of 10 with the pause and 0 of 10 on the Mac. Fixed in
 `236150d1`.
+
+### MS-ROOMS-27: a member that withdrew its offer is locked out
+
+**Mechanism.** A room answers a member's offer and lets the member in at once. If the member stops waiting
+before the answer reaches it, it sends `Withdraw`. A direct call ends on the withdrawal of the offer it
+accepted. `room_handshake` did not know which offer it had accepted and read the message as an unexpected
+one. The member stayed on the list, and its next offers were unexpected messages too.
+
+**Trigger.** An answer that takes longer than the twelve seconds an offer waits, or a member that leaves
+meanwhile. MS-ROOMS-28 delays answers by that much.
+
+**Seen** in the iOS Simulator on 2026-12-29. The app showed 3/3 online while one of the two peers offered
+the room for more than six minutes without an answer.
+
+**Reproduction.** `a_member_that_withdraws_an_accepted_offer_leaves_and_can_join_again`, with a scripted
+peer. The room never reported its departure.
+
+**Fix.** `6da94be7`. The withdrawal of the accepted offer ends the member's leg, and its next offer is
+answered. That of another offer changes nothing.
+
+### MS-ROOMS-28: the sound of a room arrives later and later over the relay (open)
+
+**What was seen.** The macOS app was in a room with two peers, both connected through the public relay
+`usw1-1`, and sent a tone. It was muted, and the time until each peer had heard the last of the tone was
+measured on 2026-12-30.
+
+| | After 15 s of sound | After 75 s |
+|---|---|---|
+| A room with two relayed peers | 8.2 s at both | 16.7 s at both |
+| A direct call with one relayed peer | 0.2 s | 0.2 s |
+
+Everything the app sends to these peers waits as long. With the tone, a member that came back got its answer
+after 4.4, 3.4, 8.1 and 11.3 s and then not within 12 s. Muted it took 0.2 s five times out of five. The iOS
+app did the same.
+
+**Suspected cause.** The app uploads the sound once for each member, about 35 kB/s for each. Public relays
+[limit what an endpoint may send](https://docs.iroh.computer/relays/rate-limiting), and `iroh-relay` has a
+status for it, `RateLimited`. What is over the limit then queues in front of the relay. The status was not
+read, and no other relay was tried.
+
+**Not covered.** Peers with a direct path, a relay without a limit, and more than two members.
 
 ## Older findings assessed again
 

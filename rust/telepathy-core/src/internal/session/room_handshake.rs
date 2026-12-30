@@ -25,6 +25,7 @@ where
         skip_all,
         fields(peer.id = %call_state.peer, call.kind = "room")
     )]
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn room_handshake(
         &self,
         send: &mut ControlWriter,
@@ -33,6 +34,7 @@ where
         call_state: EarlyCallState,
         session: &Arc<SessionState>,
         expected_room: RoomIdentity,
+        accepted_offer: Option<u64>,
     ) -> Result<()> {
         let peer_id = call_state.peer;
         let connection_id = connection.stable_id();
@@ -138,8 +140,34 @@ where
                     break
                 }
                 result = recv.next() => {
+<<<<<<< HEAD
                     if ends_leg(result, session, peer_id) {
                         break;
+=======
+                    match result {
+                        Ok(ProtocolMessage::Goodbye { reason }) => {
+                            info!(event = "room_goodbye_received", peer.id = %peer_id, ?reason);
+                            break;
+                        }
+                        // The member gave up before this side's answer reached it. It never
+                        // joined, so no goodbye follows, and its next offer is a new one.
+                        Ok(ProtocolMessage::Withdraw { offer_id }) if Some(offer_id) == accepted_offer => {
+                            info!(event = "room_offer_withdrawn", peer.id = %peer_id, offer.id = offer_id);
+                            break;
+                        }
+                        Ok(ProtocolMessage::Chat { .. }) => {
+                            // TODO handle chat messages
+                        }
+                        Err(error) => {
+                            warn!(event = "room_transport_error", peer.id = %peer_id, ?error);
+                            break;
+                        }
+                        Ok(other) => {
+                            if session.unexpected_messages.may_log() {
+                                warn!(event = "room_handshake_unexpected_message", peer.id = %peer_id, ?other);
+                            }
+                        }
+>>>>>>> f3138944 (fix(core): let a room member that withdrew its offer leave and join again)
                     }
                 }
             }
@@ -298,6 +326,7 @@ mod tests {
             EarlyCallState::new(room.member, room.capture.clone()),
             &session,
             room.identity,
+            None,
         );
         let admit = async {
             let Some(RoomMessage::Join {
@@ -411,6 +440,7 @@ mod tests {
                     EarlyCallState::new(room.member, room.capture.clone()),
                     &session,
                     room.identity,
+                    None,
                 )
                 .await
                 .unwrap();

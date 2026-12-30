@@ -89,6 +89,7 @@ where
                 call_state,
                 io.state,
                 expected_room,
+                accepted_offer,
             ))
             .await?;
             Ok(HandshakeDispatch::Completed)

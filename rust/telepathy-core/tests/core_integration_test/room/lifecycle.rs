@@ -4348,6 +4348,59 @@ async fn sess_09_a_withdrawn_offer_keeps_an_unsaved_members_session() {
         "the member's session ended on a withdrawn offer: {answer:?}, connection open {open}"
     );
 }
+/// The member gives up on its offer while the answer is still on its way, and offers the
+/// room again later. The room that let it in has to notice, or it would show a member that
+/// is gone and leave every later offer unanswered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_that_withdraws_an_accepted_offer_leaves_and_can_join_again() {
+    const FIRST: u64 = 0x2700_0000_0000_0001;
+    const SECOND: u64 = 0x2700_0000_0000_0002;
+    init_test_tracing();
+    let mut keys = [SecretKey::generate(), SecretKey::generate()];
+    // The user yields when its own offer crosses one of the member.
+    keys.sort_by_key(SecretKey::public);
+    let [user_key, member_key] = keys;
+    let (user, member) = (user_key.public(), member_key.public());
+    let contact = Contact::new("Noor El-Amin".to_string(), member.to_string()).unwrap();
+    let states = Arc::new(Mutex::new(Vec::new()));
+    let client = build_client(
+        shared_relay_map(),
+        user_key,
+        vec![contact],
+        &CodecConfig::new(true, true, 5.0),
+        MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        ),
+        states.clone(),
+    )
+    .await;
+    let mut peer = ScriptedPeer::dial(shared_relay_map(), member_key, user).await;
+    client
+        .telepathy
+        .join_room(vec![user.to_string(), member.to_string()])
+        .await
+        .unwrap();
+    let hash = room_hash(&[user, member]);
+    let member = member.to_string();
+    peer.send(room_offer(hash, FIRST)).await;
+    wait_for_room_join_count(&states, &member, 1).await;
+
+    // Only the offer that let the member in counts.
+    peer.withdraw_unknown_offer(SECOND).await;
+    peer.send(ScriptedControl::KeepAlive).await;
+    wait_for_no_extra_room_leave(&states, &member, 0, Duration::from_millis(300)).await;
+    peer.send(ScriptedControl::Withdraw { offer_id: FIRST })
+        .await;
+    wait_for_room_leave_count(&states, &member, 1).await;
+
+    peer.send(room_offer(hash, SECOND)).await;
+    wait_for_room_join_count(&states, &member, 2).await;
+    client.telepathy.shutdown().await;
+}
+
 /// The member has a session but is not in the room yet. Only this client's offers bring it
 /// in if its own one gets lost.
 #[tokio::test(flavor = "multi_thread")]
