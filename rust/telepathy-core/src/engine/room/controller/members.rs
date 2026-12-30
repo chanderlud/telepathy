@@ -1,13 +1,12 @@
-use super::{PendingRoomJoinGuard, RoomConnection, RoomControllerOutcome, RoomWorkers, retire_leg};
+use super::{
+    PendingRoomJoinGuard, RoomConnection, RoomControllerOutcome, RoomWorkers, StartedRoom,
+    retire_leg,
+};
 use crate::engine::Result;
 use crate::engine::error::{AudioStreamError, CallEndMessage};
 use crate::engine::media::EarlyCallState;
-use crate::engine::media::connections::{
-    DynamicConnection, SharedConnections, audio_input, audio_output,
-};
-use crate::engine::media::{
-    StatisticsCollectorState, audio::OutputHelper, statistics::statistics_collector,
-};
+use crate::engine::media::connections::audio_output;
+use crate::engine::media::{StatisticsCollectorState, audio::OutputHelper};
 use crate::engine::messages::{GoodbyeReason, RoomControl, RoomJoinAdmission, RoomMessage};
 use crate::engine::room::RoomController;
 use crate::engine::runtime::spawn_task;
@@ -17,11 +16,10 @@ use futures_util::stream::FuturesUnordered;
 use iroh::PublicKey;
 use iroh::endpoint::{Connection, VarInt};
 use std::collections::HashMap;
-use std::sync::atomic::Ordering::Relaxed;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
 use tokio::sync::{
-    mpsc::{Receiver, UnboundedSender, unbounded_channel},
+    mpsc::{UnboundedSender, unbounded_channel},
     oneshot,
 };
 use tokio_util::sync::CancellationToken;
@@ -32,120 +30,38 @@ impl<H> RoomController<H>
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    pub(super) async fn drive(
+    /// Admits and retires the legs of the members until the room ends.
+    pub(super) async fn serve(
         &self,
-        receiver: Receiver<RoomMessage>,
-        ready_sender: oneshot::Sender<bool>,
-        publication_receiver: oneshot::Receiver<()>,
+        receiver: &mut PendingRoomJoinGuard,
+        started: StartedRoom<H::InputStream>,
         stop_io: &CancellationToken,
         workers: &mut RoomWorkers<H::OutputStream>,
     ) -> RoomControllerOutcome {
-        let mut receiver = PendingRoomJoinGuard::new(receiver);
         let end_sessions = &self.end_sessions;
         let operation = &self.operation;
         let end_call = &self.end_call;
-        if end_sessions.is_cancelled() || operation.is_cancelled() {
-            return RoomControllerOutcome::Silent;
-        }
-        let activated = select! {
-            _ = end_sessions.cancelled() => return RoomControllerOutcome::Silent,
-            _ = operation.cancelled() => return RoomControllerOutcome::Silent,
-            activated = self.devices.activate_session() => activated,
-        };
-        match activated {
-            Ok(audio_session) => workers.audio_session = Some(audio_session),
-            Err(error) => {
-                drop(ready_sender);
-                let message = CallEndMessage::from_error(&error).into_string();
-                workers.terminal_error = Some(error);
-                return RoomControllerOutcome::Notify { message };
-            }
-        }
-
-        let connection_sender = SharedConnections::default();
-        let statistics_state = StatisticsCollectorState::new(None);
+        // The bindings are released from the last to the first, and `_input_helper` keeps
+        // the microphone open until then.
+        let StartedRoom {
+            connection_sender,
+            statistics_state,
+            stream_error_sender,
+            mut stream_error_receiver,
+            mut input_done_rx,
+            input_helper: _input_helper,
+            statistics,
+        } = started;
         // tracks connection state for peers keyed by transport stable id
         let connections = &mut workers.connections;
         // Numbers the legs, so an output task's completion retires only its own leg.
         let mut next_leg: u64 = 0;
         let mut peer_connections: HashMap<PublicKey, usize> = HashMap::new();
-        let (stream_error_sender, mut stream_error_receiver) = unbounded_channel();
         let terminal_error = &mut workers.terminal_error;
         // Each per-peer output task reports its connection and leg here when it returns,
         // so that its entry is removed promptly.
         let (output_completion_tx, mut output_completion_rx) =
             unbounded_channel::<(usize, u64, Result<()>)>();
-        // The input task reports its outcome here. A dropped sender means that the task
-        // panicked.
-        let (input_done_tx, mut input_done_rx) = oneshot::channel::<Result<()>>();
-
-        let mut input_helper = match select! {
-            _ = end_sessions.cancelled() => return RoomControllerOutcome::Silent,
-            _ = operation.cancelled() => return RoomControllerOutcome::Silent,
-            result = self.devices.setup_input(
-                self.room_owner,
-                &self.capture,
-                self.capture.codec_options(),
-                &statistics_state,
-                end_call,
-                stream_error_sender.clone(),
-            ) => result,
-        } {
-            Ok(helper) => helper,
-            Err(error) => {
-                drop(ready_sender);
-                let message = CallEndMessage::from_error(&error).into_string();
-                *terminal_error = Some(error);
-                return RoomControllerOutcome::Notify { message };
-            }
-        };
-
-        // An input callback can fail synchronously from `open_input`. Preserve
-        // that error until RoomState publication has completed.
-        let pending_stream_error = stream_error_receiver.try_recv().ok();
-        if ready_sender.send(pending_stream_error.is_some()).is_err() {
-            return RoomControllerOutcome::Silent;
-        }
-        let publication_received = select! {
-            _ = end_sessions.cancelled() => false,
-            _ = operation.cancelled() => false,
-            result = publication_receiver => result.is_ok(),
-        };
-        if !publication_received {
-            return RoomControllerOutcome::Silent;
-        }
-
-        if let Some(error) = pending_stream_error {
-            let message = CallEndMessage::from_stream_error(&error).into_string();
-            *terminal_error = Some(error.into_error_kind().into());
-            return RoomControllerOutcome::Notify { message };
-        }
-
-        // The completion channel wakes the loop. Cleanup joins the task itself.
-        let input_connection_sender = connection_sender.clone();
-        let input_audio_sequence = self.devices.controls.audio_sequence.clone();
-        let input_stop_io = stop_io.clone();
-        let input_receiver = input_helper.receiver();
-        workers.input_handle = Some(spawn_task(async move {
-            let result = audio_input(
-                input_receiver,
-                DynamicConnection::new(input_connection_sender, input_audio_sequence),
-                input_stop_io,
-            )
-            .await;
-            let _ = input_done_tx.send(result);
-            Ok(())
-        }));
-
-        let statistics = self.devices.controls.statistics_posts.begin();
-        workers.statistics_handle = Some(spawn_task(statistics_collector(
-            statistics_state.clone(),
-            self.events.clone(),
-            stop_io.clone(),
-            self.devices.controls.efficiency_mode.load(Relaxed),
-            self.devices.controls.statistics_paused.clone(),
-            statistics.clone(),
-        )));
 
         if self.teardown_pending() {
             return RoomControllerOutcome::Silent;

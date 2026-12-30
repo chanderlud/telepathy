@@ -1,11 +1,14 @@
 //! One controller owns a room generation from input setup through teardown.
 mod members;
+mod startup;
 
 use crate::engine::Result;
 use crate::engine::call::slot::EndNotice;
-use crate::engine::error::{CALL_END_GENERIC, Error};
-use crate::engine::media::audio::{AudioSession, OutputHelper};
+use crate::engine::error::{AudioStreamError, CALL_END_GENERIC, Error};
+use crate::engine::media::StatisticsCollectorState;
+use crate::engine::media::audio::{AudioSession, InputHelper, OutputHelper};
 use crate::engine::media::connections::SharedConnections;
+use crate::engine::media::statistics::StatisticsReporter;
 use crate::engine::messages::{RoomControl, RoomJoinAdmission, RoomMessage};
 use crate::engine::room::{
     ROOM_TASK_JOIN_TIMEOUT, RoomController, RoomTaskOutcome, join_room_io_tasks_bounded,
@@ -20,7 +23,7 @@ use std::ops::{Deref, DerefMut};
 use std::panic::AssertUnwindSafe;
 use telepathy_audio::devices::AudioHost;
 use tokio::sync::{
-    mpsc::{Receiver, UnboundedSender},
+    mpsc::{Receiver, UnboundedReceiver, UnboundedSender},
     oneshot,
 };
 use tokio_util::sync::CancellationToken;
@@ -44,6 +47,19 @@ struct RoomWorkers<O: Send + 'static> {
     statistics_handle: Option<JoinHandle<()>>,
     terminal_error: Option<Error>,
     audio_session: Option<AudioSession>,
+}
+
+/// What a room runs with once its microphone is open and the room is published.
+struct StartedRoom<I: Send + 'static> {
+    connection_sender: SharedConnections,
+    statistics_state: StatisticsCollectorState,
+    stream_error_sender: UnboundedSender<AudioStreamError>,
+    stream_error_receiver: UnboundedReceiver<AudioStreamError>,
+    /// The outcome of the input task. A dropped sender means that the task panicked.
+    input_done_rx: oneshot::Receiver<Result<()>>,
+    /// Keeps the microphone open.
+    input_helper: InputHelper<I>,
+    statistics: StatisticsReporter,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -111,6 +127,25 @@ where
         self.cleanup_room_controller(&stop_io, workers, outcome)
             .await;
         let _ = completion.send(());
+    }
+
+    async fn drive(
+        &self,
+        receiver: Receiver<RoomMessage>,
+        ready_sender: oneshot::Sender<bool>,
+        publication_receiver: oneshot::Receiver<()>,
+        stop_io: &CancellationToken,
+        workers: &mut RoomWorkers<H::OutputStream>,
+    ) -> RoomControllerOutcome {
+        // Declared first, so the joins that still wait are refused after everything else
+        // of the room is released.
+        let mut receiver = PendingRoomJoinGuard::new(receiver);
+        let starting = self.start(ready_sender, publication_receiver, stop_io, workers);
+        let started = match starting.await {
+            Ok(started) => started,
+            Err(ended) => return ended,
+        };
+        self.serve(&mut receiver, started, stop_io, workers).await
     }
 
     /// Whether the room is ending. This consumes the permit of a pending hang-up, so a
