@@ -11,6 +11,7 @@ use crate::internal::error::{
 use crate::internal::frontend_events::{ChatBacklog, FrontendEvents};
 use crate::internal::media::EarlyCallState;
 use crate::internal::media::audio::AudioDevices;
+use crate::internal::media::call_audio::CallAudio;
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::runtime::RuntimeIntent;
 use crate::internal::session::{SessionIo, SessionState};
@@ -26,6 +27,10 @@ use telepathy_audio::devices::AudioHost;
 use tokio::select;
 use tokio::sync::mpsc::{Receiver, UnboundedReceiver};
 use tracing::{debug, error, info, instrument, warn};
+
+/// How many messages of the peer a call keeps for its controller while its devices open.
+/// Each can fill a frame, and the frontend may leave as many frames of chat unanswered.
+const READ_AHEAD: usize = 4;
 
 /// What a direct call needs from outside its session.
 pub(crate) struct DirectCalls<H>
@@ -216,23 +221,14 @@ where
             warn!(event = "call_answer_failed", %error);
             return Ok(CallEnding::failed(&error));
         }
-        // The controller hears of stream errors, and nobody needs one after it.
-        let end_call = Arc::default();
-        let opening = self.devices.start_call_audio(
+        let call = ControlledCall {
             owner,
-            &call_state,
-            Some(io.state),
-            &end_call,
-            self.events.clone(),
-        );
-        let mut audio = select! {
-            biased;
-
-            audio = opening => audio?,
-            // The controller does not listen yet, and the devices can take seconds.
-            _ = self.over_while_opening(owner, io.state) => {
-                return Ok(self.end_unconnected(io, owner, call_state.peer).await);
-            }
+            peer: call_state.peer,
+            accepted_offer,
+        };
+        let mut audio = match self.open_audio(io, call, &call_state).await? {
+            Opening::Opened(audio) => audio,
+            Opening::Over(ending) => return Ok(ending),
         };
         if self.call_slot.is_withdrawn(owner) {
             info!(event = "call_withdrawn_while_its_audio_opened", peer.id = %call_state.peer);
@@ -257,17 +253,7 @@ where
 
         info!(event = "call_controller_starting");
         let outcome = self
-            .call_controller(
-                io,
-                ControlledCall {
-                    owner,
-                    peer: call_state.peer,
-                    accepted_offer,
-                },
-                audio.stream_errors(),
-                &mut chat_queue,
-                &mut video,
-            )
+            .call_controller(io, call, audio.stream_errors(), &mut chat_queue, &mut video)
             .await;
 
         // Close admission before any teardown, so a request waiting on this call
@@ -286,19 +272,7 @@ where
             );
         }
 
-        let ending = match outcome {
-            Ok(outcome) => outcome.ending(),
-            Err(error) => {
-                error!(event = "call_controller_error", error = %error);
-                // The session outlives a message it cannot read, so only a goodbye tells
-                // the peer that this side has left the call.
-                if !error.is_session_critical() {
-                    _ = io.send.enqueue(&ProtocolMessage::error_goodbye(&error));
-                    state.expect_crossing_goodbye();
-                }
-                CallEnding::failed(&error)
-            }
-        };
+        let ending = controlled_ending(io, outcome);
 
         // Video before audio: its workers share the connection, and every video
         // session reports its terminal event before the slot is released.
@@ -308,6 +282,61 @@ where
         audio.stop().await?;
         info!(event = "call_controller_returned");
         Ok(ending)
+    }
+
+    /// Opens the devices of `call`. They can take seconds and the controller does not
+    /// listen yet, so this hears what ends the call meanwhile. What else the peer wrote
+    /// stays for whoever reads next.
+    async fn open_audio(
+        &self,
+        io: &mut SessionIo<'_>,
+        call: ControlledCall,
+        call_state: &EarlyCallState,
+    ) -> Result<Opening<H>> {
+        let state = io.state;
+        // The controller hears of stream errors, and nobody needs one after it.
+        let end_call = Arc::default();
+        let opening = self.devices.start_call_audio(
+            call.owner,
+            call_state,
+            Some(state),
+            &end_call,
+            self.events.clone(),
+        );
+        // The bridge codegen cannot read what `std::pin::pin!` expands to.
+        tokio::pin!(opening);
+        let mut read_ahead = Vec::new();
+        let ended_by_peer = loop {
+            select! {
+                biased;
+
+                audio = &mut opening => {
+                    give_back(io, read_ahead);
+                    return Ok(Opening::Opened(audio?));
+                }
+                _ = self.over_while_opening(call.owner, state) => {
+                    give_back(io, read_ahead);
+                    let ending = self.end_unconnected(io, call.owner, call.peer).await;
+                    return Ok(Opening::Over(ending));
+                }
+                message = io.recv.next(), if read_ahead.len() < READ_AHEAD => {
+                    let message = match message {
+                        Ok(message) => message,
+                        Err(error) => break Err(error),
+                    };
+                    match call.ended_by(&message, state, io.directory) {
+                        Some(outcome) => break Ok(outcome),
+                        None => {
+                            info!(event = "call_message_read_ahead", peer.id = %call.peer);
+                            read_ahead.push(message);
+                        }
+                    }
+                }
+            }
+        };
+        // The peer wrote what was read ahead in the call that it ended.
+        info!(event = "call_ended_by_peer_while_its_audio_opened", peer.id = %call.peer);
+        Ok(Opening::Over(controlled_ending(io, ended_by_peer)))
     }
 
     /// Resolves when the call `owner` is over before its devices have opened: by a
@@ -345,11 +374,7 @@ where
         chat_queue: &mut Receiver<OutgoingChat>,
         video: &mut CallVideo<'_>,
     ) -> Result<CallControllerOutcome> {
-        let ControlledCall {
-            owner,
-            peer,
-            accepted_offer,
-        } = call;
+        let ControlledCall { owner, peer, .. } = call;
         let state = io.state;
         let directory = io.directory;
         let identity = self.runtime.peer_id().await;
@@ -418,17 +443,10 @@ where
                 }
                 result = io.recv.next() => {
                     let message: ProtocolMessage = result?;
-
+                    if let Some(outcome) = call.ended_by(&message, state, directory) {
+                        break Ok(outcome);
+                    }
                     match message {
-                        ProtocolMessage::Goodbye { reason } => {
-                            debug!(event = "call_goodbye_received", ?reason);
-                            let message = CallEndMessage::from_goodbye_reason(reason).into_string();
-                            break Ok(if reason.is_session_loss() {
-                                CallControllerOutcome::PeerLostSession { message }
-                            } else {
-                                CallControllerOutcome::Notify { message, remote: true }
-                            });
-                        },
                         // A peer that does not limit what it sends loses that message
                         // and keeps its call.
                         ProtocolMessage::Chat { text, attachments }
@@ -457,23 +475,6 @@ where
                             if let Some(reply) = video.receive(&envelope).await {
                                 io.send.enqueue(&ProtocolMessage::video(reply))?;
                             }
-                        }
-                        // The caller hung up while this side's HelloAck was in flight and
-                        // never joined the call. It has already left, so no goodbye
-                        // follows.
-                        ProtocolMessage::Withdraw { offer_id } if Some(offer_id) == accepted_offer => {
-                            info!(event = "call_offer_withdrawn", peer.id = %peer, offer.id = offer_id);
-                            directory.withdraw_incoming(peer, offer_id);
-                            break Ok(CallControllerOutcome::remote_hang_up());
-                        }
-                        // The peer answers this side's offer only after dropping its own,
-                        // which this call answers, so it is not in this call. That
-                        // happens when the user withdrew the offer and then accepted the
-                        // peer's.
-                        ProtocolMessage::HelloAck { offer_id, .. } if accepted_offer.is_some() => {
-                            info!(event = "call_answered_offer_was_dropped", peer.id = %peer, offer.id = offer_id);
-                            state.expect_crossing_goodbye();
-                            break Ok(CallControllerOutcome::remote_hang_up());
                         }
                         _ => {
                             if state.unexpected_messages.may_log() {
@@ -594,6 +595,80 @@ struct ControlledCall {
     owner: CallId,
     peer: PublicKey,
     accepted_offer: Option<u64>,
+}
+
+impl ControlledCall {
+    /// How `message` of the peer ends the call, if it does.
+    fn ended_by(
+        self,
+        message: &ProtocolMessage,
+        state: &SessionState,
+        directory: &DirectoryHandle,
+    ) -> Option<CallControllerOutcome> {
+        let peer = self.peer;
+        match *message {
+            ProtocolMessage::Goodbye { reason } => {
+                debug!(event = "call_goodbye_received", ?reason);
+                let message = CallEndMessage::from_goodbye_reason(reason).into_string();
+                Some(if reason.is_session_loss() {
+                    CallControllerOutcome::PeerLostSession { message }
+                } else {
+                    CallControllerOutcome::Notify {
+                        message,
+                        remote: true,
+                    }
+                })
+            }
+            // The caller hung up while this side's HelloAck was in flight and never joined
+            // the call. It has already left, so no goodbye follows.
+            ProtocolMessage::Withdraw { offer_id } if Some(offer_id) == self.accepted_offer => {
+                info!(event = "call_offer_withdrawn", peer.id = %peer, offer.id = offer_id);
+                directory.withdraw_incoming(peer, offer_id);
+                Some(CallControllerOutcome::remote_hang_up())
+            }
+            // The peer answers this side's offer only after dropping its own, which this
+            // call answers, so it is not in this call. That happens when the user withdrew
+            // the offer and then accepted the peer's.
+            ProtocolMessage::HelloAck { offer_id, .. } if self.accepted_offer.is_some() => {
+                info!(event = "call_answered_offer_was_dropped", peer.id = %peer, offer.id = offer_id);
+                state.expect_crossing_goodbye();
+                Some(CallControllerOutcome::remote_hang_up())
+            }
+            _ => None,
+        }
+    }
+}
+
+/// What became of a call while its devices opened.
+enum Opening<H: AudioHost> {
+    Opened(CallAudio<H>),
+    /// The call ended first.
+    Over(CallEnding),
+}
+
+/// Leaves what a call read ahead of its controller to the next reader, in the order the
+/// peer wrote it.
+fn give_back(io: &mut SessionIo<'_>, read_ahead: Vec<ProtocolMessage>) {
+    for message in read_ahead.into_iter().rev() {
+        io.recv.put_back(message);
+    }
+}
+
+/// How a call ends whose control stream gave `outcome`.
+fn controlled_ending(io: &mut SessionIo<'_>, outcome: Result<CallControllerOutcome>) -> CallEnding {
+    match outcome {
+        Ok(outcome) => outcome.ending(),
+        Err(error) => {
+            error!(event = "call_controller_error", error = %error);
+            // The session outlives a message it cannot read, so only a goodbye tells
+            // the peer that this side has left the call.
+            if !error.is_session_critical() {
+                _ = io.send.enqueue(&ProtocolMessage::error_goodbye(&error));
+                io.state.expect_crossing_goodbye();
+            }
+            CallEnding::failed(&error)
+        }
+    }
 }
 
 /// Tells the peer that this side leaves a call that the frontend has not seen connected,

@@ -203,6 +203,7 @@ mod tests {
     use crate::internal::call::slot::CallSlot;
     use crate::internal::error::CallEndMessage;
     use crate::internal::media::AudioControls;
+    use crate::internal::media::device_thread::Limit;
     use crate::internal::messages::GoodbyeReason;
     use crate::internal::video::call::tests::iroh_pair;
     use crate::overlay::CONNECTED;
@@ -221,6 +222,12 @@ mod tests {
     use telepathy_audio::sea::decoder::SeaDecoder;
     use telepathy_audio::{CpalError, CpalErrorKind, FRAME_SIZE};
     use tokio::time::timeout;
+
+    const TWELVE_SECONDS: Duration = Duration::from_secs(12);
+    /// The limit where the system opens the microphone without asking the user.
+    const UNTIL_IT_OPENS: Limit = Limit::Return(TWELVE_SECONDS);
+    /// The limit where the system asks the user while the microphone opens.
+    const UNTIL_IT_STARTS: Limit = Limit::Start(TWELVE_SECONDS);
 
     /// A call into the driver that returns when the test lets it.
     #[derive(Clone, Default)]
@@ -387,7 +394,8 @@ mod tests {
     async fn a_device_that_does_not_open_ends_the_setup(
         gate: impl Fn(&SlowDevices) -> &Gate,
     ) -> (Opening, Error) {
-        let opening = Opening::new().await;
+        let mut opening = Opening::new().await;
+        opening.devices.microphone_open_limit = UNTIL_IT_OPENS;
         gate(&opening.host).hold();
         let error = {
             let mut starting = pin!(opening.start());
@@ -399,6 +407,29 @@ mod tests {
             ended.expect("the setup waits for the driver").err()
         };
         (opening, error.expect("the device opened"))
+    }
+
+    /// The driver still hangs in the open of a call that is over. The next call waits
+    /// behind it for as long as it would for its own device, and after that it is refused
+    /// at once.
+    async fn the_next_call_behind_a_device_that_hangs(
+        gate: impl Fn(&SlowDevices) -> &Gate,
+    ) -> (Opening, Error) {
+        let opening = Opening::new().await;
+        gate(&opening.host).hold();
+        {
+            let mut starting = pin!(opening.start());
+            opening.reaches(&mut starting, gate(&opening.host)).await;
+            tokio::time::pause();
+        }
+
+        tokio::time::advance(Duration::from_secs(11)).await;
+        assert!(opening.start().now_or_never().is_none());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let refused = opening.start().now_or_never().expect("the call waits");
+
+        let error = refused.err().expect("the device opened");
+        (opening, error)
     }
 
     /// The next call reuses the overlay and the sequence number, so nothing of this one may
@@ -492,7 +523,7 @@ mod tests {
             assert!((7_000..9_500).contains(peak), "{codec:?}: {peak}");
         }
     }
-    #[cfg(not(target_os = "macos"))]
+
     #[tokio::test]
     async fn a_microphone_that_does_not_open_ends_the_setup_after_twelve_seconds() {
         let (opening, error) =
@@ -505,6 +536,27 @@ mod tests {
         assert_eq!(opening.host.opened.load(Relaxed), 0);
         opening.host.microphone.release();
         opening.host.settles_at(1, 0);
+    }
+
+    #[tokio::test]
+    async fn a_microphone_that_asks_the_user_while_it_opens_is_waited_for() {
+        let mut opening = Opening::new().await;
+        opening.devices.microphone_open_limit = UNTIL_IT_STARTS;
+        opening.host.microphone.hold();
+        let mut starting = pin!(opening.start());
+        opening
+            .reaches(&mut starting, &opening.host.microphone)
+            .await;
+        tokio::time::pause();
+
+        let waited = timeout(Duration::from_secs(600), &mut starting).await;
+        assert!(waited.is_err(), "the setup gave up");
+        tokio::time::resume();
+        opening.host.microphone.release();
+
+        let audio = starting.await.expect("the microphone opens");
+        assert_eq!(opening.host.open.load(Relaxed), 2);
+        audio.stop().await.unwrap();
     }
 
     #[tokio::test]
@@ -524,21 +576,28 @@ mod tests {
         );
     }
 
-    #[cfg(not(target_os = "macos"))]
-    #[tokio::test(start_paused = true)]
+    /// Asking for the rate shows the user nothing, so it has the limit also where the open
+    /// has none. The clock stops once the driver has the query.
+    #[tokio::test]
     async fn a_microphone_that_does_not_tell_its_rate_ends_the_plan_after_twelve_seconds() {
         let host = SlowDevices::default();
         let controls = Arc::new(AudioControls::new(&CodecConfig::new(false, false, 5.0)));
-        let devices = AudioDevices::new(host.clone(), controls, &CallSlot::default());
+        let mut devices = AudioDevices::new(host.clone(), controls, &CallSlot::default());
+        devices.microphone_open_limit = UNTIL_IT_STARTS;
         host.query.hold();
-        let asked = tokio::time::Instant::now();
         let mut planning = pin!(devices.plan_call_capture(None));
+        while !host.query.entered() {
+            assert!(futures_util::poll!(planning.as_mut()).is_pending());
+            tokio::task::yield_now().await;
+        }
+        tokio::time::pause();
 
-        let waited = timeout(Duration::from_millis(11_999), &mut planning).await;
+        let waited = timeout(Duration::from_secs(11), &mut planning).await;
         assert!(waited.is_err(), "the plan gave up early");
-        let error = planning.await.err().expect("the microphone told its rate");
+        let ended = timeout(Duration::from_secs(1), planning).await;
+        let planned = ended.expect("the plan waits for the microphone");
+        let error = planned.err().expect("the microphone told its rate");
 
-        assert_eq!(asked.elapsed(), Duration::from_secs(12));
         assert_eq!(error.to_string(), "The microphone did not respond");
         host.query.release();
     }
@@ -583,31 +642,23 @@ mod tests {
         assert!(ends_a_call.is_none(), "the late microphone ended a call");
     }
 
-    /// The driver still hangs in the open of a call that is over. The next call waits
-    /// behind it for as long as it would for its own microphone, and after that it is
-    /// refused at once.
-    #[cfg(not(target_os = "macos"))]
     #[tokio::test]
     async fn the_next_call_is_told_at_once_that_a_microphone_which_hangs_does_not_respond() {
-        let opening = Opening::new().await;
-        opening.host.microphone.hold();
-        {
-            let mut starting = pin!(opening.start());
-            opening
-                .reaches(&mut starting, &opening.host.microphone)
-                .await;
-            tokio::time::pause();
-        }
+        let (opening, error) =
+            the_next_call_behind_a_device_that_hangs(|host| &host.microphone).await;
 
-        tokio::time::advance(Duration::from_secs(11)).await;
-        assert!(opening.start().now_or_never().is_none());
-        tokio::time::advance(Duration::from_secs(1)).await;
-        let refused = opening.start().now_or_never().expect("the call waits");
-
-        let error = refused.err().expect("the microphone opened");
         assert_eq!(error.to_string(), "The microphone did not respond");
         opening.host.microphone.release();
         opening.host.settles_at(1, 0);
+    }
+
+    #[tokio::test]
+    async fn the_next_call_is_told_at_once_that_a_speaker_which_hangs_does_not_respond() {
+        let (opening, error) = the_next_call_behind_a_device_that_hangs(|host| &host.speaker).await;
+
+        assert_eq!(error.to_string(), "The speaker did not respond");
+        opening.host.speaker.release();
+        opening.host.settles_at(2, 0);
     }
 
     #[tokio::test]

@@ -7,6 +7,7 @@ use crate::internal::messages::{ProtocolMessage, RoomControl, RoomJoinAdmission,
 use crate::internal::room::RoomIdentity;
 use crate::internal::session::Sessions;
 use crate::internal::session::{ControlReader, ControlWriter, SessionState};
+use iroh::PublicKey;
 use iroh::endpoint::Connection;
 use std::sync::Arc;
 use telepathy_audio::devices::AudioHost;
@@ -64,21 +65,40 @@ where
             return Ok(());
         }
 
-        let admitted = select! {
-            biased;
-            _ = session.stop_session.cancelled() => false,
-            _ = cancel.cancelled() => false,
-            result = &mut admission_receiver => matches!(result, Ok(RoomJoinAdmission::Admitted)),
-        };
-        let leave = RoomMessage::Leave {
+        let leave = || RoomMessage::Leave {
             peer: peer_id,
             connection_id,
         };
+        let mut member_left = false;
+        let admitted = loop {
+            select! {
+                biased;
+                _ = session.stop_session.cancelled() => break false,
+                _ = cancel.cancelled() => break false,
+                result = &mut admission_receiver => {
+                    break matches!(result, Ok(RoomJoinAdmission::Admitted));
+                }
+                // The room opens a speaker for the member first, which can take seconds.
+                // The leave ends that, and the room answers the join at once.
+                result = recv.next(), if !member_left => {
+                    if ends_leg(result, session, peer_id) {
+                        member_left = true;
+                        _ = sender.send(leave()).await;
+                    }
+                }
+            }
+        };
+        // The leave above takes the leg out again if the room had admitted it. A member
+        // that left gets no goodbye, as after its admission.
+        if member_left {
+            self.rooms.request_reconcile();
+            return Ok(());
+        }
         if !admitted {
             // The controller can have admitted the leg just before the session stopped.
             admission_receiver.close();
             if let Ok(RoomJoinAdmission::Admitted) = admission_receiver.try_recv() {
-                _ = sender.send(leave).await;
+                _ = sender.send(leave()).await;
             }
             self.abandon_room_handshake(send);
             return Ok(());
@@ -118,23 +138,8 @@ where
                     break
                 }
                 result = recv.next() => {
-                    match result {
-                        Ok(ProtocolMessage::Goodbye { reason }) => {
-                            info!(event = "room_goodbye_received", peer.id = %peer_id, ?reason);
-                            break;
-                        }
-                        Ok(ProtocolMessage::Chat { .. }) => {
-                            // TODO handle chat messages
-                        }
-                        Err(error) => {
-                            warn!(event = "room_transport_error", peer.id = %peer_id, ?error);
-                            break;
-                        }
-                        Ok(other) => {
-                            if session.unexpected_messages.may_log() {
-                                warn!(event = "room_handshake_unexpected_message", peer.id = %peer_id, ?other);
-                            }
-                        }
+                    if ends_leg(result, session, peer_id) {
+                        break;
                     }
                 }
             }
@@ -150,7 +155,7 @@ where
         self.rooms.request_reconcile();
 
         // sender may already be closed at this point
-        _ = sender.send(leave).await;
+        _ = sender.send(leave()).await;
         Ok(())
     }
 
@@ -162,21 +167,53 @@ where
     }
 }
 
+/// Whether what the session of the member `peer_id` read ends its leg: the member's
+/// goodbye, or a transport that failed.
+fn ends_leg(result: Result<ProtocolMessage>, session: &SessionState, peer_id: PublicKey) -> bool {
+    match result {
+        Ok(ProtocolMessage::Goodbye { reason }) => {
+            info!(event = "room_goodbye_received", peer.id = %peer_id, ?reason);
+            true
+        }
+        Ok(ProtocolMessage::Chat { .. }) => {
+            // TODO handle chat messages
+            false
+        }
+        Err(error) => {
+            warn!(event = "room_transport_error", peer.id = %peer_id, ?error);
+            true
+        }
+        Ok(other) => {
+            if session.unexpected_messages.may_log() {
+                warn!(event = "room_handshake_unexpected_message", peer.id = %peer_id, ?other);
+            }
+            false
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::internal::TelepathyHandle;
     use crate::internal::media::CapturePlan;
+    use crate::internal::session::{control_codec, read_message};
     use crate::internal::video::VideoSessions;
     use crate::internal::video::call::tests::iroh_pair;
     use crate::overlay::Overlay;
     use crate::types::{CodecConfig, NetworkConfig, ScreenshareConfig};
+    use bytes::Bytes;
+    use futures_util::SinkExt;
     use iroh::{Endpoint, PublicKey};
+    use speedy::Writable;
     use std::time::{Duration, Instant};
     use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
     use tokio::sync::Notify;
     use tokio::sync::mpsc::{Receiver, channel};
+    use tokio::time::timeout;
+    use tokio_util::codec::{FramedRead, FramedWrite};
     use tokio_util::sync::CancellationToken;
+
     /// A published room whose controller is the test.
     struct PublishedRoom {
         handle: TelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>>,
@@ -185,12 +222,14 @@ mod tests {
         capture: Arc<CapturePlan>,
         member: PublicKey,
         connection: Connection,
-        _peer: (Endpoint, Endpoint, Connection),
+        /// The member's end of `connection`.
+        theirs: Connection,
+        _endpoints: (Endpoint, Endpoint),
     }
 
     impl PublishedRoom {
         async fn new() -> Self {
-            let (client, server, outbound, connection) = iroh_pair().await;
+            let (client, server, theirs, connection) = iroh_pair().await;
             let handle = TelepathyHandle::new(
                 MockAudioHost::new(MockAudioInput::default(), 48_000, MockAudioOutput, 48_000),
                 &NetworkConfig::default(),
@@ -229,7 +268,8 @@ mod tests {
                 capture,
                 member,
                 connection,
-                _peer: (client, server, outbound),
+                theirs,
+                _endpoints: (client, server),
             }
         }
     }
@@ -281,6 +321,60 @@ mod tests {
             "the room keeps a member whose session is over"
         );
     }
+
+    /// The room has not answered the join, because the member's speaker still opens. The
+    /// leave ends that, and the room can have admitted the member just before it.
+    #[tokio::test]
+    async fn a_member_that_leaves_before_its_admission_leaves_the_room_at_once() {
+        for answer in [RoomJoinAdmission::Aborted, RoomJoinAdmission::Admitted] {
+            let mut room = PublishedRoom::new().await;
+            let session = session();
+            let (send, recv) = room.connection.open_bi().await.unwrap();
+            let mut send = ControlWriter::new(room.connection.clone(), send);
+            let mut recv = ControlReader::new(recv);
+            send.enqueue(&ProtocolMessage::KeepAlive).unwrap();
+            let (member_send, member_recv) = room.theirs.accept_bi().await.unwrap();
+            let mut member_send = FramedWrite::new(member_send, control_codec());
+            let mut member_recv = FramedRead::new(member_recv, control_codec());
+
+            let handshake = room.handle.sessions.room_handshake(
+                &mut send,
+                &mut recv,
+                &room.connection,
+                EarlyCallState::new(room.member, room.capture.clone()),
+                &session,
+                room.identity,
+            );
+            let leave = async {
+                let Some(RoomMessage::Join {
+                    admission_sender, ..
+                }) = room.controller.recv().await
+                else {
+                    panic!("the member joins first");
+                };
+                let goodbye = ProtocolMessage::goodbye().write_to_vec().unwrap();
+                member_send.send(Bytes::from(goodbye)).await.unwrap();
+                let left = timeout(Duration::from_secs(5), room.controller.recv()).await;
+                let left = left.expect("the room opens a speaker for a member that left");
+                assert!(matches!(
+                    left,
+                    Some(RoomMessage::Leave { peer, connection_id })
+                        if peer == room.member && connection_id == room.connection.stable_id()
+                ));
+                admission_sender.send(answer).unwrap();
+            };
+            let (ended, ()) = tokio::join!(handshake, leave);
+            ended.unwrap();
+
+            assert!(room.controller.try_recv().is_err(), "the member left twice");
+            send.finish().await;
+            let first = read_message(&mut member_recv).await;
+            assert!(matches!(first, Ok(ProtocolMessage::KeepAlive)));
+            let answered = read_message(&mut member_recv).await;
+            assert!(answered.is_err(), "the member that left got {answered:?}");
+        }
+    }
+
     /// The controller admits the member while the handshake gives up. Whatever the order,
     /// a member that was admitted leaves again.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

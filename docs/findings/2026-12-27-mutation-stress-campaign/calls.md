@@ -602,7 +602,7 @@ the bodies of `select!`. Mutants written by hand for them (see
 | An offer with an oversized ringtone ends an idle session | `an_offer_with_an_oversized_ringtone_is_declined_and_ends_the_session` |
 | The prompt carries the caller's ringtone only while the user allows custom ringtones | `a_callers_ringtone_reaches_the_prompt_only_while_the_user_allows_it`. No integration test read the ringtone of a prompt before |
 | A late acceptance leaves the call the user placed running | `a_late_acceptance_leaves_the_call_the_user_placed_running` |
-| A room offer waits half a second for the answer behind a goodbye of the room's previous generation | `a_room_offer_waits_for_the_answer_behind_a_goodbye`. The room group's `stale_room_goodbye_during_rejoin_negotiation_survives_until_peer_affirms` passes without any wait |
+| A room offer waits half a second for the answer behind a goodbye of the room's previous generation | `a_room_offer_waits_for_the_answer_behind_a_goodbye`. The room group's `stale_room_goodbye_during_rejoin_negotiation_survives_until_peer_affirms` passed without any wait, and the review of MS-AUDIO-20 replaced it |
 | After the goodbye for a device failure, the peer's own goodbye is expected and does not end the next call | `a_goodbye_that_crosses_a_device_failure_leaves_the_next_call_ringing` |
 
 ### MS-CALLS-19

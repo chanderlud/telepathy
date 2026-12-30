@@ -4,7 +4,7 @@ The campaign tested the code at `a485f97b` by changing it in small ways and chec
 
 ## Result
 
-It found 158 bugs, of which 154 are fixed. The other four are under [Open](#open). The numbers include unbounded growth that a peer can cause, five findings marked as security, and bugs in the test harness and scripts. One bug has an ID in two areas, MS-AUDIO-16 and MS-TOOLING-29.
+It found 158 bugs, of which 156 are fixed. The other two are under [Open](#open). The numbers include unbounded growth that a peer can cause, five findings marked as security, and bugs in the test harness and scripts. One bug has an ID in two areas, MS-AUDIO-16 and MS-TOOLING-29.
 
 | Area | Components | High | Medium | Low | Missing or weak tests | Record |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
@@ -49,13 +49,13 @@ The runs were made at the commit each record names. Later fixes were checked wit
 
 ## Tests
 
-Run on Linux with retries and reruns turned off. The last column is the code of 2026-12-29 with `master` merged up to `b4acff8a` and the fixes of the device runs. The coverage was measured at `a2bf2e91`, before `master` was merged.
+Run on Linux with retries and reruns turned off. The last column is the code of 2026-12-30 with `master` merged up to `a5a26fc8` and the fixes of the device runs. The coverage was measured at `a2bf2e91`, before `master` was merged.
 
 | Suite | At `a485f97b` | At the end |
 | --- | --- | --- |
-| Rust main suite | 474 passed, 2 skipped | 758 passed, 2 skipped |
-| Core integration suite | 345 passed | 440 passed, in each of 10 rounds |
-| Flutter tests | 611 passed, 2 skipped | 1,183 passed |
+| Rust main suite | 474 passed, 2 skipped | 786 passed, 2 skipped |
+| Core integration suite | 345 passed | 459 passed, in each of 10 rounds |
+| Flutter tests | 611 passed, 2 skipped | 1,223 passed |
 | Line coverage of `lib/` | 90.0% | 96.5% |
 | Line coverage of the Rust production code | not measured | 96.9% |
 | System tests | 124 passed, 3 skipped | 306 passed, 51 skipped |
@@ -79,8 +79,6 @@ On 2026-12-28 at about 04:00 UTC a run of the campaign broke `/dev` of the works
 - **Chat of earlier calls.** Messages that the frontend has not answered stay when their call ends. The limit is for each call. This is what [SEC-049](../2026-12-19-security-audit/SEC-049-unanswered-chat-deliveries-survive-call-teardown.md) left open.
 - **Received files that wait.** They came with `master` in `b60f757d`. They are held in memory until the user saves them, up to 200 files or 128 MiB for each contact that was in a call, with no limit over all contacts. The app reminds the user once when the call ends and not when it is closed, so files that still wait are lost then. Both look intended and were left as they are.
 - **MS-TOOLING-55.** On Android a call or room ends about 40 seconds after another app or the file picker is in front. [#195](https://github.com/chanderlud/telepathy/issues/195) has the plan, and the branch `fix/background-calls-195` is working on it. A service that was tried here kept a call for four minutes, see [tooling.md](tooling.md).
-- **MS-AUDIO-20.** A hang-up is not heard while an audio device is opening, which takes a driver that stalls. [audio.md](audio.md) has the details.
-- **MS-FLUTTER-81.** A phone in landscape leaves no room for the sliders and the forms. The layout needs a decision. [flutter.md](flutter.md) has the details.
 - **Contacts after a lost network.** While the app is in front, contacts stay offline until retried when the network was away for more than about 30 seconds (MS-FLUTTER-79).
 - **Platforms.** On 2026-12-29 the code ran on a Mac with macOS 27.3.1, in the iOS Simulator with iOS 27.3 and in an Android 16 emulator. No iPhone, no Android phone and no Windows machine was used, and the overlay ran under Wine. Not settled there are a change of the default output on a Mac (MS-AUDIO-02), the microphone of a Mac, and the earpiece, headphones and Bluetooth of an iPhone (MS-AUDIO-09 and 12).
 - **Not covered.** Each record ends with what it could not cover.

@@ -5,7 +5,8 @@ use super::{
 };
 use crate::internal::Result;
 use crate::internal::call::slot::EndNotice;
-use crate::internal::error::{CALL_END_GENERIC, CallEndMessage, Error};
+use crate::internal::error::{AudioStreamError, CALL_END_GENERIC, CallEndMessage, Error};
+use crate::internal::media::EarlyCallState;
 use crate::internal::media::connections::{
     DynamicConnection, SharedConnections, audio_input, audio_output,
 };
@@ -17,7 +18,8 @@ use crate::internal::media::{
 use crate::internal::messages::{GoodbyeReason, RoomControl, RoomJoinAdmission, RoomMessage};
 use crate::internal::runtime::{JoinHandle, spawn_task};
 use crate::types::CallState;
-use futures_util::FutureExt;
+use futures_util::stream::FuturesUnordered;
+use futures_util::{FutureExt, StreamExt};
 use iroh::PublicKey;
 use iroh::endpoint::{Connection, VarInt};
 use std::collections::HashMap;
@@ -32,6 +34,7 @@ use tokio::sync::{
 };
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, instrument, warn};
+use uuid::Uuid;
 
 struct RoomConnection<O: Send + 'static> {
     connection: Connection,
@@ -240,6 +243,10 @@ where
         }
         self.observe(CallState::Waiting, stop_io);
         let mut outcome = RoomControllerOutcome::Silent;
+        // The legs whose speakers open, and what gives each of them up when its member
+        // leaves first, by its connection.
+        let mut openings = FuturesUnordered::new();
+        let mut opening_legs: HashMap<usize, CancellationToken> = HashMap::new();
 
         loop {
             select! {
@@ -285,13 +292,13 @@ where
                             terminal_sender,
                             admission_sender,
                         }) => {
+                            let admission = Admission(Some(admission_sender));
                             let current = select! {
                                 _ = end_sessions.cancelled() => break,
                                 _ = operation.cancelled() => break,
                                 current = self.sessions.is_current(state.peer, session_id) => current,
                             };
                             if !current {
-                                let _ = admission_sender.send(RoomJoinAdmission::Aborted);
                                 continue;
                             }
 
@@ -302,178 +309,40 @@ where
                                 connection.id = connection_id,
                             );
 
-                            if connections.contains_key(&connection_id) {
+                            if connections.contains_key(&connection_id)
+                                || opening_legs.contains_key(&connection_id)
+                            {
                                 warn!(
                                     event = "room_duplicate_join_same_connection",
                                     peer.id = %state.peer,
                                     connection.id = connection_id
                                 );
-                                let _ = admission_sender.send(RoomJoinAdmission::Aborted);
                                 continue;
                             }
 
-                            let setup_output_result = select! {
-                                result = self.devices.setup_output(
-                                    state.peer,
-                                    state.remote_configuration.sample_rate as f64,
-                                    true,
-                                    &statistics_state,
-                                    end_call.clone(),
-                                    stream_error_sender.clone(),
-                                ) => result,
-                                _ = end_sessions.cancelled() => {
-                                    info!(event = "room_setup_output_interrupted_end_sessions", peer.id = %state.peer);
-                                    let _ = admission_sender.send(RoomJoinAdmission::Aborted);
-                                    break;
-                                }
-                                _ = operation.cancelled() => {
-                                    info!(event = "room_setup_output_interrupted_operation", peer.id = %state.peer);
-                                    let _ = admission_sender.send(RoomJoinAdmission::Aborted);
-                                    break;
-                                }
+                            let given_up = CancellationToken::new();
+                            opening_legs.insert(connection_id, given_up.clone());
+                            let leg = OpeningLeg {
+                                connection,
+                                state,
+                                session_id,
+                                terminal_sender,
+                                admission,
                             };
-                            let mut helper = match setup_output_result {
-                                Ok(helper) => helper,
-                                Err(error) => {
-                                    let _ = admission_sender.send(RoomJoinAdmission::Aborted);
-                                    let reason = GoodbyeReason::AudioDeviceError;
-                                    for (installed_connection_id, room_connection) in connections.iter() {
-                                        if room_connection
-                                            .terminal_sender
-                                            .send(RoomControl::Goodbye(reason))
-                                            .is_err()
-                                        {
-                                            warn!(
-                                                event = "room_audio_error_goodbye_signal_failed",
-                                                connection.id = installed_connection_id
-                                            );
-                                        }
-                                    }
-                                    let message = CallEndMessage::from_error(&error).into_string();
-                                    *terminal_error = Some(error);
-                                    outcome = RoomControllerOutcome::Notify { message };
-                                    break;
-                                }
-                            };
-                            // Another session can have replaced this one while its speaker opened.
-                            let current = select! {
-                                _ = end_sessions.cancelled() => break,
-                                _ = operation.cancelled() => break,
-                                current = self.sessions.is_current(state.peer, session_id) => current,
-                            };
-                            if !current {
-                                info!(
-                                    event = "room_join_replaced_during_setup",
-                                    peer.id = %state.peer,
-                                    connection.id = connection_id
-                                );
-                                let _ = admission_sender.send(RoomJoinAdmission::Aborted);
-                                continue;
-                            }
-                            if connections.is_empty() {
-                                statistics.connected();
-                                if self.teardown_pending() {
-                                    let _ = admission_sender.send(RoomJoinAdmission::Aborted);
-                                    break;
-                                }
-                                self.observe(CallState::Connected, stop_io);
-                            }
-                            connection_sender.push(connection.clone());
-                            let leg = next_leg;
-                            next_leg += 1;
-                            let completion_tx = output_completion_tx.clone();
-                            let output_sender = helper.sender();
-                            let output_connection = connection.clone();
-                            let output_stop_io = stop_io.child_token();
-                            let output_cancel = output_stop_io.clone();
-                            let output_loss = statistics_state.loss.clone();
-                            let output_sample_rate = state.remote_configuration.sample_rate;
-                            let handle = spawn_task(async move {
-                                let result = audio_output(
-                                    output_sender,
-                                    output_connection,
-                                    output_stop_io,
-                                    output_loss,
-                                    output_sample_rate,
-                                )
-                                .await;
-                                let _ = completion_tx.send((connection_id, leg, result));
-                                Ok(())
-                            });
-
-                            connections.insert(
-                                connection_id,
-                                RoomConnection {
-                                    connection,
-                                    leg,
-                                    _output: helper,
-                                    handle,
-                                    cancel: output_cancel,
-                                    terminal_sender,
-                                },
-                            );
-                            let previous_connection_id = peer_connections.insert(state.peer, connection_id);
-                            if admission_sender
-                                .send(RoomJoinAdmission::Admitted)
-                                .is_err()
-                            {
-                                if let Some(previous_connection_id) = previous_connection_id {
-                                    peer_connections.insert(state.peer, previous_connection_id);
-                                } else {
-                                    peer_connections.remove(&state.peer);
-                                }
-                                match retire_leg(
-                                    connections,
-                                    &connection_sender,
-                                    connection_id,
-                                    "admission",
-                                    Some(b"admission canceled"),
-                                )
-                                .await
-                                {
-                                    Ok(_) => continue,
-                                    Err(error) => {
-                                        *terminal_error = Some(error);
-                                        outcome = RoomControllerOutcome::generic_terminal();
-                                        break;
-                                    }
-                                }
-                            }
-                            if let Some(old_connection_id) =
-                                previous_connection_id.filter(|old| *old != connection_id)
-                            {
-                                match retire_leg(
-                                    connections,
-                                    &connection_sender,
-                                    old_connection_id,
-                                    "replacement",
-                                    Some(b"replaced"),
-                                )
-                                .await
-                                {
-                                    Ok(true) => info!(
-                                        event = "room_duplicate_join_replacing_connection",
-                                        peer.id = %state.peer,
-                                        old.connection.id = old_connection_id,
-                                        new.connection.id = connection_id
-                                    ),
-                                    Ok(false) => {}
-                                    Err(error) => {
-                                        *terminal_error = Some(error);
-                                        outcome = RoomControllerOutcome::generic_terminal();
-                                        break;
-                                    }
-                                }
-                            }
-                            if self.teardown_pending() {
-                                break;
-                            }
-                            self.observe(CallState::RoomJoin(state.peer.to_string()), stop_io);
+                            let stream_errors = stream_error_sender.clone();
+                            let opening =
+                                self.open_speaker(leg, given_up, &statistics_state, stream_errors);
+                            openings.push(opening);
                         }
                         Some(RoomMessage::Leave {
                             peer,
                             connection_id,
                         }) => {
+                            // The member left before its speaker had opened.
+                            if let Some(given_up) = opening_legs.remove(&connection_id) {
+                                given_up.cancel();
+                                continue;
+                            }
                             match peer_connections.get(&peer).copied() {
                                 Some(active_connection_id)
                                     if active_connection_id == connection_id =>
@@ -529,6 +398,153 @@ where
                         }
                     }
                 }
+                // A speaker can take seconds to open, and the room goes on meanwhile.
+                Some((leg, speaker)) = openings.next() => {
+                    let OpeningLeg {
+                        connection,
+                        state,
+                        session_id,
+                        terminal_sender,
+                        admission,
+                    } = leg;
+                    // Its member left while the speaker opened.
+                    let Some(speaker) = speaker else {
+                        continue;
+                    };
+                    let connection_id = connection.stable_id();
+                    opening_legs.remove(&connection_id);
+                    let mut helper = match speaker {
+                        Ok(helper) => helper,
+                        Err(error) => {
+                            let reason = GoodbyeReason::AudioDeviceError;
+                            for (installed_connection_id, room_connection) in connections.iter() {
+                                if room_connection
+                                    .terminal_sender
+                                    .send(RoomControl::Goodbye(reason))
+                                    .is_err()
+                                {
+                                    warn!(
+                                        event = "room_audio_error_goodbye_signal_failed",
+                                        connection.id = installed_connection_id
+                                    );
+                                }
+                            }
+                            let message = CallEndMessage::from_error(&error).into_string();
+                            *terminal_error = Some(error);
+                            outcome = RoomControllerOutcome::Notify { message };
+                            break;
+                        }
+                    };
+                    // Another session can have replaced this one while its speaker opened.
+                    let current = select! {
+                        _ = end_sessions.cancelled() => break,
+                        _ = operation.cancelled() => break,
+                        current = self.sessions.is_current(state.peer, session_id) => current,
+                    };
+                    if !current {
+                        info!(
+                            event = "room_join_replaced_during_setup",
+                            peer.id = %state.peer,
+                            connection.id = connection_id
+                        );
+                        continue;
+                    }
+                    if connections.is_empty() {
+                        statistics.connected();
+                        if self.teardown_pending() {
+                            break;
+                        }
+                        self.observe(CallState::Connected, stop_io);
+                    }
+                    connection_sender.push(connection.clone());
+                    let leg = next_leg;
+                    next_leg += 1;
+                    let completion_tx = output_completion_tx.clone();
+                    let output_sender = helper.sender();
+                    let output_connection = connection.clone();
+                    let output_stop_io = stop_io.child_token();
+                    let output_cancel = output_stop_io.clone();
+                    let output_loss = statistics_state.loss.clone();
+                    let output_sample_rate = state.remote_configuration.sample_rate;
+                    let handle = spawn_task(async move {
+                        let result = audio_output(
+                            output_sender,
+                            output_connection,
+                            output_stop_io,
+                            output_loss,
+                            output_sample_rate,
+                        )
+                        .await;
+                        let _ = completion_tx.send((connection_id, leg, result));
+                        Ok(())
+                    });
+
+                    connections.insert(
+                        connection_id,
+                        RoomConnection {
+                            connection,
+                            leg,
+                            _output: helper,
+                            handle,
+                            cancel: output_cancel,
+                            terminal_sender,
+                        },
+                    );
+                    let previous_connection_id = peer_connections.insert(state.peer, connection_id);
+                    if !admission.admit() {
+                        if let Some(previous_connection_id) = previous_connection_id {
+                            peer_connections.insert(state.peer, previous_connection_id);
+                        } else {
+                            peer_connections.remove(&state.peer);
+                        }
+                        match retire_leg(
+                            connections,
+                            &connection_sender,
+                            connection_id,
+                            "admission",
+                            Some(b"admission canceled"),
+                        )
+                        .await
+                        {
+                            Ok(_) => continue,
+                            Err(error) => {
+                                *terminal_error = Some(error);
+                                outcome = RoomControllerOutcome::generic_terminal();
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(old_connection_id) =
+                        previous_connection_id.filter(|old| *old != connection_id)
+                    {
+                        match retire_leg(
+                            connections,
+                            &connection_sender,
+                            old_connection_id,
+                            "replacement",
+                            Some(b"replaced"),
+                        )
+                        .await
+                        {
+                            Ok(true) => info!(
+                                event = "room_duplicate_join_replacing_connection",
+                                peer.id = %state.peer,
+                                old.connection.id = old_connection_id,
+                                new.connection.id = connection_id
+                            ),
+                            Ok(false) => {}
+                            Err(error) => {
+                                *terminal_error = Some(error);
+                                outcome = RoomControllerOutcome::generic_terminal();
+                                break;
+                            }
+                        }
+                    }
+                    if self.teardown_pending() {
+                        break;
+                    }
+                    self.observe(CallState::RoomJoin(state.peer.to_string()), stop_io);
+                }
                 _ = end_call.notified() => {
                     info!(event = "room_call_ended_signal");
                     break;
@@ -581,6 +597,30 @@ where
         }
 
         outcome
+    }
+
+    /// Opens the speaker of `leg`, or resolves without one once the leg is given up.
+    async fn open_speaker(
+        &self,
+        leg: OpeningLeg,
+        given_up: CancellationToken,
+        statistics_state: &StatisticsCollectorState,
+        stream_errors: UnboundedSender<AudioStreamError>,
+    ) -> (OpeningLeg, Option<Result<OutputHelper<H::OutputStream>>>) {
+        let opening = self.devices.setup_output(
+            leg.state.peer,
+            leg.state.remote_configuration.sample_rate as f64,
+            true,
+            statistics_state,
+            self.end_call.clone(),
+            stream_errors,
+        );
+        let speaker = select! {
+            biased;
+            _ = given_up.cancelled() => None,
+            speaker = opening => Some(speaker),
+        };
+        (leg, speaker)
     }
 
     /// Whether the room is ending. This consumes the permit of a pending hang-up, so a
@@ -659,6 +699,34 @@ where
             .await;
         if let Some(error) = terminal_error {
             error!(event = "room_controller_terminated_with_error", ?error);
+        }
+    }
+}
+
+/// A member's leg from its join until its speaker is open.
+struct OpeningLeg {
+    connection: Connection,
+    state: EarlyCallState,
+    session_id: Uuid,
+    terminal_sender: UnboundedSender<RoomControl>,
+    admission: Admission,
+}
+
+/// The answer a member's join waits for, which is a refusal unless the room admits the leg.
+struct Admission(Option<oneshot::Sender<RoomJoinAdmission>>);
+
+impl Admission {
+    /// Returns whether the member's session took the admission.
+    fn admit(mut self) -> bool {
+        let answer = self.0.take();
+        answer.is_some_and(|answer| answer.send(RoomJoinAdmission::Admitted).is_ok())
+    }
+}
+
+impl Drop for Admission {
+    fn drop(&mut self) {
+        if let Some(answer) = self.0.take() {
+            _ = answer.send(RoomJoinAdmission::Aborted);
         }
     }
 }
@@ -1243,6 +1311,62 @@ pub(super) mod tests {
         );
         assert!(stays.is_empty() && !stays.is_closed());
         members.push(returned);
+        room.handle.end_call().await;
+    }
+
+    /// The speaker waits for the device selection, as it would for a driver that is slow.
+    #[tokio::test]
+    async fn a_member_leaves_the_room_while_the_speaker_of_another_opens() {
+        let members = [Member::new().await, Member::new().await];
+        let room = Room::open(&Studio::default(), &members).await;
+        room.join(&members[0]).await.admitted().await;
+        let selecting_a_speaker = room.handle.audio.output_device.lock().await;
+        let opening = room.join(&members[1]).await;
+
+        room.leave(&members[0]).await;
+        let has_left = || room.heard().contains(&left(&members[0]));
+        wait_until("the member to leave", has_left).await;
+
+        assert!(!room.heard().contains(&joined(&members[1])));
+        drop(selecting_a_speaker);
+        opening.admitted().await;
+        room.handle.end_call().await;
+    }
+
+    #[tokio::test]
+    async fn a_member_that_leaves_while_its_speaker_opens_is_refused_at_once() {
+        let studio = Studio::default();
+        let members = [Member::new().await];
+        let room = Room::open(&studio, &members).await;
+        let selecting_a_speaker = room.handle.audio.output_device.lock().await;
+        let opening = room.join(&members[0]).await;
+
+        room.leave(&members[0]).await;
+        opening.refused().await;
+
+        drop(selecting_a_speaker);
+        room.join(&members[0]).await.admitted().await;
+        assert_eq!(studio.speakers.lock().unwrap().len(), 1);
+        room.handle.events.flush_invocations().await;
+        let mut heard = room.heard();
+        heard.retain(|state| state.starts_with("Room"));
+        assert_eq!(heard, [joined(&members[0])]);
+        room.handle.end_call().await;
+    }
+
+    #[tokio::test]
+    async fn a_second_join_on_a_connection_whose_speaker_opens_is_refused() {
+        let studio = Studio::default();
+        let members = [Member::new().await];
+        let room = Room::open(&studio, &members).await;
+        let selecting_a_speaker = room.handle.audio.output_device.lock().await;
+        let opening = room.join(&members[0]).await;
+
+        room.join(&members[0]).await.refused().await;
+
+        drop(selecting_a_speaker);
+        opening.admitted().await;
+        assert_eq!(studio.speakers.lock().unwrap().len(), 1);
         room.handle.end_call().await;
     }
 

@@ -45,7 +45,7 @@ impl ControlReader {
     }
 
     /// Gives back the message [`Self::next`] returned last, so that it returns it again.
-    pub(super) fn put_back(&mut self, message: ProtocolMessage) {
+    pub(crate) fn put_back(&mut self, message: ProtocolMessage) {
         self.held.push_front(message);
     }
 
