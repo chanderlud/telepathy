@@ -209,10 +209,11 @@ artifacts until investigation ends.
 On this branch, the real local unprivileged path completed:
 
 - smoke: `4 passed in 3.69s`
-- full suite: `624 passed, 8 skipped in 210.07s`
+- full suite, one iteration with 8 workers: `316 passed, 51 skipped in 98.25s`
 
-The eight skips are the privileged-wrapper fake tests, which do not apply when the
-suite itself is already running as mapped root inside the local user namespace.
+The skips are the tests of the two launchers, which refuse to start as root. The suite
+itself runs as mapped root inside the local user namespace. Run `test_namespace_runner.py`
+and `test_user_namespace.py` without the launcher to include them.
 Compose teardown was verified after the run. GitHub Actions then validated the
 privileged entrypoint: all three PR sweeps passed, and full CI and Smoke reached
 success.
