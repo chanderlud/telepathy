@@ -59,7 +59,7 @@ cargo clippy --manifest-path rust/Cargo.toml -p <package> --all-targets --all-fe
 
 Clippy reports most items that are out of order. Move the item instead of allowing the lint.
 
-After Dart edits:
+After Dart edits. In a new worktree run `flutter pub get` first, because without it `dart format` uses another style and changes hundreds of files:
 
 ```sh
 dart format .
