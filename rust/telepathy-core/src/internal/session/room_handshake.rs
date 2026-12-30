@@ -83,7 +83,7 @@ where
                 // The room opens a speaker for the member first, which can take seconds.
                 // The leave ends that, and the room answers the join at once.
                 result = recv.next(), if !member_left => {
-                    if ends_leg(result, session, peer_id) {
+                    if ends_leg(result, session, peer_id, accepted_offer) {
                         member_left = true;
                         _ = sender.send(leave()).await;
                     }
@@ -140,34 +140,8 @@ where
                     break
                 }
                 result = recv.next() => {
-<<<<<<< HEAD
-                    if ends_leg(result, session, peer_id) {
+                    if ends_leg(result, session, peer_id, accepted_offer) {
                         break;
-=======
-                    match result {
-                        Ok(ProtocolMessage::Goodbye { reason }) => {
-                            info!(event = "room_goodbye_received", peer.id = %peer_id, ?reason);
-                            break;
-                        }
-                        // The member gave up before this side's answer reached it. It never
-                        // joined, so no goodbye follows, and its next offer is a new one.
-                        Ok(ProtocolMessage::Withdraw { offer_id }) if Some(offer_id) == accepted_offer => {
-                            info!(event = "room_offer_withdrawn", peer.id = %peer_id, offer.id = offer_id);
-                            break;
-                        }
-                        Ok(ProtocolMessage::Chat { .. }) => {
-                            // TODO handle chat messages
-                        }
-                        Err(error) => {
-                            warn!(event = "room_transport_error", peer.id = %peer_id, ?error);
-                            break;
-                        }
-                        Ok(other) => {
-                            if session.unexpected_messages.may_log() {
-                                warn!(event = "room_handshake_unexpected_message", peer.id = %peer_id, ?other);
-                            }
-                        }
->>>>>>> f3138944 (fix(core): let a room member that withdrew its offer leave and join again)
                     }
                 }
             }
@@ -196,11 +170,22 @@ where
 }
 
 /// Whether what the session of the member `peer_id` read ends its leg: the member's
-/// goodbye, or a transport that failed.
-fn ends_leg(result: Result<ProtocolMessage>, session: &SessionState, peer_id: PublicKey) -> bool {
+/// goodbye, the withdrawal of its accepted offer, or a transport that failed.
+fn ends_leg(
+    result: Result<ProtocolMessage>,
+    session: &SessionState,
+    peer_id: PublicKey,
+    accepted_offer: Option<u64>,
+) -> bool {
     match result {
         Ok(ProtocolMessage::Goodbye { reason }) => {
             info!(event = "room_goodbye_received", peer.id = %peer_id, ?reason);
+            true
+        }
+        // The member gave up before this side's answer reached it. It never joined, so no
+        // goodbye follows, and its next offer is a new one.
+        Ok(ProtocolMessage::Withdraw { offer_id }) if Some(offer_id) == accepted_offer => {
+            info!(event = "room_offer_withdrawn", peer.id = %peer_id, offer.id = offer_id);
             true
         }
         Ok(ProtocolMessage::Chat { .. }) => {
@@ -355,7 +340,14 @@ mod tests {
     /// leave ends that, and the room can have admitted the member just before it.
     #[tokio::test]
     async fn a_member_that_leaves_before_its_admission_leaves_the_room_at_once() {
-        for answer in [RoomJoinAdmission::Aborted, RoomJoinAdmission::Admitted] {
+        const OFFER: u64 = 7;
+        let withdrawal = || ProtocolMessage::Withdraw { offer_id: OFFER };
+        for (farewell, answer) in [
+            (ProtocolMessage::goodbye(), RoomJoinAdmission::Aborted),
+            (ProtocolMessage::goodbye(), RoomJoinAdmission::Admitted),
+            (withdrawal(), RoomJoinAdmission::Aborted),
+            (withdrawal(), RoomJoinAdmission::Admitted),
+        ] {
             let mut room = PublishedRoom::new().await;
             let session = session();
             let (send, recv) = room.connection.open_bi().await.unwrap();
@@ -373,6 +365,7 @@ mod tests {
                 EarlyCallState::new(room.member, room.capture.clone()),
                 &session,
                 room.identity,
+                Some(OFFER),
             );
             let leave = async {
                 let Some(RoomMessage::Join {
@@ -381,8 +374,8 @@ mod tests {
                 else {
                     panic!("the member joins first");
                 };
-                let goodbye = ProtocolMessage::goodbye().write_to_vec().unwrap();
-                member_send.send(Bytes::from(goodbye)).await.unwrap();
+                let farewell = farewell.write_to_vec().unwrap();
+                member_send.send(Bytes::from(farewell)).await.unwrap();
                 let left = timeout(Duration::from_secs(5), room.controller.recv()).await;
                 let left = left.expect("the room opens a speaker for a member that left");
                 assert!(matches!(
