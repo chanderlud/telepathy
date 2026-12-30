@@ -1,11 +1,13 @@
 import 'dart:async';
+
 import 'package:flutter/foundation.dart' show kIsWeb, listEquals;
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
+import 'package:telepathy/core/logging/frontend_errors.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/types.dart';
-import 'package:telepathy/core/logging/frontend_errors.dart';
+import 'package:telepathy/screens/settings/sections/networking/network_input_errors.dart';
 import 'package:telepathy/ui/ui.dart';
 
 class NetworkSettingsSection extends StatefulWidget {
@@ -33,7 +35,7 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
   bool _useCustomPkarr = false;
   final TextEditingController _pkarrRelayInput = TextEditingController();
 
-  _NetworkInputErrors _errors = const _NetworkInputErrors();
+  NetworkInputErrors _errors = const NetworkInputErrors();
 
   // The last save stored its settings, but the session manager could not
   // connect with them yet.
@@ -63,7 +65,7 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
       _saved = controller.savedNetworkSettings;
       _showSaved();
       _errors =
-          controller.skippedServers ? _validate() : const _NetworkInputErrors();
+          controller.skippedServers ? _validate() : const NetworkInputErrors();
     });
   }
 
@@ -246,7 +248,7 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
                       setState(() {
                         _useCustomRelays = value;
                         _showSavedRelays();
-                        _errors = const _NetworkInputErrors();
+                        _errors = const NetworkInputErrors();
                       });
                       _updateUnsavedChanges();
                     },
@@ -293,7 +295,7 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
                       setState(() {
                         _useCustomPkarr = value;
                         _showSavedPkarr();
-                        _errors = const _NetworkInputErrors();
+                        _errors = const NetworkInputErrors();
                       });
                       _updateUnsavedChanges();
                     },
@@ -348,26 +350,6 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
       !listEquals(settings.relays, _saved.relays) ||
       settings.pkarrRelay != _saved.pkarrRelay;
 
-  String _serverError(String server) =>
-      '$server needs a valid https:// URL. HTTP is only allowed for localhost or a private IP address.';
-
-  String? _validateRelayUrls(List<String> urls) {
-    if (urls.isEmpty) return 'Enter at least one relay URL';
-    for (int i = 0; i < urls.length; i++) {
-      if (!isAllowedServerUrl(url: urls[i])) {
-        return _serverError('Relay ${i + 1}');
-      }
-    }
-    return null;
-  }
-
-  String? _validatePkarrUrl(String text) {
-    if (text.isEmpty) return 'Pkarr relay is required';
-    return isAllowedServerUrl(url: text)
-        ? null
-        : _serverError('The Pkarr relay');
-  }
-
   void _updateUnsavedChanges() {
     final entered = _entered();
     setState(() {
@@ -380,13 +362,13 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
   }
 
   /// What the form can tell is wrong before the backend is asked.
-  _NetworkInputErrors _validate() {
+  NetworkInputErrors _validate() {
     final entered = _entered();
     final NetworkSettings settings = entered.settings;
     final int? listenPort = entered.listenPort;
     final List<String>? relays = settings.relays;
     final String? pkarrRelay = settings.pkarrRelay;
-    return _NetworkInputErrors(
+    return NetworkInputErrors(
       listenPort: listenPort == null
           ? 'Listen port must be a number'
           : listenPort < 0 || listenPort > 65535
@@ -395,8 +377,8 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
       bindAddresses: settings.bindAddresses.isEmpty
           ? 'Enter at least one bind address'
           : null,
-      relays: relays == null ? null : _validateRelayUrls(relays),
-      pkarrRelay: pkarrRelay == null ? null : _validatePkarrUrl(pkarrRelay),
+      relays: relays == null ? null : validateRelayUrls(relays),
+      pkarrRelay: pkarrRelay == null ? null : validatePkarrUrl(pkarrRelay),
     );
   }
 
@@ -404,7 +386,7 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
     if (_isSaving) return;
     if (context.read<StateController>().blockAudioChanges) return;
 
-    final _NetworkInputErrors errors = _validate();
+    final NetworkInputErrors errors = _validate();
     if (errors.any) {
       setState(() {
         _errors = errors;
@@ -415,7 +397,7 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
     final NetworkSettings settings = _entered().settings;
     if (!_differsFromSaved(settings)) {
       setState(() {
-        _errors = const _NetworkInputErrors();
+        _errors = const NetworkInputErrors();
         unsavedChanges = false;
       });
       return;
@@ -428,10 +410,10 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
           .read<NetworkSettingsController>()
           .applyNetworkSettings(settings, telepathy: context.read<Telepathy>());
     } on NetworkSettingsError catch (error) {
-      _keepUnsaved(_NetworkInputErrors.from(error));
+      _keepUnsaved(NetworkInputErrors.from(error));
       return;
     } catch (error) {
-      _keepUnsaved(_NetworkInputErrors(
+      _keepUnsaved(NetworkInputErrors(
           backend: 'Failed to save or apply network settings: '
               '${errorText(error)}'));
       return;
@@ -443,7 +425,7 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
       _isSaving = false;
       _saved = applied.settings;
       _showSaved();
-      _errors = const _NetworkInputErrors();
+      _errors = const NetworkInputErrors();
       unsavedChanges = false;
       // TODO session manager restart is slow so save succeeded takes a while to show up
       _saveSucceeded = !offline;
@@ -458,7 +440,7 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
 
   /// Shows why a save failed. Nothing changed, so what the user typed can be
   /// saved again.
-  void _keepUnsaved(_NetworkInputErrors errors) {
+  void _keepUnsaved(NetworkInputErrors errors) {
     if (!mounted) return;
     setState(() {
       _isSaving = false;
@@ -467,42 +449,4 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
       _saveSucceeded = false;
     });
   }
-}
-
-/// The error under each field of the form, and one for the save as a whole.
-class _NetworkInputErrors {
-  const _NetworkInputErrors({
-    this.listenPort,
-    this.bindAddresses,
-    this.relays,
-    this.pkarrRelay,
-    this.backend,
-  });
-
-  /// Puts what the backend refused under the field it names.
-  factory _NetworkInputErrors.from(NetworkSettingsError error) =>
-      switch (error.field) {
-        NetworkSettingsField.bindAddresses =>
-          _NetworkInputErrors(bindAddresses: error.message),
-        NetworkSettingsField.relays =>
-          _NetworkInputErrors(relays: error.message),
-        NetworkSettingsField.pkarrRelay =>
-          _NetworkInputErrors(pkarrRelay: error.message),
-        null => _NetworkInputErrors(
-            backend:
-                'Failed to save or apply network settings: ${error.message}'),
-      };
-
-  final String? listenPort;
-  final String? bindAddresses;
-  final String? relays;
-  final String? pkarrRelay;
-  final String? backend;
-
-  bool get any =>
-      listenPort != null ||
-      bindAddresses != null ||
-      relays != null ||
-      pkarrRelay != null ||
-      backend != null;
 }
