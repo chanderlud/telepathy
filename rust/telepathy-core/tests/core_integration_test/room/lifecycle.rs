@@ -4222,7 +4222,7 @@ async fn a_room_at_the_member_limit_joins() {
 
 /// The room hash the app sends for `members` (`room_hash` in
 /// `room/registry.rs`).
-fn room_hash(members: &[PublicKey]) -> u64 {
+pub(super) fn room_hash(members: &[PublicKey]) -> u64 {
     members.iter().fold(0, |hash, member| {
         let mut hasher = DefaultHasher::new();
         member.hash(&mut hasher);
@@ -4230,7 +4230,7 @@ fn room_hash(members: &[PublicKey]) -> u64 {
     })
 }
 
-fn room_offer(room_hash: u64, offer_id: u64) -> ScriptedControl {
+pub(super) fn room_offer(room_hash: u64, offer_id: u64) -> ScriptedControl {
     ScriptedControl::Hello {
         ringtone: None,
         sample_rate: 48_000,

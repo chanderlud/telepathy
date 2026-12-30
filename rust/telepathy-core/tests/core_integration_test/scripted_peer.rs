@@ -27,6 +27,8 @@ const CONTROL_GOODBYE: u32 = 4;
 const CONTROL_CHAT: u32 = 5;
 /// `GoodbyeReason::None`, the reason of a plain hang-up.
 const GOODBYE_NONE: u32 = 3;
+/// The tag of an audio keep-alive and the next sequence number.
+const AUDIO_KEEP_ALIVE_LENGTH: usize = 5;
 /// Larger than the session frame limit, so a scripted peer can read any frame.
 const MAX_FRAME_LENGTH: usize = 16 * 1024 * 1024;
 const READ_BOUND: Duration = Duration::from_secs(15);
@@ -141,7 +143,11 @@ pub(super) struct ScriptedPeer {
 }
 
 impl ScriptedPeer {
-    pub(super) async fn dial(relays: &RelayMap, key: SecretKey, peer: PublicKey) -> Self {
+    pub(super) async fn dial(
+        relays: &RelayMap,
+        key: SecretKey,
+        peer: impl Into<EndpointAddr>,
+    ) -> Self {
         let endpoint = bind_scripted_peer(relays, key).await;
         let (connection, send, recv) = open_scripted_session(&endpoint, peer).await;
         Self {
@@ -236,6 +242,18 @@ impl ScriptedPeer {
             .send_datagram_wait(tokio_util::bytes::Bytes::from_static(&[0; 2]))
             .await
             .expect("send a short datagram");
+    }
+
+    /// Waits for the next frame of sound, skipping audio keep-alives.
+    pub(super) async fn next_sound(&self) {
+        while self
+            .connection
+            .read_datagram()
+            .await
+            .expect("the connection stays open")
+            .len()
+            == AUDIO_KEEP_ALIVE_LENGTH
+        {}
     }
 
     /// Sends the audio keep-alive tag and a sequence floor of zero.

@@ -1,3 +1,5 @@
+mod relay_window;
+
 use crate::internal::error::ErrorKind;
 use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::runtime::RuntimeIntent;
@@ -7,6 +9,8 @@ use crate::types::{ManagerState, NetworkValues};
 use iroh::address_lookup::PkarrPublisher;
 use iroh::endpoint::{Builder, default_relay_mode, presets};
 use iroh::{Endpoint, RelayMode, RelayProtocolVersion, SecretKey, Watcher};
+use relay_window::RelayWindowFactory;
+pub(crate) use relay_window::mark_relayed;
 #[cfg(not(target_family = "wasm"))]
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -40,12 +44,17 @@ impl RuntimeIntent {
             _ = starting => (),
         }
 
+        let relay_window = Arc::new(RelayWindowFactory::default());
+        let builder = self
+            .endpoint_builder(identity)?
+            .transport_config(relay_window.transport_config());
         let endpoint = select! {
             biased;
             _ = self.stop_manager.cancelled() => return Ok(None),
             _ = iteration_cancellation.cancelled() => return Ok(None),
-            endpoint = self.endpoint_builder(identity)?.bind() => endpoint?,
+            endpoint = builder.bind() => endpoint?,
         };
+        relay_window.watch(endpoint.metrics().socket.clone());
 
         // Register this endpoint's own `addr()` (relay URL + direct addrs) into
         // the configured lookup so peers sharing it can resolve this endpoint. It replaces

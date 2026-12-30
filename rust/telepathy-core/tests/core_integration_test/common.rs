@@ -1229,9 +1229,23 @@ pub(super) fn loopback() -> Ipv4Addr {
 /// Peers bind loopback alone. On the wildcard addresses they would also use the host's
 /// other interfaces, which the system tests can remove in the middle of a call.
 pub(super) fn in_process_network_config(listen_port: u16, relay_map: &RelayMap) -> NetworkConfig {
+    network_config_on(vec![loopback().to_string()], listen_port, relay_map)
+}
+
+/// A client with this configuration binds no address, so it reaches its peers only through
+/// the relay.
+pub(super) fn relay_only_network_config(relay_map: &RelayMap) -> NetworkConfig {
+    network_config_on(Vec::new(), 0, relay_map)
+}
+
+fn network_config_on(
+    bind_addresses: Vec<String>,
+    listen_port: u16,
+    relay_map: &RelayMap,
+) -> NetworkConfig {
     let config = NetworkConfig::new(NetworkSettings {
         listen_port,
-        bind_addresses: vec![loopback().to_string()],
+        bind_addresses,
         ..NetworkSettings::default()
     })
     .expect("in-process network configuration is valid");
@@ -1303,6 +1317,30 @@ pub(super) async fn build_client_with<H>(
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
+    build_client_on(
+        &in_process_network_config(0, relay_map),
+        identity,
+        contacts,
+        codec_config,
+        host,
+        call_states,
+        spec,
+    )
+    .await
+}
+
+pub(super) async fn build_client_on<H>(
+    network_config: &NetworkConfig,
+    identity: SecretKey,
+    contacts: Vec<Contact>,
+    codec_config: &CodecConfig,
+    host: H,
+    call_states: Arc<Mutex<Vec<CallState>>>,
+    spec: CallbackSpec,
+) -> ClientHarness<H>
+where
+    H: AudioHost + Send + Sync + Clone + 'static,
+{
     let is_active = Arc::new(AtomicBool::new(false));
     let session_status_probe = SessionStatusProbe::default();
     let callbacks = recording_callbacks(
@@ -1313,7 +1351,7 @@ where
     );
     let lifecycle = callbacks.exact_lifecycle.clone();
     let telepathy = started_handle(
-        &in_process_network_config(0, relay_map),
+        network_config,
         codec_config,
         host,
         callbacks,
