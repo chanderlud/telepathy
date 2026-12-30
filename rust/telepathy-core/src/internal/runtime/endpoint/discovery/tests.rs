@@ -3,14 +3,15 @@ use super::{Discovery, REPUBLISH_INTERVAL, REQUEST_TIMEOUT, SignedPacket};
 use crate::internal::runtime::RuntimeIntent;
 use crate::types::{NetworkConfig, NetworkSettings};
 use futures_util::StreamExt;
-use iroh::address_lookup::{AddressLookup, AddressLookupBuilder, EndpointInfo};
+use iroh::address_lookup::{AddressLookup, AddressLookupBuilder, EndpointInfo, MemoryLookup};
 use iroh::dns::DnsResolver;
 use iroh::tls::CaTlsConfig;
 use iroh::{Endpoint, EndpointId, RelayMap, SecretKey};
 use iroh_relay::server::testing::self_signed_tls_certs_and_config;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -351,6 +352,8 @@ async fn a_contacts_relay_is_used_only_if_the_user_could_choose_it() {
 
     let only = server(&[&refused], vec![]).await;
     let asking = app(&only.url).await;
+    let reason = look_up(&asking, contact.public()).await.unwrap_err();
+    assert!(reason.contains("without HTTPS"), "{reason}");
     let dialed = timeout(PROMPTLY, asking.connect(contact.public(), b"test")).await;
     assert!(dialed.expect("the dial finds an address").is_err());
     let reached = timeout(Duration::from_millis(500), plain.accept()).await;
@@ -360,12 +363,12 @@ async fn a_contacts_relay_is_used_only_if_the_user_could_choose_it() {
 
 #[tokio::test]
 async fn the_address_is_published_again_after_a_failure_and_from_time_to_time() {
-    let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let puts = Arc::new(AtomicUsize::new(0));
     let mut server = Server::http(move |request| {
         assert!(request.line.starts_with("PUT "));
-        match puts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+        match puts.fetch_add(1, SeqCst) {
             0 => None,
-            1 => Some(response("503 Service Unavailable", "", b"")),
+            1 | 4 => Some(response("503 Service Unavailable", "", b"")),
             _ => Some(response("204 No Content", "", b"")),
         }
     })
@@ -380,21 +383,30 @@ async fn the_address_is_published_again_after_a_failure_and_from_time_to_time() 
     discovery.publish(&address.data);
     let published = server.next_published(app.id()).await;
     assert_eq!(published.relay_urls().next().unwrap().as_str(), RELAY);
-    assert_eq!(published.ip_addrs().count(), 0, "contacts get it later");
-    skip(REQUEST_TIMEOUT).await;
+    assert_eq!(published.ip_addrs().count(), 0, "anyone can read them");
     // The server does not answer the first request and refuses the second.
+    skip(REQUEST_TIMEOUT).await;
     server.next_published(app.id()).await;
+    let refused = Instant::now();
     server.next_published(app.id()).await;
-    let early = timeout(Duration::from_millis(1_500), server.requests.recv()).await;
+    let pause = refused.elapsed();
+    assert!(pause > Duration::from_millis(1_500), "{pause:?}");
+    let early = timeout(Duration::from_millis(500), server.requests.recv()).await;
     assert!(early.is_err(), "the server has it");
 
     skip(REPUBLISH_INTERVAL).await;
     server.next_published(app.id()).await;
-    // A new address does not wait for the interval.
-    let moved =
-        EndpointInfo::new(app.id()).with_relay_url("https://moved.example.org".parse().unwrap());
+    // A new address does not wait for the interval. The server refuses it, and the pauses
+    // start over.
+    let relay = "https://moved.example.org".parse().unwrap();
+    let moved = EndpointInfo::new(app.id()).with_relay_url(relay);
     discovery.publish(&moved.data);
     assert_eq!(server.next_published(app.id()).await, moved);
+    let refused = Instant::now();
+    assert_eq!(server.next_published(app.id()).await, moved);
+    let pause = refused.elapsed();
+    assert!(pause > Duration::from_millis(500), "{pause:?}");
+    assert!(pause < Duration::from_millis(2_500), "{pause:?}");
     app.close().await;
 }
 
@@ -426,6 +438,31 @@ async fn a_closed_endpoint_leaves_no_request_behind() {
         given_up.expect("a request goes on after the endpoint is closed");
     }
     assert!(server.requests.try_recv().is_err());
+}
+
+/// Peers in one process share such a lookup, and must stay off the network with it.
+#[tokio::test]
+async fn a_configured_lookup_replaces_the_server() {
+    let mut server = Server::http(|_| Some(response("404 Not Found", "", b""))).await;
+    let peer = EndpointInfo::new(SecretKey::generate().public())
+        .with_ip_addrs(vec![(Ipv4Addr::LOCALHOST, 9).into()]);
+    let lookup = MemoryLookup::new();
+    lookup.add_endpoint_info(peer.clone());
+    let config = NetworkConfig::new(NetworkSettings {
+        pkarr_relay: Some(server.url.clone()),
+        ..NetworkSettings::default()
+    })
+    .unwrap();
+    config.set_relay_map(Some(RelayMap::empty())).unwrap();
+    config.set_address_lookup(Some(lookup));
+    let builder = RuntimeIntent::new(&config).endpoint_builder(&SecretKey::generate());
+    let app = builder.unwrap().bind().await.unwrap();
+
+    assert_eq!(look_up(&app, peer.endpoint_id).await, Ok(peer));
+
+    let asked = timeout(Duration::from_millis(500), server.requests.recv()).await;
+    assert!(asked.is_err(), "the server is used too");
+    app.close().await;
 }
 
 #[tokio::test]

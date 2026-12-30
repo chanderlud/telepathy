@@ -4,6 +4,7 @@ use crate::internal::runtime::RuntimeIntent;
 use crate::types::{NetworkConfig, NetworkSettings};
 use futures_util::StreamExt;
 use iroh::address_lookup::EndpointInfo;
+use iroh::defaults::prod::default_na_east_relay;
 use iroh::dns::DnsResolver;
 use iroh::tls::CaTlsConfig;
 use iroh::{Endpoint, RelayConfig, RelayMap, RelayUrl, SecretKey, Watcher};
@@ -134,6 +135,24 @@ async fn https_discovery_reads_existing_pkarr_records_and_never_falls_back_to_dn
         result = dns.recv(&mut query) => panic!("unexpected DNS request: {result:?}"),
         result = timeout(Duration::from_secs(10), exercise) => result.unwrap(),
     }
+    endpoint.close().await;
+}
+
+#[tokio::test]
+async fn the_default_settings_use_the_default_relays() {
+    // Nobody answers for the names of the relays, so none is contacted.
+    let dns = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let endpoint = RuntimeIntent::new(&NetworkConfig::default())
+        .endpoint_builder(&SecretKey::generate())
+        .unwrap()
+        .dns_resolver(DnsResolver::with_nameserver(dns.local_addr().unwrap()))
+        .bind()
+        .await
+        .unwrap();
+    let relay = default_na_east_relay().url;
+
+    assert!(endpoint.remove_relay(&relay).await.is_some());
+
     endpoint.close().await;
 }
 

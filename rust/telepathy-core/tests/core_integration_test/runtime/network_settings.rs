@@ -298,3 +298,32 @@ async fn contacts_are_looked_up_on_a_new_server_while_the_old_one_does_not_answe
         .await
         .expect("the shutdown waits for a lookup");
 }
+
+/// The relay takes the connection and says nothing, so the app goes on waiting for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_saved_while_the_relay_is_silent_are_applied_at_once() {
+    let client = client(ManagerLifecycle::Restartable).await;
+    let working = client.telepathy.network_settings();
+    let silent = TcpListener::bind((loopback(), 0)).await.unwrap();
+    let broken = NetworkSettings {
+        relays: Some(vec![format!("https://{}", silent.local_addr().unwrap())]),
+        ..working.clone()
+    };
+    let mut first = std::pin::pin!(client.telepathy.apply_network_settings(broken));
+    let connection = tokio::select! {
+        connection = silent.accept() => connection.unwrap(),
+        ended = &mut first => panic!("nothing says why the relay is silent: {ended:?}"),
+    };
+
+    let second = client.telepathy.apply_network_settings(working.clone());
+    let (first, second) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(first, second)
+    })
+    .await
+    .expect("the change waits for the silent relay");
+
+    assert_eq!(second.unwrap().connection_error, None);
+    assert_eq!(first.unwrap().settings, working);
+    drop(connection);
+    client.telepathy.shutdown().await;
+}
