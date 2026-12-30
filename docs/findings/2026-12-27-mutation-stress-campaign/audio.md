@@ -890,7 +890,8 @@ in the second round. After the second restart of the manager, the scripted peer'
 did not come up within its fifteen seconds. The manager logged `incoming_handshake_timed_out` for
 one attempt and "authentication failed" for two more. No session existed yet, and none of the
 code that changed runs there. The test then passed 60 of 60 times alone, and the same row passed
-10 of 10 rounds one commit earlier, before the change of the pin macro. Its cause is open.
+10 of 10 rounds one commit earlier, before the change of the pin macro. The cause is
+MS-ROOMS-29.
 
 An earlier 50-times run failed seven times on a new test that assumed a volume change right
 after `play` could not reach that sound. The test was wrong and was corrected.
