@@ -802,6 +802,229 @@ void main() {
     }
   }, skip: kIsWeb);
 
+  /// A controller after a start that skipped the stored discovery server.
+  Future<NetworkSettingsController> withSkippedPkarr() async {
+    final SharedPreferencesAsync options = SharedPreferencesAsync();
+    await options.setInt('listenPort', 40142);
+    await options.setBool('customPkarrEnabled', true);
+    await options.setString('pkarrRelay', 'http://pkarr.example.com');
+    final NetworkSettingsController controller =
+        NetworkSettingsController(options: options);
+    controller.networkSettings = await controller.loadNetworkSettings();
+    return controller;
+  }
+
+  testWidgets(
+      'a page opened while skipped servers are being replaced waits for the '
+      'save and shows what it left', (WidgetTester tester) async {
+    for (final bool refused in <bool>[false, true]) {
+      final Completer<void> restart = Completer<void>();
+      final NetworkSettingsController controller = await withSkippedPkarr();
+      final _FakeTelepathy telepathy = _FakeTelepathy()
+        ..restart = restart.future;
+      if (refused) {
+        telepathy.refusal = const NetworkSettingsError(message: 'in a call');
+      }
+      Future<void> open() => tester.pumpNetworkSettings(
+            controller: controller,
+            stateController: StateController(),
+            telepathy: telepathy,
+          );
+      await open();
+      final Finder pkarr = textFieldLabelled('Pkarr Relay');
+      expect(find.text(_needsHttps('The Pkarr relay')), findsOneWidget);
+      await tester.enterText(pkarr, 'https://pkarr.example.com');
+      await tester.pump();
+      await tester.tap(buttonOf(find.text('Save Changes')));
+      await tester.pump();
+      await tester.pumpWidget(const SizedBox());
+
+      await open();
+      expect(tester.widget<EditableText>(pkarr).readOnly, isTrue);
+      expect(_fieldShowing('http://pkarr.example.com'), findsOneWidget,
+          reason: 'the save has not ended, so the stored address still shows');
+      expect(find.text(_needsHttps('The Pkarr relay')), findsOneWidget);
+      restart.complete();
+      await tester.pumpAndSettle();
+
+      expect(tester.widget<EditableText>(pkarr).readOnly, isFalse);
+      expect(find.text('Save Changes'), findsNothing);
+      if (refused) {
+        expect(_fieldShowing('http://pkarr.example.com'), findsOneWidget);
+        expect(find.text(_needsHttps('The Pkarr relay')), findsOneWidget);
+        expect(controller.skippedServers, isTrue);
+      } else {
+        expect(_fieldShowing('https://pkarr.example.com'), findsOneWidget);
+        expect(find.textContaining('private IP address'), findsNothing);
+        expect(controller.skippedServers, isFalse);
+      }
+      await tester.pumpWidget(const SizedBox());
+      SharedPreferencesAsyncPlatform.instance =
+          InMemorySharedPreferencesAsync.empty();
+    }
+  }, skip: kIsWeb);
+
+  testWidgets(
+      'a refused replacement of skipped servers keeps what was typed and what '
+      'was stored', (WidgetTester tester) async {
+    final NetworkSettingsController controller = await withSkippedPkarr();
+    final _FakeTelepathy telepathy = _FakeTelepathy()
+      ..refusal = const NetworkSettingsError(
+          field: NetworkSettingsField.pkarrRelay,
+          message: 'the discovery server did not answer');
+    await tester.pumpNetworkSettings(
+      controller: controller,
+      stateController: StateController(),
+      telepathy: telepathy,
+    );
+    await tester.enterText(
+        textFieldLabelled('Pkarr Relay'), 'https://pkarr.example.com');
+    await tester.pump();
+    final Finder save = buttonOf(find.text('Save Changes'));
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+
+    expect(find.text('the discovery server did not answer'), findsOneWidget);
+    expect(_fieldShowing('https://pkarr.example.com'), findsOneWidget);
+    expect(tester.getSemantics(save), isEnabledControl(true));
+    expect(await controller.options.getString('pkarrRelay'),
+        'http://pkarr.example.com',
+        reason: 'the next start offers the stored address again');
+    expect(controller.skippedServers, isTrue);
+    expect(controller.networkSettings.pkarrRelay, isNull);
+
+    // What is typed next is checked again, as before the save.
+    await tester.enterText(
+        textFieldLabelled('Pkarr Relay'), 'http://pkarr.example.com');
+    await tester.pump();
+    expect(find.text('the discovery server did not answer'), findsNothing);
+    expect(find.text(_needsHttps('The Pkarr relay')), findsOneWidget);
+
+    telepathy.refusal = null;
+    await tester.enterText(
+        textFieldLabelled('Pkarr Relay'), 'https://pkarr.example.com');
+    await tester.pump();
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(find.text('Settings saved'), findsOneWidget);
+    expect(controller.skippedServers, isFalse);
+    expect(await controller.options.getString('pkarrRelay'),
+        'https://pkarr.example.com');
+    await tester.pump(const Duration(seconds: 2));
+  }, skip: kIsWeb);
+
+  testWidgets('a call that starts during a save locks the form until both end',
+      (WidgetTester tester) async {
+    final Completer<void> restart = Completer<void>();
+    final NetworkSettingsController controller = _controller();
+    final StateController state = StateController();
+    final _FakeTelepathy telepathy = _FakeTelepathy()
+      ..restart = restart.future
+      ..refusal = const NetworkSettingsError(
+          message: 'Cannot restart manager while a call is active');
+    await tester.pumpNetworkSettings(
+      controller: controller,
+      stateController: state,
+      telepathy: telepathy,
+    );
+    final Finder port = textFieldLabelled('Listen Port');
+    await tester.enterText(port, '40199');
+    await tester.pump();
+    final Finder save = buttonOf(find.text('Save Changes'));
+    await tester.tap(save);
+    await tester.pump();
+
+    state.setInAudioTest(true);
+    await tester.pump();
+    expect(find.textContaining('cannot be changed during an active call'),
+        findsOneWidget);
+    restart.complete();
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Cannot restart manager'), findsOneWidget);
+    expect(_fieldShowing('40199'), findsOneWidget);
+    expect(tester.widget<EditableText>(port).readOnly, isTrue);
+    expect(tester.getSemantics(save), isEnabledControl(false));
+    expect(controller.networkSettings.listenPort, 40142);
+    expect(await controller.options.getInt('listenPort'), 40142);
+
+    telepathy.refusal = null;
+    state.setInAudioTest(false);
+    await tester.pump();
+    expect(tester.widget<EditableText>(port).readOnly, isFalse);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(controller.networkSettings.listenPort, 40199);
+    await tester.pump(const Duration(seconds: 2));
+  }, skip: kIsWeb);
+
+  testWidgets('a listen port typed with spaces around it is saved',
+      (WidgetTester tester) async {
+    final NetworkSettingsController controller = _controller();
+    await tester.pumpNetworkSettings(
+      controller: controller,
+      stateController: StateController(),
+      telepathy: _FakeTelepathy(),
+    );
+    await tester.enterText(textFieldLabelled('Listen Port'), ' 40199 ');
+    await tester.pump();
+    await tester.tap(buttonOf(find.text('Save Changes')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Listen port must be a number'), findsNothing);
+    expect(controller.networkSettings.listenPort, 40199);
+    await tester.pump(const Duration(seconds: 2));
+  }, skip: kIsWeb);
+
+  testWidgets(
+      'what is typed is checked on Save, and while typing only when servers '
+      'wait for a review', (WidgetTester tester) async {
+    await tester.pumpNetworkSettings(
+      controller: _controller(),
+      stateController: StateController(),
+      telepathy: _FakeTelepathy(),
+    );
+    await tester.enterText(textFieldLabelled('Bind Addresses'), ' , ');
+    await tester.pump();
+    expect(find.text('Enter at least one bind address'), findsNothing);
+    await tester.tap(buttonOf(find.text('Save Changes')));
+    await tester.pumpAndSettle();
+    expect(find.text('Enter at least one bind address'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+
+    await tester.pumpNetworkSettings(
+      controller: await withSkippedPkarr(),
+      stateController: StateController(),
+      telepathy: _FakeTelepathy(),
+    );
+    await tester.enterText(textFieldLabelled('Bind Addresses'), ' , ');
+    await tester.pump();
+    expect(find.text('Enter at least one bind address'), findsOneWidget);
+  }, skip: kIsWeb);
+
+  testWidgets('a failed save leaves no note of a saved one behind',
+      (WidgetTester tester) async {
+    final _FakeTelepathy telepathy = _FakeTelepathy()
+      ..refusal = const NetworkSettingsError(message: 'in a call');
+    await tester.pumpNetworkSettings(
+      controller: _controller(),
+      stateController: StateController(),
+      telepathy: telepathy,
+    );
+    final Finder port = textFieldLabelled('Listen Port');
+    await tester.enterText(port, '40199');
+    await tester.pump();
+    await tester.tap(buttonOf(find.text('Save Changes')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('in a call'), findsOneWidget);
+
+    // Back to what is saved, so nothing is left to save.
+    await tester.enterText(port, '40142');
+    await tester.pump();
+    expect(find.text('Save Changes'), findsNothing);
+    expect(find.text('Settings saved'), findsNothing);
+  }, skip: kIsWeb);
+
   testWidgets('nothing can be typed or switched while a save runs',
       (WidgetTester tester) async {
     final restart = Completer<void>();

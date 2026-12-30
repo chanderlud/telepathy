@@ -46,6 +46,33 @@ class _Backend extends Fake implements Telepathy {
   }
 }
 
+/// A store that fails to read [unreadable], as one that is busy does.
+final class _UnreadablePreferences extends InMemorySharedPreferencesAsync {
+  _UnreadablePreferences(this.unreadable) : super.empty();
+
+  final String unreadable;
+
+  Never _busy() => throw PlatformException(code: 'busy', message: unreadable);
+
+  @override
+  Future<bool?> getBool(String key, SharedPreferencesOptions options) async =>
+      key == unreadable ? _busy() : super.getBool(key, options);
+
+  @override
+  Future<int?> getInt(String key, SharedPreferencesOptions options) async =>
+      key == unreadable ? _busy() : super.getInt(key, options);
+
+  @override
+  Future<String?> getString(
+          String key, SharedPreferencesOptions options) async =>
+      key == unreadable ? _busy() : super.getString(key, options);
+
+  @override
+  Future<List<String>?> getStringList(
+          String key, SharedPreferencesOptions options) async =>
+      key == unreadable ? _busy() : super.getStringList(key, options);
+}
+
 class _ScreenshareConfig extends Fake implements ScreenshareConfig {
   @override
   Uint8List toBytes() => Uint8List.fromList(<int>[7, 60]);
@@ -207,6 +234,13 @@ void main() {
     await options.setBool('customPkarrEnabled', true);
     expectSettings(await controller.loadNetworkSettings(), defaults);
     expect(controller.skippedServers, isTrue);
+
+    // The stored servers were replaced behind the controller's back.
+    await options.setStringList('relays', [_relay]);
+    await options.setString('pkarrRelay', _pkarr);
+    controller.networkSettings = await controller.loadNetworkSettings();
+    expect(controller.skippedServers, isFalse);
+    expect(controller.savedNetworkSettings.relays, [_relay]);
   });
 
   test('a refused fix keeps the skipped addresses for editing after restart',
@@ -244,6 +278,263 @@ void main() {
     expectSettings(restarted.savedNetworkSettings, _custom);
     expectSettings(await restarted.loadNetworkSettings(), _custom);
     expect(restarted.skippedServers, isFalse);
+  });
+
+  /// What version 2.11 stored for a user with a custom DNS server and servers
+  /// of their own, some of which now need HTTPS.
+  Future<void> storeAsVersion211() async {
+    await options.setInt('listenPort', 40142);
+    await options.setStringList('bindAddresses', <String>['0.0.0.0', '::']);
+    await options.setBool('customRelaysEnabled', true);
+    await options.setStringList('relays', <String>[
+      'http://relay.example.com',
+      'http://192.168.4.5:3340',
+      _relay,
+    ]);
+    await options.setBool('customDnsEnabled', true);
+    await options.setString('dnsEndpoint', '9.9.9.9:53');
+    await options.setString('dnsOriginDomain', 'dns.iroh.example.');
+    await options.setBool('customPkarrEnabled', true);
+    await options.setString('pkarrRelay', 'http://pkarr.example.com');
+  }
+
+  test('a start uses the servers it can and leaves the stored ones alone',
+      () async {
+    await storeAsVersion211();
+
+    controller.networkSettings = await controller.loadNetworkSettings();
+
+    expect(controller.networkSettings.listenPort, 40142);
+    expect(controller.networkSettings.relays,
+        <String>['http://192.168.4.5:3340', _relay]);
+    expect(controller.networkSettings.pkarrRelay, isNull);
+    expect(controller.customDnsRemoved, isTrue);
+    expect(controller.skippedServers, isTrue);
+    expect(controller.savedNetworkSettings.relays, <String>[
+      'http://relay.example.com',
+      'http://192.168.4.5:3340',
+      _relay
+    ]);
+    expect(
+        controller.savedNetworkSettings.pkarrRelay, 'http://pkarr.example.com');
+    expect(await options.getStringList('relays'), <String>[
+      'http://relay.example.com',
+      'http://192.168.4.5:3340',
+      _relay
+    ]);
+    expect(await options.getString('pkarrRelay'), 'http://pkarr.example.com');
+    expect(await options.getString('dnsEndpoint'), '9.9.9.9:53');
+  });
+
+  test('reading the DNS notice removes the old DNS settings and nothing else',
+      () async {
+    await storeAsVersion211();
+    controller.networkSettings = await controller.loadNetworkSettings();
+    final Set<String> before = await options.getKeys();
+
+    await controller.acknowledgeDnsRemoval();
+
+    expect(controller.customDnsRemoved, isFalse);
+    expect(
+        await options.getKeys(),
+        before.difference(
+            <String>{'customDnsEnabled', 'dnsEndpoint', 'dnsOriginDomain'}));
+    expect(controller.skippedServers, isTrue,
+        reason: 'the servers still wait for their review');
+
+    await controller.loadNetworkSettings();
+    expect(controller.customDnsRemoved, isFalse);
+  });
+
+  test('old DNS settings that cannot be removed are reported at the next start',
+      () async {
+    final RefusingPreferences store = RefusingPreferences();
+    SharedPreferencesAsyncPlatform.instance = store;
+    options = SharedPreferencesAsync();
+    controller = NetworkSettingsController(options: options);
+    addTearDown(controller.dispose);
+    await storeAsVersion211();
+    await controller.loadNetworkSettings();
+    store.refused.add('dnsOriginDomain');
+
+    await controller.acknowledgeDnsRemoval();
+
+    expect(controller.customDnsRemoved, isTrue);
+    final NetworkSettingsController restarted =
+        NetworkSettingsController(options: options);
+    addTearDown(restarted.dispose);
+    await restarted.loadNetworkSettings();
+    expect(restarted.customDnsRemoved, isTrue);
+
+    store.refused.clear();
+    await restarted.acknowledgeDnsRemoval();
+    expect(restarted.customDnsRemoved, isFalse);
+    expect(await options.containsKey('dnsEndpoint'), isFalse);
+  });
+
+  test('a stored server is used only when it is safe without HTTPS', () async {
+    const List<String> usable = <String>[
+      'https://relay.example.com',
+      'HTTPS://RELAY-EU.EXAMPLE.COM',
+      'http://localhost:3340',
+      'http://127.0.0.1:3340',
+      'http://[::1]:3340',
+      'http://10.1.2.3',
+      'http://172.16.0.9',
+      'http://172.31.255.254',
+      'http://192.168.1.20:8080',
+      'http://[fd12:3456::1]',
+    ];
+    const List<String> skipped = <String>[
+      'http://relay.example.com',
+      'relay.example.com',
+      '',
+      'ftp://relay.example.com',
+      'wss://relay.example.com',
+      'https://',
+      // Next to the private ranges.
+      'http://172.32.0.1',
+      'http://192.169.0.1',
+      'http://11.0.0.1',
+      'http://169.254.10.10',
+      'http://100.64.0.1',
+      'http://[fe80::1]',
+      'http://[2001:db8::1]',
+      // Names that only look local.
+      'http://localhost.example.com',
+      'http://127.0.0.1.example.com',
+      'http://192.168.1.1.example.com',
+      'http://example.com#@192.168.1.1',
+      'https://\u202erelay.example.com',
+    ];
+    await options.setBool('customRelaysEnabled', true);
+    await options.setStringList('relays', <String>[
+      for (int i = 0; i < skipped.length; i++) ...<String>[
+        skipped[i],
+        if (i < usable.length) usable[i],
+      ],
+    ]);
+
+    final NetworkSettings loaded = await controller.loadNetworkSettings();
+
+    expect(loaded.relays, usable);
+    expect(controller.skippedServers, isTrue);
+    for (final String server in skipped) {
+      await options.setBool('customPkarrEnabled', true);
+      await options.setString('pkarrRelay', server);
+      expect((await controller.loadNetworkSettings()).pkarrRelay, isNull,
+          reason: server);
+    }
+    for (final String server in usable) {
+      await options.setString('pkarrRelay', server);
+      expect((await controller.loadNetworkSettings()).pkarrRelay, server);
+    }
+  });
+
+  test('a store that does not answer ends the start', () async {
+    for (final String key in <String>[
+      'listenPort',
+      'bindAddresses',
+      'customRelaysEnabled',
+      'relays',
+      'customPkarrEnabled',
+      'pkarrRelay',
+      'customDnsEnabled',
+    ]) {
+      final _UnreadablePreferences store = _UnreadablePreferences(key);
+      SharedPreferencesAsyncPlatform.instance = store;
+      final SharedPreferencesAsync busy = SharedPreferencesAsync();
+      await busy.setBool('customRelaysEnabled', true);
+      await busy.setBool('customPkarrEnabled', true);
+      final NetworkSettingsController starting =
+          NetworkSettingsController(options: busy);
+      addTearDown(starting.dispose);
+
+      await expectLater(
+          starting.loadNetworkSettings(), throwsA(isA<PlatformException>()),
+          reason: key);
+    }
+  });
+
+  test('a stored value of another type counts as not stored', () async {
+    const NetworkSettings stored = NetworkSettings(
+      listenPort: 40142,
+      bindAddresses: <String>['127.0.0.1'],
+      relays: <String>[_relay],
+      pkarrRelay: _pkarr,
+    );
+    final Map<String, Object> good = <String, Object>{
+      'listenPort': 40142,
+      'bindAddresses': <String>['127.0.0.1'],
+      'customRelaysEnabled': true,
+      'relays': <String>[_relay],
+      'customPkarrEnabled': true,
+      'pkarrRelay': _pkarr,
+      'customDnsEnabled': true,
+    };
+    final Map<String, (Object, NetworkSettings)> damaged =
+        <String, (Object, NetworkSettings)>{
+      'listenPort': (
+        '40142',
+        const NetworkSettings(
+            listenPort: defaultListenPort,
+            bindAddresses: <String>['127.0.0.1'],
+            relays: <String>[_relay],
+            pkarrRelay: _pkarr)
+      ),
+      'bindAddresses': (
+        '127.0.0.1',
+        const NetworkSettings(
+            listenPort: 40142,
+            bindAddresses: defaultBindAddresses,
+            relays: <String>[_relay],
+            pkarrRelay: _pkarr)
+      ),
+      'customRelaysEnabled': (
+        'true',
+        const NetworkSettings(
+            listenPort: 40142,
+            bindAddresses: <String>['127.0.0.1'],
+            pkarrRelay: _pkarr)
+      ),
+      'relays': (
+        _relay,
+        const NetworkSettings(
+            listenPort: 40142,
+            bindAddresses: <String>['127.0.0.1'],
+            pkarrRelay: _pkarr)
+      ),
+      'customPkarrEnabled': (
+        1,
+        const NetworkSettings(
+            listenPort: 40142,
+            bindAddresses: <String>['127.0.0.1'],
+            relays: <String>[_relay])
+      ),
+      'pkarrRelay': (
+        7,
+        const NetworkSettings(
+            listenPort: 40142,
+            bindAddresses: <String>['127.0.0.1'],
+            relays: <String>[_relay])
+      ),
+      'customDnsEnabled': ('yes', stored),
+    };
+
+    for (final MapEntry<String, (Object, NetworkSettings)> entry
+        in damaged.entries) {
+      SharedPreferencesAsyncPlatform.instance =
+          InMemorySharedPreferencesAsync.withData(
+              <String, Object>{...good, entry.key: entry.value.$1});
+      final NetworkSettingsController restarted =
+          NetworkSettingsController(options: SharedPreferencesAsync());
+      addTearDown(restarted.dispose);
+
+      expectSettings(await restarted.loadNetworkSettings(), entry.value.$2);
+      expect(restarted.skippedServers, isFalse, reason: entry.key);
+      expect(restarted.customDnsRemoved, entry.key != 'customDnsEnabled',
+          reason: entry.key);
+    }
   });
 
   test('codec changes are limited, stored and loaded again', () async {

@@ -13,6 +13,7 @@ Area `flutter` of the campaign of 2026-12-27. It covers every file under `lib/` 
 | Tests | 611 passed and 2 skipped at the base. 1,128 passed at `872a9d45`, and 14 more in Chrome. Line coverage of the files under `lib/` that are not generated went from 6,112 of 6,788 lines (90.0%) to 6,807 of 7,057 (96.5%). |
 | Mutants | 5,021 mutants that are not styling values. 356 do not compile, 3,708 of the other 4,665 are caught (79%), and 957 are open. The first pass at the base caught 1,966 of 4,007 (49%). Every open mutant has a class and a reason below. |
 | Accepted by the owner | Stored contacts and rooms that cannot be read are dropped by the next save. See the section on them. |
+| After #220 | Three more bugs, MS-FLUTTER-82 to 84, one of medium severity. All are fixed and have a test that failed before. See [the section on #220](#the-network-notice-and-form-of-220). |
 
 The fixes are also described in two notes under `docs/solutions/`. [Flutter work that finishes after its page, its call or its turn](../../solutions/runtime-errors/flutter-work-outlives-its-page-call-or-turn-2026-12-27.md) covers the races. [Flutter boundaries, orderings and long names that no test reached](../../solutions/ui-bugs/flutter-boundaries-orderings-and-long-names-2026-12-27.md) covers the rest.
 
@@ -1341,6 +1342,61 @@ At twice the text size the time of a call was cut off, the "Session Manager" chi
 
 **In the iOS Simulator**, on 2026-12-30 with iOS 27.3 and the notch on either side, the home page, the chat, Add Contact and the settings fit, and turning the phone kept the call, the tab and the draft. Two faults were left. The keyboard of the chat could only be closed by sending the draft, because an iPhone's keyboard has no key for it and the layout hides the tabs. A tap beside the field and a drag over the messages close it since `5bc0a807`. The panel of a room was not as tall as the one beside it.
 
+### MS-FLUTTER-82. A stored network setting of another type keeps the app from starting
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | medium |
+| Location | `lib/controllers/network_settings_controller.dart`, `loadNetworkSettings` |
+| Status | Fixed in `c8e2d3d2` |
+
+Found on 2026-12-30, when the settings that #220 reads at the start were damaged on purpose.
+
+**Mechanism.** `loadNetworkSettings` cast each stored value to its type. A value of another type failed the cast, the error left `init`, and the app showed "Could not start Telepathy. Please reopen the app." at every start. Seven keys did this. One of them is `customDnsEnabled`, which no version uses any more and which #220 reads only to say that the DNS server is gone.
+
+**Trigger.** A network preference that was edited or written with another type.
+
+**Reproduction.** `a stored value of another type counts as not stored` in `network_settings_controller_test.dart` and `stored network values of another type start the app with the defaults` in `test/core/network_settings_test.dart`.
+
+**Fix.** A value of another type counts as not stored, so its default is used. A store that does not answer still ends the start, as MS-FLUTTER-73 decided for the overlay. `a store that does not answer ends the start` holds that.
+
+**Limit.** The stores of Linux, Windows and the tests report another type as a `TypeError`. Android's store raises its error on the Kotlin side, which reaches Dart as a `PlatformException` like any failed read, so the start still ends there. That was read from the plugin and not run.
+
+### MS-FLUTTER-83. The switches of the custom servers overflow a narrow phone at twice the text size
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/screens/settings/sections/networking.dart` |
+| Status | Fixed in `a1b3469e` |
+
+**Mechanism.** The rows "Use Custom Relays" and "Use Custom Pkarr Relay" put a label and a switch side by side without a limit. In a window 411 px wide at twice the text size the second one overflowed by 3.8 px.
+
+**Reproduction.** `the notice and the form fit a phone of 411 by 915 at text size 2.0` in `test/screens/network_notice_test.dart`. The same test passes for 915 by 411 and 640 by 360, at both text sizes, before and after the fix.
+
+**Fix.** The label takes the room that the switch leaves and wraps.
+
+### MS-FLUTTER-84. The network notice does not say which servers are in use meanwhile
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | low |
+| Location | `lib/app.dart`, `_warnAboutNetworkSettings` |
+| Status | Fixed in `630a7f7f` |
+
+Found by GLM in its review of #220 (GLM-220-04).
+
+**Mechanism.** After an upgrade the app no longer uses a custom DNS server, and it skips servers that need HTTPS. From the first second it looks contacts up through n0's default servers. The notice said that the DNS server is gone and that defaults are used "where no valid address remains". It did not say that this has already happened, or that contacts known only to the user's own servers may be offline.
+
+**Fix.** The part about the DNS server reads "It already looks up contacts through n0's default Pkarr relay instead, so contacts that only your DNS server knew may be offline." It names "your Pkarr relay" when the user has one that is still in use, and it adds where to enter one when no other part of the notice does. The part about skipped servers reads "It already uses n0's default servers where no valid address remains, so contacts on your own servers may be offline."
+
+**Tests.** `the notice says which servers are in use meanwhile` in `network_notice_test.dart`, for the three cases.
+
+**Left to the owner.** GLM also suggests that the app looks nobody up until the user has chosen, when the DNS server was the only way to find contacts. That changes what #220 decided and is not done here. `PRIVACY.md` is unchanged.
+
 ## Weak and missing tests
 
 | ID | Kind | What was open | Tests | Commit |
@@ -1469,6 +1525,67 @@ This question came from the review of the rooms area. The behavior is as it was 
 | 4. Copy the stored text to a second key before the first save that would drop something | Covers the damaged record and the damaged text alike, and leaves the save as it is. | The copy holds contacts, so deleting a profile has to delete it too. Someone has to restore it by hand unless the app offers it. |
 
 Options 2 and 4 together would tell the user and keep the data, with the least change to the save itself.
+
+## The network notice and form of #220
+
+#220 was merged into the campaign in `96d9b0e4`. This section covers its changes to `lib/app.dart`, `network_settings_controller.dart`, the networking form, `settings/view.dart` and `call_controls.dart`, and the merge of the form with the campaign's lock during an earlier save. The work is on `codex/msc-ui`. The Android side is in [tooling.md](tooling.md#android-after-220).
+
+**Findings.** MS-FLUTTER-82, 83 and 84 above, all fixed. The merge itself is right: a second visit to the form while skipped servers are being replaced stays locked, and then shows the new servers after a save and the stored ones with their errors after a refusal.
+
+### Mutants
+
+The campaign's script made one mutant per place and operator on every line that the merge changed, and in every function of the new flow. Each ran against the test files of its source file. Mutants of styling values are left out.
+
+| File | Mutants | Caught | Do not compile | Open |
+| --- | --- | --- | --- | --- |
+| `app.dart` | 35 | 29 | 5 | 1 |
+| `controllers/network_settings_controller.dart` | 61 | 44 | 12 | 5 |
+| `screens/settings/sections/networking.dart` | 109 | 91 | 6 | 12 |
+| `settings/view.dart`, `call_controls.dart` | 0 | | | |
+
+The first run had the first new tests already and left 22 of 199 open. Four of them showed a gap, and a test closes each: a second read of the stored settings, the check of what is typed outside a review, the note of a saved form after a failed save, and the DNS part of the notice on its own.
+
+The 18 that are open:
+
+| Where | Mutants | Reason |
+| --- | --- | --- |
+| The three log lines of the controller | 3 | Diagnostic only |
+| `await network.acknowledgeDnsRemoval()` without the `await` | 1 | The order of the removal and the next page cannot be seen |
+| `customDnsRemoved` starts as true | 1 | `init` sets it before anything reads it |
+| `acknowledgeDnsRemoval` clears the keys also when no DNS server was in use | 1 | It removes three keys that no version reads |
+| The form checks the saved settings also when nothing was skipped | 1 | Settings that were not skipped pass the same check |
+| The listen port is parsed without `trim()` | 1 | `int.tryParse` ignores the spaces itself |
+| `saveChanges` during a call, with an error of its own check, or with nothing to save | 8 | The Save button is disabled or hidden then and nothing else calls the function, or `unsavedChanges` is true already |
+| `_keepUnsaved` sets `unsavedChanges` and clears the saved note | 2 | The first is true already. The second shows only within two seconds of a saved form |
+
+44 mutants were written by hand for the flow itself, such as a notice before the privacy notice, a removal of the DNS keys before the notice was read, Review Settings that opens another section, skipped servers that are used anyway, a refusal that stores the settings in use, and a form that opens with the settings in use. 41 were caught at once. The other three led to two tests, for the section that the settings button opens and for the room that the page leaves to the keyboard, and to running the layout test against the form.
+
+### Stress and hostile input
+
+| Case | Result |
+| --- | --- |
+| What version 2.11 stored: a custom DNS server, one public HTTP relay, one private HTTP relay, one HTTPS relay and a public HTTP Pkarr relay | The private and the HTTPS relay are in use, the default discovery is in use, and the store is untouched. Every version since 2.9 stored these keys in the same form |
+| A switch that is on without its values, and values behind a switch that is off | The defaults, with no notice. Covered before #220 too |
+| 18 stored addresses that only look safe, such as `http://172.32.0.1`, `http://localhost.example.com`, `http://example.com#@192.168.1.1` and a name behind a right-to-left override | All skipped, as relay and as Pkarr relay. 10 addresses that are safe without HTTPS are used |
+| A value of another type in each of the seven keys | MS-FLUTTER-82 |
+| The notice together with the note about a temporary profile, the privacy notice and a lost ringtone | They come one after the other, in that order |
+| Review Settings | The networking form opens. The notices about sounds and updates wait until the settings are closed |
+| Later, then the next start | The notice returns without the DNS part, for as long as servers are skipped |
+| The app ends while the notice is open | Nothing is removed, and the next start shows it again |
+| The app goes behind another one while the notice is open | The notice is still there, and nothing was removed meanwhile |
+| The notice is tapped away | It counts as read. No settings page opens |
+| The old DNS keys cannot be removed | No error is shown, and the next start shows the notice again |
+| A save that the backend refuses while servers are skipped | The typed addresses stay, the stored ones stay stored, and the next keystroke is checked again |
+| A call that starts during a save | The form stays locked until both have ended, and the refused settings can be saved after the call |
+| A second visit to the form while the first save runs | See above |
+| The notice and the form at 915 by 411, 640 by 360 and 411 by 915, at text sizes 1.0 and 2.0 | MS-FLUTTER-83. In a low window at twice the text size the buttons of the notice are reached by scrolling |
+
+### Left to the owner
+
+- **Later has no end.** While servers are skipped the notice returns at every start. Nothing but a change of the settings stops it. That reads as intended.
+- **Old DNS keys that nothing removes.** An address behind a DNS switch that is off stays in the store, and a DNS switch that is on without an address still shows the notice. No version that was released leaves either state behind without an interrupted save.
+- **The validator.** The form and the start use one Rust function. From the Dart side it takes `http://user:pw@192.168.1.1` and stores the password in the preferences, it takes `http://2130706433` and `http://0x7f.0.0.1` as the loopback addresses they are, and it takes an address with a line break in it, which the URL parser drops. It also takes `http://192.168.1.1\@evil.example` and `http://1.1.1.1 &@192.168.1.1# @3.3.3.3`, which the parser reads as `192.168.1.1`. None of them reaches a public server over HTTP. They are noted for the Rust side.
+- **The menu at twice the text size.** Review Settings opens the networking section, whose entry lies below the visible part of the menu in a low window. The section itself is on screen.
 
 ## What was not covered
 

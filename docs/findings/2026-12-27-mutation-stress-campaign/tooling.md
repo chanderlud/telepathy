@@ -16,15 +16,16 @@ The machine is Linux. In the first pass it blocked user namespaces for its users
 system tests ran through `system-tests/run-privileged.sh` and `run-in-user-namespace.sh`
 was only read. Since the restart of 2026-12-28 its users can make namespaces. The second
 pass ran that launcher, its tests and the mutants of the harness as the normal user.
-Nothing for iOS, macOS or Windows was built or run. Android was built and run on 2026-12-29 in an
-emulator, and no phone was used.
+Nothing for iOS, macOS or Windows was built or run. Android was built and run on 2026-12-29 and
+2026-12-30 in an emulator, and no phone was used.
 
-The record has five parts. The sections up to [Second pass](#second-pass) describe the
+The record has six parts. The sections up to [Second pass](#second-pass) describe the
 first pass at `f5002e63`. They are kept as written, apart from the status of a finding
 that a later part closed. [After the merge](#after-the-merge) answers two reviews of the
 merged campaign code, and [After the coverage run](#after-the-coverage-run) tests the
-commands of the CLI that no test sent, and [On an Android emulator](#on-an-android-emulator)
-runs the app there. The table of findings covers all five.
+commands of the CLI that no test sent. [On an Android emulator](#on-an-android-emulator)
+runs the app there, and [Android after #220](#android-after-220) runs it again with #220 merged.
+The table of findings covers all six.
 
 ## Findings
 
@@ -85,6 +86,7 @@ runs the app there. The table of findings covers all five.
 | MS-TOOLING-53 | Bug | Low | `run-in-user-namespace.sh` | A `slirp4netns` that ignores SIGTERM holds the launcher for good | Fixed |
 | MS-TOOLING-54 | Missing test | - | `telepathy-cli` `runner.rs` | Nine audio commands are sent by no test, and `set_muted` and `stop_session` by none that checks what they do | Added |
 | MS-TOOLING-55 | Bug | High | `android/app/src/main`, `lib/app.dart` | On Android 16 a call or room ends about 40 seconds after the app leaves the front | Open in [#195](https://github.com/chanderlud/telepathy/issues/195) |
+| MS-TOOLING-56 | Bug | Medium | `android/app/src/main/AndroidManifest.xml` | A change of the system's font weight recreates the activity and ends a call | Fixed |
 
 Solution notes:
 [command lines](../../solutions/runtime-errors/cli-command-lines-read-the-wrong-way-2026-12-27.md) (01, 02, 03, 05, 21, 32),
@@ -1749,3 +1751,150 @@ picture.
   such an error goes on Android was not followed up.
 - The toast for waiting files covers the mute, deafen and settings buttons for its six seconds, and the
   settings menu of a phone stays open over the page after a section is chosen. Both were left as they are.
+## Android after #220
+
+Run on 2026-12-30 on `codex/msc-ui`, after #220 was merged into the campaign in `96d9b0e4`. The device was an
+emulator with Android 16 (API 36, `google_apis`, x86_64, 4 GB of memory, four cores, KVM). No phone was
+used. The peers were `telepathy-cli --system-test-audio` processes on the host, reached through the
+public relays. The Dart side of #220 is in [flutter.md](flutter.md#the-network-notice-and-form-of-220).
+
+The builds were the release APKs of `a1b3469e` and `630a7f7f`, the debug APK of `fa3cf0e9`, and a release
+build from before #220 for the upgrade and for the control of the capture. All carry version 2.11.0 and
+install over each other with their data.
+
+### MS-TOOLING-56: a change of the system's font weight ends a call
+
+Bug, medium. `android/app/src/main/AndroidManifest.xml`. Fixed in `fa3cf0e9`. It is older than #220 and
+was found while the new `onCreate` of #220 was run through a recreated activity.
+
+**Mechanism.** Android destroys and recreates an activity for a change of configuration that its manifest
+does not name. The Flutter engine belongs to the activity, so the Dart side and the call it holds end with
+it. The process stays, and the app starts again in it and shows "Inactive".
+
+**Trigger.** A call or room, and then Settings, Display, Bold text. The manifest did not name the font
+weight, the grammatical gender, the colour mode, the network operator, or the kind of navigation and touch
+screen.
+
+**What was seen.** `settings put secure font_weight_adjustment 300` during a call, in the same process each
+time.
+
+| Build | The peer | The app 10 s later |
+|---|---|---|
+| `630a7f7f`, release | Path relayed after 5.7 s, `CallEnded ["The session was stopped", false]` after 6.8 s | "Inactive" |
+| `cb0e6a64`, with #195, release | `CallEnded ["", true]` after 0.1 s | "Inactive", the call service and its notification gone |
+| `fa3cf0e9`, debug | No change | The timer reads 00:00:15 |
+| `0dbbe7bd`, with #195, release | No change | The timer reads 00:00:16, the service is in the foreground, and the events log has no `onDestroy` or `onCreate` |
+
+**Fix.** `configChanges` also names `fontWeightAdjustment`, `grammaticalGender`, `colorMode`, `mcc`, `mnc`, `navigation`
+and `touchscreen`. None of them changes what Flutter draws from resources. No automated test covers the
+manifest. The fix was checked on the emulator only, with the font weight. The other six values were not
+changed on the device.
+
+**Left open.** Android can still destroy the activity for a reason that the manifest cannot name, such as
+"Do not keep activities" or low memory behind another app. A call would end the same way. On this image
+"Do not keep activities" did not destroy the activity.
+
+### What was run
+
+| Check | What was seen |
+|---|---|
+| Upgrade from the build before #220 with a custom relay `http://relay.example.com`, a custom DNS server and a Pkarr relay `http://pkarr.example.com` | The privacy notice of #219 comes first, then the network notice with both parts and the buttons Later and Review Settings |
+| The notice in landscape and portrait, at text sizes 1.0 and 2.0, and behind the launcher and back | It stays open. In landscape at 2.0 its buttons are reached by scrolling |
+| Later, then the next start | The notice shows the part about skipped servers only. With `630a7f7f` it has the new text of MS-FLUTTER-84 |
+| Review Settings | The form opens with both `http://` addresses and their errors. Both switches off and Save takes 9.4 s, the contacts come online, and the next start shows no notice |
+| A contact that the app never saw | The app reached it over the relay 15 s after the peer started |
+| A call from the app | The peer got sound in 108 of 125 samples. The app played one output track in 6 of 6 readings |
+| A call to the app, accepted in the app | The peer got sound in 101 of 124 samples |
+| A room with two peers | 3/3 online. One peer got sound in 124 of 124 samples, and the app played two tracks in 6 of 6 readings |
+| The activity recreated without a call, by a change of the font weight before the fix | The same process ran `onCreate` three times in all. A call after it gave 99 of 125 samples, and logcat had no error. A second `initializeAndroidContext` in one process is safe |
+| The process killed behind the launcher with `am kill` | A new process starts at the return. A call after it gave 99 of 125 samples |
+| A custom Pkarr relay `https://discovery.invalid` | "Settings saved", with the form locked for 8 s. A new peer was not reached in 45 s. With the default relay again it was reached at once |
+| logcat, 336,865 lines | No fatal exception, native abort, JNI error, "android context was not initialized" or unhandled Dart exception of the app. Six aborts of the emulator's Bluetooth service and one ANR of the Google app at boot |
+
+A sample is one line of the peer's statistics, and it counts when its output level is above zero. The
+host feeds a tone to the emulator's microphone for 12 s of each call.
+
+### What an observer of the network sees
+
+The emulator wrote every packet of its network card to a file (`-tcpdump`). Up to the control below it holds
+200,362 packets and 63.8 MB, from 08:03 to 09:19 UTC. The emulator's Wi-Fi does not pass through that card, and 44
+minutes on Wi-Fi left 181 packets. Wi-Fi was switched off at 08:47, and everything below ran on the
+mobile-data interface, which is captured whole.
+
+Inside the capture the app started and found its two contacts, reached a contact it had never seen 22 s
+after the form was opened, did not reach a contact that does not exist, made a call (99 of 125 samples),
+joined the room of three (3/3 online), and joined a room of two with a peer that is no contact (2/2
+online after 7 s). It then ran the two rows on `https://discovery.invalid` above.
+
+| Question | Answer from the capture |
+|---|---|
+| Peer IDs | None. The file was searched for the IDs of the app, six peers and the contact that does not exist, each as hex in both cases, raw bytes, z-base-32 in both cases, base32 in both cases, base64, base64url, the first 16 raw bytes and the first 26 z-base-32 characters |
+| DNS questions | 30 different ones, all for A and AAAA records of server names. They are the four n0 relays, `dns.iroh.link`, `api.github.com`, hosts of Google and Android, and `discovery.invalid`. No TXT question |
+| TLS over TCP | `dns.iroh.link` on port 443 (54 connections, the lookups of contacts), the four relays on port 443, `api.github.com` and three hosts of Google |
+| HTTP without TLS | One request, Android's own `generate_204` check |
+| TCP port 80 to the relays | 13 connections. Each is a SYN that is answered with a reset, and none carries a payload. This looks like iroh's check for a captive portal |
+| QUIC | 4,507 packets have the header of a first QUIC packet, whose keys anyone can derive, and all of them were opened. They belong to 388 connections of the phone. 380 go to the four relays, with the relay's name and the protocol `/iroh-qad/0`, and 8 go to Google. None goes to a peer |
+| With the Pkarr relay unreachable | 491 A and 491 AAAA questions for `discovery.invalid` in about 4.5 minutes, and no question that names a peer |
+
+**Control.** The build from before #220 was then installed over the app and started on the same interface.
+In 44 s the capture got 56 TXT questions of the form `_iroh.<z-base-32 ID>.dns.iroh.link` for the six
+contacts, and the same search found their IDs 184 times. So the search finds the leak that #220 closed.
+
+**Limits.**
+
+- No first QUIC packet went to a peer in these runs, although calls took a direct path. So each
+  handshake between peers went through a relay inside TLS, and the direct path carried only packets of
+  the connection that existed. The server name of a handshake
+  that goes straight to a peer was therefore not seen. GLM's review reads from the source that iroh has
+  put no Peer ID there since 1.0.4.
+- The search covers plain text. What the relays and `dns.iroh.link` learn inside TLS is outside it.
+- An emulator on mobile data. No phone, no real Wi-Fi and no older Android version.
+- The two findings of GLM's review that concern a hostile server, a redirect to `http://` (GLM-220-01)
+  and a relay address that a contact publishes (GLM-220-02), were not provoked here.
+
+### The new `onCreate` and other entry points
+
+#220 moved the load of `telepathy_core` from an `init` block of the activity, and the setting of the
+context from `JNI_OnLoad`, into `MainActivity.onCreate`, before `super.onCreate`.
+
+- **A second call.** A recreated activity calls it again in the same process. The Rust side keeps the first
+  context, and the runs above show calls with sound after it.
+- **Another crate that sets the context first (GLM-220-05).** `ndk_context::initialize_android_context`
+  asserts that nobody called it before. In the Android build of `telepathy_core` (`cargo tree` for
+  `x86_64-linux-android`, 424 crates) `ndk-context 0.1.1` is used by cpal 0.18.2, by n0-dns-resolver 0.1.2
+  through iroh-dns 1.6.0, by netdev 0.48.1 through netwatch 0.20.3, and by `telepathy_core`. cpal and netdev
+  only read the context, and netdev reads it inside `catch_unwind`. The only callers that set it are our
+  `android.rs` and `install_android_jni_context` of n0-dns-resolver and iroh-dns, which nothing in our code
+  calls. android-activity and tao are not in the tree. So no crate sets it before us today, and nothing was
+  changed. The Flutter plugins with Rust code, `super_native_extensions` and irondash, are separate shared
+  libraries with their own copy of the static. Their source was not searched.
+- **A start without the activity.** Nothing but `MainActivity` loads the library or sets the context now. A
+  service or receiver that reaches Rust in a process where the activity never ran must do both first.
+  Otherwise cpal panics with "android context was not initialized" when it opens a device.
+
+### #195 on top of #220
+
+The branch `fix/background-calls-195` at `e47208c4` was merged with `codex/msc-ui` in a scratch branch that
+was not pushed. The one conflict was `MainActivity.kt`. It is resolved by keeping the `calls` channel of #195
+and the `onCreate` of #220, and by dropping the `init` block that loaded the library.
+
+`CallService` of #195 never calls Rust. It is not sticky and stops with the task, so Android does not
+start it in a process without the activity, and a service that finds no call stops itself. The new
+`onCreate` therefore needs no change for it.
+
+| The app, release build of the merge | What was seen |
+|---|---|
+| In a call, 158 s behind Settings | The service is in the foreground with type `0x80` in 15 of 15 readings, process state 4, one output track in 15 of 15. The peer got sound in 882 of 1,113 samples and saw no change. 15 of 15 chats are shown at the return, and the timer reads 00:02:46. Service and notification are gone after the end |
+| In a room, 158 s behind Settings | The same in 15 of 15 readings, with two tracks. The peer got sound in 1,113 of 1,113 samples. 3/3 online and 00:02:46 at the return |
+| Bold text switched on during a call | MS-TOOLING-56 |
+
+The question for notifications appeared at the first call and was allowed.
+
+### Not covered after #220
+
+- A phone, real Wi-Fi, a second Android version and a real microphone.
+- A handshake that goes straight to a peer, as said above.
+- A stored network value of another type on Android. The limit of MS-FLUTTER-82 was read from the plugin
+  and not run.
+- An activity that Android destroys during a call for a reason other than a change of configuration.
+- A call that rings while the app is behind another one. That is still open in #195.

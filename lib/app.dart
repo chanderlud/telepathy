@@ -85,17 +85,27 @@ class _TelepathyAppState extends State<TelepathyApp>
     if (!mounted || navigator == null || !navigator.mounted) return;
     final network = context.read<NetworkSettingsController>();
     if (!network.customDnsRemoved && !network.skippedServers) return;
+    final bool defaultDiscovery = network.networkSettings.pkarrRelay == null;
+    String dnsRemoved = 'Telepathy no longer uses your custom DNS server. It '
+        'already looks up contacts through '
+        '${defaultDiscovery ? "n0's default Pkarr relay" : 'your Pkarr relay'} '
+        'instead, so contacts that only your DNS server knew may be offline.';
+    // The part about skipped servers names the settings page itself.
+    if (defaultDiscovery && !network.skippedServers) {
+      dnsRemoved +=
+          ' You can enter a Pkarr relay of your own in Settings → Networking.';
+    }
 
     final review = await showTpDialog<bool>(
       context: navigator.context,
       builder: (context) => TpDialog(
         title: const Text('Network Settings Changed'),
         content: Text([
-          if (network.customDnsRemoved)
-            'Telepathy no longer uses your custom DNS server. It now looks up contacts through a Pkarr relay.',
+          if (network.customDnsRemoved) dnsRemoved,
           if (network.skippedServers)
             'Telepathy skipped saved server addresses that need HTTPS. '
-                'It uses the default servers where no valid address remains. '
+                "It already uses n0's default servers where no valid address "
+                'remains, so contacts on your own servers may be offline. '
                 'In Settings → Networking, enter https:// addresses or turn off the custom servers.',
         ].join('\n\n')),
         actions: [

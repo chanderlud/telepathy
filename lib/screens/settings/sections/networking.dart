@@ -232,8 +232,10 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text('Use Custom Relays',
-                style: TextStyle(fontWeight: FontWeight.w600)),
+            const Expanded(
+              child: Text('Use Custom Relays',
+                  style: TextStyle(fontWeight: FontWeight.w600)),
+            ),
             TpSwitch(
               value: _useCustomRelays,
               semanticLabel: 'Use Custom Relays',
@@ -278,8 +280,10 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text('Use Custom Pkarr Relay',
-                style: TextStyle(fontWeight: FontWeight.w600)),
+            const Expanded(
+              child: Text('Use Custom Pkarr Relay',
+                  style: TextStyle(fontWeight: FontWeight.w600)),
+            ),
             TpSwitch(
               value: _useCustomPkarr,
               semanticLabel: 'Use Custom Pkarr Relay',

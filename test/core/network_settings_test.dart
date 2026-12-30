@@ -58,6 +58,25 @@ void main() {
     expect(recovered.pkarrRelay, isNull);
   });
 
+  test('stored network values of another type start the app with the defaults',
+      () async {
+    final NetworkSettings fresh = await _settingsInUse(<String, Object>{});
+    final NetworkSettings recovered = await _settingsInUse(<String, Object>{
+      'listenPort': '40142',
+      'bindAddresses': '0.0.0.0',
+      'customRelaysEnabled': 'true',
+      'relays': 'https://relay.example.com',
+      'customDnsEnabled': 'yes',
+      'customPkarrEnabled': 1,
+      'pkarrRelay': 7,
+    });
+
+    expect(recovered.listenPort, fresh.listenPort);
+    expect(recovered.bindAddresses, fresh.bindAddresses);
+    expect(recovered.relays, isNull);
+    expect(recovered.pkarrRelay, isNull);
+  });
+
   test('an unreadable stored screenshare configuration starts as a new one',
       () async {
     final List<String> unreadable = <String>[
