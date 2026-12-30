@@ -2,6 +2,7 @@
 //!
 //! iroh's own client waits for an answer without a limit, takes one of any size and follows a
 //! redirect from HTTPS to plain HTTP. The browser build still uses it.
+use crate::types::{NetworkSettingsField, check_server_url};
 use futures_util::stream::{self, BoxStream};
 use iroh::address_lookup::{
     AddrFilter, AddressLookup, AddressLookupBuilder, AddressLookupBuilderError, EndpointData,
@@ -9,7 +10,7 @@ use iroh::address_lookup::{
 };
 use iroh::dns::{DNS_TIMEOUT, DnsResolver};
 use iroh::endpoint::force_staging_infra;
-use iroh::{Endpoint, EndpointId, SecretKey};
+use iroh::{Endpoint, EndpointId, SecretKey, TransportAddr};
 use iroh_dns::pkarr::SignedPacket;
 use reqwest::{Client, Response, dns, redirect::Policy};
 use std::net::SocketAddr;
@@ -147,7 +148,7 @@ impl Records {
             }
         }
         let record = SignedPacket::from_relay_payload(&peer, &record)?;
-        Ok(EndpointInfo::from_pkarr_signed_packet(&record)?)
+        encrypted_or_local(EndpointInfo::from_pkarr_signed_packet(&record)?)
     }
 
     async fn write(&self, key: &SecretKey, data: EndpointData) -> Result<(), RequestError> {
@@ -174,6 +175,24 @@ impl dns::Resolve for ServerNames {
             Ok(Box::new(found.into_iter()) as dns::Addrs)
         })
     }
+}
+
+/// Leaves out the relays that the user could not choose either. iroh connects to any relay a
+/// contact names, and over plain HTTP that shows both Peer IDs to the network.
+fn encrypted_or_local(found: EndpointInfo) -> Result<EndpointInfo, RequestError> {
+    let allowed = |address: &&TransportAddr| match address {
+        TransportAddr::Relay(url) => check_server_url(url, NetworkSettingsField::Relays).is_ok(),
+        _ => true,
+    };
+    let addresses: Vec<_> = found.data.addrs().filter(allowed).cloned().collect();
+    if addresses.len() < found.data.addrs().count() {
+        warn!(event = "contact_relay_without_https_ignored", peer.id = %found.endpoint_id);
+        if addresses.is_empty() {
+            return Err("the contact names only relays without HTTPS".into());
+        }
+    }
+    let addresses = EndpointData::new(addresses);
+    Ok(EndpointInfo::from_parts(found.endpoint_id, addresses))
 }
 
 /// An answer with any other status than success is an error. Errors leave out the URL, which

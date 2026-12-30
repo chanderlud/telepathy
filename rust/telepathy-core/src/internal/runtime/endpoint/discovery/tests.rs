@@ -320,6 +320,44 @@ async fn only_a_record_that_the_contact_signed_is_used() {
     }
 }
 
+/// The app would connect to the relay of a contact that nobody configured here.
+#[tokio::test]
+async fn a_contacts_relay_is_used_only_if_the_user_could_choose_it() {
+    // This address is no local one for the policy, and still leads here.
+    let plain = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = plain.local_addr().unwrap().port();
+    let refused = format!("http://[::ffff:127.0.0.1]:{port}/");
+    let contact = SecretKey::generate();
+    let server = async |relays: &[&str], addresses| {
+        let mut info = EndpointInfo::new(contact.public()).with_ip_addrs(addresses);
+        for relay in relays {
+            info = info.with_relay_url(relay.parse().unwrap());
+        }
+        let record = info.to_pkarr_signed_packet(&contact, 30).unwrap();
+        let record = record.to_relay_payload();
+        Server::http(move |_| Some(response("200 OK", "", &record))).await
+    };
+    let direct = (Ipv4Addr::LOCALHOST, 9).into();
+    let local = "http://192.168.1.7:3340/";
+
+    let mixed = server(&[&refused, RELAY, local], vec![direct]).await;
+    let asking = app(&mixed.url).await;
+    let found = look_up(&asking, contact.public()).await.unwrap();
+    let mut relays: Vec<_> = found.relay_urls().map(|url| url.to_string()).collect();
+    relays.sort();
+    assert_eq!(relays, [local, RELAY]);
+    assert_eq!(found.ip_addrs().collect::<Vec<_>>(), [&direct]);
+    asking.close().await;
+
+    let only = server(&[&refused], vec![]).await;
+    let asking = app(&only.url).await;
+    let dialed = timeout(PROMPTLY, asking.connect(contact.public(), b"test")).await;
+    assert!(dialed.expect("the dial finds an address").is_err());
+    let reached = timeout(Duration::from_millis(500), plain.accept()).await;
+    assert!(reached.is_err(), "the app connects over plain HTTP");
+    asking.close().await;
+}
+
 #[tokio::test]
 async fn the_address_is_published_again_after_a_failure_and_from_time_to_time() {
     let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));

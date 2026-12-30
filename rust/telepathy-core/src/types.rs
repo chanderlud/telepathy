@@ -1018,7 +1018,10 @@ fn parse_server_url(input: &str, field: NetworkSettingsField) -> Result<Url, Net
     Ok(url)
 }
 
-fn check_server_url(url: &Url, field: NetworkSettingsField) -> Result<(), NetworkSettingsError> {
+pub(crate) fn check_server_url(
+    url: &Url,
+    field: NetworkSettingsField,
+) -> Result<(), NetworkSettingsError> {
     // Never resolve a name to decide whether it is safe to use HTTP.
     let local = match url.host() {
         Some(Host::Domain(name)) => matches!(name, "localhost" | "localhost."),
