@@ -10,7 +10,7 @@ use crate::scripted_peer::{
 use iroh::endpoint::{ConnectionError, presets};
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 use std::future::pending;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
@@ -84,8 +84,8 @@ struct StalledRoute {
 
 impl StalledRoute {
     async fn to(target: SocketAddr) -> Self {
-        let entrance = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let exit = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let entrance = UdpSocket::bind((loopback(), 0)).await.unwrap();
+        let exit = UdpSocket::bind((loopback(), 0)).await.unwrap();
         exit.connect(target).await.unwrap();
         let address = entrance.local_addr().unwrap();
         let exit_address = exit.local_addr().unwrap();
@@ -173,7 +173,7 @@ fn address_of(key: &SecretKey) -> SocketAddr {
         .next()
         .expect("a direct address")
         .port();
-    (Ipv4Addr::LOCALHOST, port).into()
+    (loopback(), port).into()
 }
 
 fn target(key: &SecretKey) -> EndpointAddr {
@@ -189,7 +189,7 @@ async fn bind_dialer(key: SecretKey) -> Endpoint {
         .crypto_provider(Arc::new(provider))
         .relay_mode(RelayMode::Disabled)
         .clear_ip_transports()
-        .bind_addr((Ipv4Addr::LOCALHOST, 0))
+        .bind_addr((loopback(), 0))
         .unwrap()
         .bind()
         .await
@@ -227,7 +227,7 @@ async fn a_relay_caller_gets_direct_addresses_only_after_becoming_a_contact() {
         .relay_mode(RelayMode::Custom(shared_relay_map().clone()))
         .ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify())
         .clear_ip_transports()
-        .bind_addr((Ipv4Addr::LOCALHOST, 0))
+        .bind_addr((loopback(), 0))
         .unwrap()
         .bind()
         .await
@@ -263,7 +263,7 @@ async fn a_contact_that_dials_before_the_endpoint_is_up_is_admitted() {
     let dialer = bind_dialer(bob_key).await;
 
     // Keep the advertised address bound while the manager chooses its own port.
-    let route = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let route = UdpSocket::bind((loopback(), 0)).await.unwrap();
     let target = EndpointAddr::new(key.public()).with_ip_addr(route.local_addr().unwrap());
     let mut dial = std::pin::pin!(open_scripted_session(&dialer, target));
     let mut packet = [0; 2048];

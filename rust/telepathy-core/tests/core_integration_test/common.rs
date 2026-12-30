@@ -1213,6 +1213,17 @@ pub(super) fn shared_address_lookup() -> &'static MemoryLookup {
         .expect("shared_address_lookup called before shared_relay_map initialisation")
 }
 
+/// The loopback address of this test process. A dialer remembers the addresses of a peer that
+/// has restarted, and follows whoever answers there first. On an address of its own no other
+/// test can be given a port that this one gave up. macOS has only one loopback address.
+pub(super) fn loopback() -> Ipv4Addr {
+    if cfg!(target_os = "macos") {
+        return Ipv4Addr::LOCALHOST;
+    }
+    let [_, high, middle, low] = std::process::id().to_be_bytes();
+    Ipv4Addr::new(127, 64 | (high & 63), middle, low)
+}
+
 /// The relay map is passed as it is, because it carries the relay's OS-assigned QUIC port.
 ///
 /// Peers bind loopback alone. On the wildcard addresses they would also use the host's
@@ -1220,7 +1231,7 @@ pub(super) fn shared_address_lookup() -> &'static MemoryLookup {
 pub(super) fn in_process_network_config(listen_port: u16, relay_map: &RelayMap) -> NetworkConfig {
     let config = NetworkConfig::new(NetworkSettings {
         listen_port,
-        bind_addresses: vec![Ipv4Addr::LOCALHOST.to_string()],
+        bind_addresses: vec![loopback().to_string()],
         ..NetworkSettings::default()
     })
     .expect("in-process network configuration is valid");
