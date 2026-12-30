@@ -14,7 +14,7 @@ root_cause: missing_validation
 resolution_type: code_fix
 related_components:
   - rust/telepathy-audio/src/format.rs
-  - rust/telepathy-audio/src/player.rs
+  - rust/telepathy-audio/src/player/wav.rs
   - rust/telepathy-audio/src/sea/codec/file.rs
   - lib/core/utils/sound_effects.dart
 tags: [audio, ringtone, wav, sea, resampler, validation]

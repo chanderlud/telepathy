@@ -10,7 +10,7 @@ problem_type: runtime-error
 
 Scope: all of `rust/telepathy-audio` and `rust/telepathy-core/src/internal/media`, at
 `a485f97b`. The machine has no sound device. Device behavior was tested through a cpal host
-whose callbacks the test runs (`src/devices/scripted_device.rs`).
+whose callbacks the test runs (`tests/audio_integration_test/scripted_device.rs`).
 
 ## Findings
 
@@ -92,7 +92,7 @@ the data callback makes, and the task waits for `output_finished`, which only th
 callback's fade sends. A lost device never calls back. A cancel ended the writer but not the
 task, so the stream stayed open.
 
-**Reproduction.** `player::tests::a_lost_device_ends_the_sound_and_closes_its_stream`: the
+**Reproduction.** `player::a_lost_device_ends_the_sound_and_closes_its_stream`: the
 stream was still open 10 s after `DeviceNotAvailable`.
 
 **Fix.** `f6201489`. Kimi reported the same mechanism as A2.
@@ -128,7 +128,7 @@ are the same on `a485f97b`.
 
 **Mechanism.** The reader assumed a 44-byte header and took the rest of the file for samples.
 
-**Reproduction.** `player::tests::wav_samples_are_read_from_the_data_chunk_only` and
+**Reproduction.** `player::tests::wav::wav_samples_are_read_from_the_data_chunk_only` and
 `wav_files_without_a_usable_chunk_are_rejected`.
 
 **Fix.** `452b3b63`. A length of zero means the rest of the file, as in ffmpeg. Kimi reported
@@ -142,7 +142,7 @@ it as A1.
 384 kHz microphone reaches because calls resample it to 48 kHz. cpal says that ALSA hardware
 usually takes periods of 512 to 2,048 frames, so common devices stayed just inside the limit.
 
-**Reproduction.** `devices::cpal_host::tests::capture_delivers_all_audio_for_every_device_rate_and_callback_size`
+**Reproduction.** `devices::capture_delivers_all_audio_for_every_device_rate_and_callback_size`
 got no frame at all for six of seven devices. `playback_absorbs_a_burst_of_frames_at_every_device_rate`
 lost 1,920 samples at 96 kHz.
 
@@ -163,7 +163,7 @@ over a real loopback connection.
 **Mechanism.** `while let (Some(frame), Some(sample)) = (frames.next(), samples.next())`
 evaluates both sides, so it consumed the frame after the last sample and left it unwritten.
 
-**Reproduction.** `devices::cpal_host::tests::playback_fades_in_and_out_around_an_underrun`.
+**Reproduction.** `devices::playback_fades_in_and_out_around_an_underrun`.
 
 **Fix.** `4d451857`.
 
@@ -309,7 +309,7 @@ a sound of less than 0.7 s the fade-in was over before the sound began. The unit
 matters most at rates far apart. From 8 to 192 kHz they were 24 times too short, and in the other
 direction 24 times too long.
 
-**Reproduction.** `player::tests::a_sound_keeps_its_length_and_its_fades_at_every_rate` checks the
+**Reproduction.** `player::tests::processor::a_sound_keeps_its_length_and_its_fades_at_every_rate` checks the
 exact length and the levels for both directions of the rate, mono and stereo, a sound shorter
 than a block and the device's own rate. The first version of this test failed with 10,240 of
 10,448 frames.
@@ -706,7 +706,7 @@ did not hang in 120 hang-ups. Starting a sound during the activation aborted tha
   refusal would only turn playable audio into loss.
 - **audio-3** of the [2026-12-18 audit](../2026-12-18-network-race-audit/audio.md) was still
   marked suspected in its table. It is fixed.
-  `player::tests::a_canceled_sound_ramps_down_from_its_last_frame_to_silence` reads the fade
+  `player::a_canceled_sound_ramps_down_from_its_last_frame_to_silence` reads the fade
   from the device for callbacks of 1, 7 and 480 frames.
 - **A volume set right after `play` returns** can still apply to that sound, whose worker
   reads the volume when it starts.

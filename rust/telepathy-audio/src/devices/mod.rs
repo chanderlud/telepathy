@@ -4,8 +4,7 @@ mod cpal_host;
 mod direction;
 mod error;
 mod mock_host;
-#[cfg(all(test, not(target_family = "wasm")))]
-pub(crate) mod scripted_device;
+mod streams;
 
 #[cfg(not(target_family = "wasm"))]
 use crate::internal::traits::AudioInput;

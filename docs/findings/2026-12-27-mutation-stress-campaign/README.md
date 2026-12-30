@@ -55,7 +55,7 @@ Run on Linux with retries and reruns turned off. The last column is the code of 
 
 | Suite | At `a485f97b` | At the end |
 | --- | --- | --- |
-| Rust main suite | 474 passed, 2 skipped | 817 passed, 2 skipped |
+| Rust main suite | 474 passed, 2 skipped | 815 passed, 2 skipped |
 | Core integration suite | 345 passed | 464 passed, in each of 10 rounds |
 | Flutter tests | 611 passed, 2 skipped | 1,250 passed |
 | Line coverage of `lib/` | 90.0% | 96.5% |

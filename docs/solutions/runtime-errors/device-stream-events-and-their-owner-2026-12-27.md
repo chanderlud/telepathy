@@ -13,7 +13,7 @@ root_cause: missing_validation
 resolution_type: code_fix
 related_components:
   - rust/telepathy-audio/src/error.rs
-  - rust/telepathy-audio/src/player.rs
+  - rust/telepathy-audio/src/player/playback.rs
   - rust/telepathy-core/src/internal/media/audio.rs
   - rust/telepathy-core/src/internal/media/call_audio.rs
 tags: [audio, cpal, device-loss, teardown, ringtone, ios, macos]
@@ -42,6 +42,6 @@ session, which otherwise stops the streams itself and reports a busy error.
 
 ## Prevention
 
-Wait for a device callback only where the error callback can end the wait too. The
-`scripted_device` module is a cpal device whose callbacks the test runs, so a test can lose
-the device at any point without hardware.
+Wait for a device callback only where the error callback can end the wait too. The audio
+integration tests have a cpal device, `scripted_device.rs`, whose callbacks the test runs, so
+a test can lose the device at any point without hardware.
