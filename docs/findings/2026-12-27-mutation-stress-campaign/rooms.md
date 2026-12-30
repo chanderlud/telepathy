@@ -700,6 +700,9 @@ signed records. One client was the smallest change that closes 30, 31, 33 and 34
 the same gaps as the lookup. It needs no new package, only two that iroh already brings.
 [Write-up](../../solutions/runtime-errors/discovery-server-that-hangs-or-redirects-2026-12-30.md).
 
+Unlike iroh's client it takes no proxy from the endpoint and leaves out the user data of a record. The app
+sets neither.
+
 ### MS-ROOMS-30: a lookup that never ends
 
 iroh runs one lookup for each contact, and every dial to the contact waits for it. A server that took the

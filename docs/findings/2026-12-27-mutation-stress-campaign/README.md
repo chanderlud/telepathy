@@ -51,17 +51,17 @@ The runs were made at the commit each record names. Later fixes were checked wit
 
 ## Tests
 
-Run on Linux with retries and reruns turned off. The last column is the code of 2026-12-30 with `master` merged up to `a5a26fc8` and the fixes of the device runs. The coverage was measured at `a2bf2e91`, before `master` was merged.
+Run on Linux with retries and reruns turned off. The last column is the code of 2026-12-30 with `master` merged up to `373d1b08` and the fixes that followed. The coverage was measured at `a2bf2e91`, before `master` was merged.
 
 | Suite | At `a485f97b` | At the end |
 | --- | --- | --- |
-| Rust main suite | 474 passed, 2 skipped | 786 passed, 2 skipped |
-| Core integration suite | 345 passed | 459 passed, in each of 10 rounds |
-| Flutter tests | 611 passed, 2 skipped | 1,223 passed |
+| Rust main suite | 474 passed, 2 skipped | 817 passed, 2 skipped |
+| Core integration suite | 345 passed | 464 passed, in each of 10 rounds |
+| Flutter tests | 611 passed, 2 skipped | 1,250 passed |
 | Line coverage of `lib/` | 90.0% | 96.5% |
 | Line coverage of the Rust production code | not measured | 96.9% |
-| System tests | 124 passed, 3 skipped | 306 passed, 51 skipped |
-| Browser tests | 24 passed | 66 passed |
+| System tests | 124 passed, 3 skipped | 316 passed, 51 skipped |
+| Browser tests | 24 passed | 67 passed |
 | Script tests | 19 passed | 43 passed |
 
 The system tests ran as a normal user through `run-in-user-namespace.sh`. The 51 that are skipped there test the launchers themselves or make namespaces of their own, and they passed outside it. The baselines of the system and browser tests were taken after the first fixes of the CLI, before the harness changed. `cargo fmt`, Clippy for the three packages with all targets and features, `dart format` and `flutter analyze` are clean, apart from seven older Clippy warnings in the tests and an example of `telepathy-audio`. The generated bindings match the code.
