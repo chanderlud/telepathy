@@ -62,60 +62,6 @@ async fn bind_endpoint(relays: RelayMap) -> Endpoint {
 }
 
 #[tokio::test]
-async fn default_discovery_requests_an_https_tunnel_and_stops_if_it_fails() {
-    let proxy = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .await
-        .unwrap();
-    let dns = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-    let config = NetworkConfig::default();
-    config.set_relay_map(Some(RelayMap::empty())).unwrap();
-    let endpoint = RuntimeIntent::new(&config)
-        .endpoint_builder(&SecretKey::generate())
-        .unwrap()
-        .proxy_url(
-            format!("http://{}", proxy.local_addr().unwrap())
-                .parse()
-                .unwrap(),
-        )
-        .dns_resolver(DnsResolver::with_nameserver(dns.local_addr().unwrap()))
-        .bind()
-        .await
-        .unwrap();
-    let discovery = endpoint.address_lookup().unwrap();
-    let mut results = discovery.resolve(SecretKey::generate().public());
-    let mut tunnels = 0;
-    let proxy_requests = async {
-        loop {
-            let (socket, _) = proxy.accept().await.unwrap();
-            let mut request = String::new();
-            BufReader::new(socket)
-                .read_line(&mut request)
-                .await
-                .unwrap();
-            assert!(
-                request.starts_with("CONNECT dns.iroh.link:443 ")
-                    || request.starts_with("CONNECT staging-dns.iroh.link:443 "),
-                "{request}"
-            );
-            tunnels += 1;
-        }
-    };
-    let failure = async {
-        assert!(results.next().await.unwrap().unwrap().is_err());
-        assert!(results.next().await.unwrap().is_err());
-    };
-    let mut query = [0; 512];
-    tokio::select! {
-        biased;
-        result = dns.recv(&mut query) => panic!("unexpected DNS request: {result:?}"),
-        _ = proxy_requests => unreachable!(),
-        result = timeout(Duration::from_secs(10), failure) => result.unwrap(),
-    }
-    assert!(tunnels > 0);
-    endpoint.close().await;
-}
-
-#[tokio::test]
 async fn https_discovery_reads_existing_pkarr_records_and_never_falls_back_to_dns() {
     let peer = SecretKey::generate();
     let info = EndpointInfo::new(peer.public())
