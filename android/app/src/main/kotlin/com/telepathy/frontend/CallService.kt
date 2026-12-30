@@ -69,19 +69,26 @@ class CallService : Service() {
     }
 
     private var promoted: Call? = null
+    private var commanded = false
 
     override fun onBind(intent: Intent) = null
 
     override fun onDestroy() {
-        val call = promoted
-        if (call != null && current === call) {
+        val call = current
+        val waiting = call?.ready
+        if (call != null && call === promoted) {
             current = null
             call.channel.invokeMethod(HANG_UP, call.generation)
+        } else if (waiting != null && !commanded) {
+            // No command arrived, so the call that waits was to run in this service.
+            current = null
+            waiting.error("cancelled", "The call service stopped during startup", null)
         }
         super.onDestroy()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        commanded = true
         val call = current
         if (call == null) {
             stopSelf(startId)
