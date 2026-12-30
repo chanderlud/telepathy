@@ -465,8 +465,33 @@ agreed within 0.03 ms.
   waits behind the call that hangs.
 - The microphone has no limit on macOS.
 - The list of devices and the sound player still call the driver on their own task or thread.
-- No real driver was used, and the iOS code was not compiled here. The limit rests on the reports
-  above.
+- The fix was written with devices that the tests hold up. Core Audio was used afterwards, see below.
+  The limit rests on the reports above.
+
+**On macOS 27.3.1 and in the iOS Simulator**, iOS 27.3, on 2026-12-29 at `9ff3b1c7`. Clippy is clean for
+`aarch64-apple-ios-sim` and shows the seven known warnings on macOS. 685 unit tests of the audio and
+core crates and the 269 integration tests of `media::` and `call::` pass on macOS. The app was then
+built from a copy that logs each step of the device thread and can delay the open of the microphone.
+Nothing had to be fixed.
+
+| What was done | iOS Simulator | macOS |
+|---|---|---|
+| A call placed and hung up, and a call taken that the peer ends | The streams close, then the session is deactivated | The streams close |
+| 13 calls hung up 0.1 to 1.6 s after the button | All end on both sides. Nine opened audio, and each activation has its deactivation | |
+| A hang-up while the microphone takes 4 s | The peer hears it at once. The microphone opens, closes 1 ms later, and the session is deactivated behind it | The same, without a session |
+| A call or an audio test behind a microphone that still opens | It gets its own session, activated after the deactivation of the one before | |
+| A microphone that takes 15 or 16 s | After 12 s "The microphone did not respond", and the session is deactivated once it has opened | No limit. A hang-up after 14 s is heard at once |
+| A room whose member leaves and comes back | The stream of the member closes. All others close before the session is deactivated | The same, without a session |
+| A call hung up while another peer calls without a pause, ten times | The next call was up each time, 20 activations and 20 deactivations | |
+| Audio tests ended from 0 to 1.5 s after their start | Eight end. The one ended at once opened nothing | Two end |
+
+The system log had no hung audio and no complaint about a deactivation with running I/O. The
+Simulator does not refuse such a deactivation (MS-AUDIO-09). A sound that still plays at the hang-up
+keeps its stream open for about a second more, so an iPhone may refuse it there and leave the session
+active.
+
+macOS had refused the microphone to the account. The app calls nobody then, so the calls on macOS were
+placed in the core, past the app's own question, and sent silence.
 
 ### MS-AUDIO-21: a sound that starts while the iOS session changes
 
@@ -504,6 +529,12 @@ app for each round. The place of the stop was read from the system log.
 
 In the three rounds whose log was read line by line and whose stop began inside the change, the stop
 waited 131 to 188 ms, until the new device ran, and then returned. The code was left alone.
+
+The rounds were repeated at `9ff3b1c7`, where the session changes on the device thread of MS-AUDIO-20:
+36 each for a sound that closes at the activation, at the deactivation and as a room is left, for
+streams that close while a sound starts, and for a sound that starts during the activation. None of the
+180 hung. The sound that starts began 38 to 42 ms before the change or 46 to 60 ms after it. One round has
+no reading.
 
 **The abort of PR #212 is not explained.** That branch had neither the lock nor the fix of MS-AUDIO-09,
 so it deactivated the session before the call's streams closed. A build with both as they were there
@@ -782,9 +813,8 @@ be used to compare the versions, because the load rose from 13 to 31 between the
   Simulator plays through them too.
 - No iPhone was used. In the Simulator a call went on for 47 s behind another app. `Info.plist` does
   not list `audio` as a background mode, so an iPhone may suspend the app there.
-- The device thread of MS-AUDIO-20 ran on Linux with devices that the tests hold up. `cargo check`
-  for iOS needs Xcode, so the two lines that change the iOS audio session on that thread were not
-  compiled here.
+- The device thread of MS-AUDIO-20 ran on macOS and in the iOS Simulator, and not on an iPhone or on
+  Windows.
 - No generated mutant of `io/output.rs` compiles, so only its tests speak for it.
 - The order of the two reads in `RingBufferInput::read_into` has no test. The window between them
   is a few instructions.
