@@ -44,6 +44,10 @@ class FileTest(unittest.TestCase):
                 [problem] = problems({"rust/core/src/room.rs": text})
                 self.assertIn("lines of inline tests, over 100", problem)
 
+    def test_a_last_line_without_a_newline_counts(self) -> None:
+        [problem] = problems({"lib/room.dart": lines(500) + "}"})
+        self.assertIn("501 lines", problem)
+
     def test_test_files_may_be_longer(self) -> None:
         for path in (
             "rust/core/src/room/tests.rs",
@@ -133,6 +137,14 @@ class CommandTest(unittest.TestCase):
         status, output = self.run_check("rust", "test/")
         self.assertEqual(status, 1)
         self.assertEqual(output, "test/room_test.dart: 801 lines of tests, over 800\n")
+
+    def test_a_file_is_checked_with_the_folder_that_holds_it(self) -> None:
+        for number in range(11):
+            self.write(f"lib/rooms/room{number}.dart", "")
+            self.write(f"lib/calls/call{number}.dart", "")
+        full = "lib/rooms: 11 files and folders, over 10\n"
+        self.assertEqual(self.run_check("lib/rooms/room3.dart"), (1, full))
+        self.assertEqual(self.run_check("lib/room"), (0, ""))
 
 
 if __name__ == "__main__":

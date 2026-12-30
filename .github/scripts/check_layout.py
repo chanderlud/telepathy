@@ -38,7 +38,7 @@ def is_test(path: PurePosixPath) -> bool:
 
 
 def file_problems(path: PurePosixPath, text: str) -> list[str]:
-    lines = text.count("\n")
+    lines = len(text.splitlines())
     if is_test(path):
         if lines > MAX_TEST_FILE_LINES:
             return [f"{path}: {lines} lines of tests, over {MAX_TEST_FILE_LINES}"]
@@ -75,6 +75,12 @@ def layout_problems(files: dict[PurePosixPath, str]) -> list[str]:
     return sorted(problems)
 
 
+def concerns(problem: str, argument: str) -> bool:
+    """Whether a problem is in the given file or folder, or in a folder that holds it."""
+    wanted, place = PurePosixPath(argument), PurePosixPath(problem.split(": ")[0])
+    return place.is_relative_to(wanted) or wanted.is_relative_to(place)
+
+
 def source_files(root: Path) -> dict[PurePosixPath, str]:
     files = {}
     for top in ROOTS:
@@ -90,9 +96,10 @@ def source_files(root: Path) -> dict[PurePosixPath, str]:
 
 
 def main(arguments: list[str], root: Path = Path(__file__).resolve().parents[2]) -> int:
-    wanted = tuple(arguments)
     problems = [
-        problem for problem in layout_problems(source_files(root)) if problem.startswith(wanted or "")
+        problem
+        for problem in layout_problems(source_files(root))
+        if not arguments or any(concerns(problem, argument) for argument in arguments)
     ]
     for problem in problems:
         print(problem)
