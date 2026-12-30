@@ -338,7 +338,10 @@ const placeholder = document.createElement('flt-semantics-placeholder');
 placeholder.addEventListener('click', () => {
   if (location.search === '?never') return;
   const host = document.createElement('flt-semantics-host');
-  host.innerHTML = "<div role=img aria-label='Manager active icon'>on</div>";
+  host.innerHTML = '<button>Agree and continue</button>';
+  host.firstChild.addEventListener('click', () => {
+    host.innerHTML = "<div role=img aria-label='Manager active icon'>on</div>";
+  });
   document.body.append(host);
 });
 document.body.append(placeholder);
@@ -393,8 +396,8 @@ async def test_app_never_starts(open_app, monkeypatch):
 
     original = web_app.WebApp.launch.__func__
 
-    async def launch(cls, name, context, url, settings):
-        return await original(cls, name, context, url + "?never", settings)
+    async def launch(cls, name, context, url, settings, **options):
+        return await original(cls, name, context, url + "?never", settings, **options)
 
     monkeypatch.setattr(web_app.WebApp, "launch", classmethod(launch))
     await open_app("ingrid-browser")
