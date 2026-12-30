@@ -88,6 +88,11 @@ the test harness (`init_test_tracing` now writes to a global buffer as well as
 stdout) lets the test assert the `room_goodbye_during_negotiation_grace` event
 fired.
 
+Since MS-AUDIO-20 of the mutation and stress campaign, a session reads its stream while it
+waits for its admission, so nothing parks it there and that test is gone. The grace is tested
+by `a_room_offer_waits_for_the_answer_behind_a_goodbye` in `call/accepted_offers.rs`, where a
+scripted peer writes the goodbye and then the answer.
+
 ## Why This Works
 
 A goodbye cannot be proven stale on the wire, but it never needs to be: an
@@ -106,8 +111,8 @@ loud failure rather than a vacuous pass.
 
 ## Prevention
 
-- `stale_room_goodbye_during_rejoin_negotiation_survives_until_peer_affirms`
-  fails deterministically without the grace (the grace log event never fires).
+- `a_room_offer_waits_for_the_answer_behind_a_goodbye` fails without the grace. It replaced
+  `stale_room_goodbye_during_rejoin_negotiation_survives_until_peer_affirms`.
 - Full core integration suite passes `--stress-count 10` (1000+ runs) with zero
   flakes; the original flaky test passes 30/30 isolated runs (was ~8% hang).
 - When a negotiation must treat a terminal-seeming message as suspect, bound

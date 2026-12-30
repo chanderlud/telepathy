@@ -348,16 +348,30 @@ stalls.
 callee accepted at 09:04:29.94 and the caller hung up at 09:04:33.9. `end_call` gave up after its
 five seconds, and the callee heard the end at 09:04:48.06, 40 ms after the stall was released.
 
-**Fix.** `6d33f23c`. One thread makes the calls into the driver for direct calls, rooms and audio tests,
-one after the other (`DeviceThread` in `media/device_thread.rs`): the query for the microphone's
-rate, the change of the iOS audio session, the open of each stream and its close. The task that
-asked waits for the answer without blocking.
+**Fix.** `6d33f23c`, and `f87f5aee` after its review. One thread makes the calls into the driver for
+direct calls, rooms and audio tests, one after the other (`DeviceThread` in
+`media/device_thread.rs`): the query for the microphone's rate, the change of the iOS audio session,
+the open of each stream and its close. The task that asked waits for the answer without blocking.
 
 - **While a device opens.** A direct call ends by a hang-up, by the caller's withdrawal and with
   its session, which a block, a removed contact, another identity and a shutdown end. It ends as
   it would just after its devices had opened, so the peer gets the goodbye and the slot is free at
   once. An audio test hears its end. A room hears its cancellation and the shutdown, which its
   `select!` named before and could not reach.
+- **The peer's end while a device opens.** The call reads its control stream meanwhile. The
+  peer's goodbye, the withdrawal of the offer the call answered, an answer to another offer and a
+  connection that closed end it as they end a connected call, with the same message, and the
+  frontend hears no `Connected`. The controller and the wait for the devices share that code.
+  Up to four other messages wait. The controller reads them once the devices are open, and after
+  a hang-up of the user the session reads them, each once and in the order the peer wrote them.
+  What the peer wrote before its own goodbye ends with the call. A peer that leaves in the
+  instant of the answer can now end the call before `Connected`, also with devices that open at
+  once. The frontend knew that order from a caller's withdrawal on another connection.
+- **A room member's speaker.** The room opens it beside its other work, so another member can
+  leave, and a stream error or a hang-up is handled, while it opens. Speakers still open one
+  after the other. A member that leaves first is taken out at once. Its session reads the
+  goodbye before the admission and tells the room, which gives the speaker up. The member gets
+  no goodbye back, as after its admission.
 - **A stream that opens late.** When its call has ended, the stream is closed on the device thread
   as soon as the driver returns. Its channel to the network is closed and its error callback is
   retired before that, so nothing of it is sent, played or reported.
@@ -369,7 +383,13 @@ asked waits for the answer without blocking.
 - **A driver that answers in time** sees the same order of calls. A call waits up to three seconds
   for its streams to close before it reports its end, as it did when the close ran on its task.
   Behind an open that nobody waits for any more it does not wait.
-- **The browser** has no such thread and opens as before.
+- **A thread that cannot be started.** The call fails with "Audio could not be started", and the
+  peer hears of an audio device problem. A close that was asked for stays queued for the thread
+  of the next call. The task that asked makes no driver call and closes no stream.
+- **What does not use the thread.** The sound player opens its output through `spawn_blocking`
+  in `player.rs`, so a ringtone whose open hangs still keeps the runtime from exiting. The list
+  of devices is read in place by the caller and opens no stream. The browser has no such thread
+  and opens as before.
 
 **The time limit.** A device that has not answered after twelve seconds ends its call. The user
 reads "The microphone did not respond" or "The speaker did not respond", and the peer hears of an
@@ -379,9 +399,9 @@ audio device problem.
 |---|---|---|
 | A Bluetooth headset on Windows whose open waits for the hands-free link | 1.1 to 2.3 s | [Handy #2678](https://github.com/cjpais/Handy/issues/2678) |
 | `IAudioClient::Initialize` of WASAPI | several hundred milliseconds, sometimes several seconds | [Stack Overflow](https://stackoverflow.com/questions/44761387/iaudioclientinitialize-sometimes-take-several-seconds-to-return) |
-| A change of the iOS audio session | about 0.5 s | [Stack Overflow](https://stackoverflow.com/questions/18419249/ios-audiosessionsetactive-blocking-main-thread) |
+| Deactivating the iOS audio session while audio plays | about 0.5 s | [Stack Overflow](https://stackoverflow.com/questions/18419249/ios-audiosessionsetactive-blocking-main-thread) |
 | An ASIO driver that is released | a second or more | [Audacity forum](https://forum.audacityteam.org/t/slow-load-after-asio-build-windows-7/15008) |
-| PipeWire that starts on the first use after a login | up to five seconds | [NixOS wiki](https://wiki.nixos.org/wiki/PipeWire) |
+| PipeWire after a login, where the wiki recommends a delay before the first use | five seconds | [NixOS wiki](https://wiki.nixos.org/wiki/PipeWire) |
 | Core Audio on iOS before it aborts a start that hangs | nine seconds | MS-AUDIO-21 |
 | A callee's wait for the answer to its prompt, and a room's dial | ten seconds | `HELLO_TIMEOUT`, `ROOM_DIAL_TIMEOUT` |
 | A caller's wait for its answer | twelve seconds | `HELLO_TIMEOUT` plus `OFFER_ANSWER_MARGIN` |
@@ -392,27 +412,45 @@ audio device problem.
   device as well, a setup that waits for the device ended with one message or the other. Twelve
   is the caller's wait, which exists for the same reason.
 - **macOS** holds the call that opens the microphone while it asks the user for it. The Flutter app
-  asks before the call since MS-FLUTTER-75, and the CLI still asks there. The microphone has no
-  limit on macOS. A hang-up is heard there all the same.
+  asks before the call since MS-FLUTTER-75, and the CLI still asks there. On macOS the limit of
+  that one call ends when the call starts. The query for the rate, the change of the audio
+  session and the wait behind another driver call have the twelve seconds there as everywhere. A
+  hang-up is heard all the same. That macOS asks when the stream is created and not when the
+  device is queried was read and not tried here.
 - **The browser** asks inside its own setup, which this limit does not cover.
 
 **A driver that never returns** keeps one thread. The next call waits behind it for as long as it
 would wait for its own device, because a headset that the user gave up on after two seconds is
 ready a second later. Once the call that hangs has taken twelve seconds, every later call is
-refused at once with "The microphone did not respond".
+refused at once. A call that gives up, at once or after its own wait, names the device the driver
+is busy with: "The speaker did not respond" behind a speaker that hangs, also when the call asked
+for its microphone. A change of the iOS audio session counts as the microphone's.
 
 **Tests.**
 
-- `media::device_thread::tests`, 11 unit tests: the order of the calls, the limit to the
-  millisecond, a call that nobody waits for any more, a caller behind a driver that hangs, a
-  panic, and the three seconds for a stream that closes slowly.
-- `media::call_audio::tests`, 7 new unit tests with devices that the test holds up: both messages
-  after twelve seconds, a microphone that does not tell its rate, a microphone that opens after
-  its call has ended, and the next call behind a driver that hangs, before and after the limit.
-  The clock of the tests is stopped where a limit is measured.
-- `media/opening_devices.rs`, 9 tests with real clients: a hang-up as caller and as callee, a
-  block, a removed contact, another identity, a shutdown, an audio test, a room at shutdown and a
-  room behind a microphone that hangs. Each ends within three seconds with the device still held.
+- `media::device_thread::tests`, 14 unit tests: the order of the calls, the limit to the
+  millisecond, a limit that ends with the start of the call, a call that nobody waits for any
+  more, a caller behind a driver that hangs and the device it is told, a panic, the three seconds
+  for a stream that closes slowly, and a process that can start no thread.
+- `media::call_audio::tests`, 9 new unit tests with devices that the test holds up: both messages
+  after twelve seconds, a microphone that asks the user while it opens, a microphone that does
+  not tell its rate, a microphone that opens after its call has ended, and the next call behind a
+  microphone and behind a speaker that hangs, before and after the limit. The clock of the tests
+  is stopped where a limit is measured. The limit of the microphone's open is a field of
+  `AudioDevices`, so the tests run both kinds on every system.
+- `media/opening_devices.rs`, 19 tests. Nine with real clients end a call by this side: a hang-up
+  as caller and as callee, a block, a removed contact, another identity, a shutdown, an audio
+  test, a room at shutdown and a room behind a microphone that hangs. Two with real clients have
+  the peer hang up, as caller and as callee. Eight have a scripted peer: each of the six goodbye
+  reasons, a withdrawal, an answer to another offer, a closed connection, messages that reach the
+  call once it is connected, a goodbye behind four messages, an offer that the session answers
+  after a hang-up, and an offer before the peer's goodbye that nobody answers. Each end comes
+  within three seconds with the device still held.
+- `room::controller::tests`, 3 new unit tests: a member leaves while the speaker of another
+  opens, a member that leaves while its own speaker opens is refused at once and opens none, and
+  a second join on a connection whose speaker opens is refused.
+- `a_member_that_leaves_before_its_admission_leaves_the_room_at_once` in
+  `session::room_handshake::tests`, with the room's answer before and after the leave.
 - `shutdown_ends_a_room_whose_audio_input_is_parked` in the CLI tests.
 
 **Tests that parked a device to hold a state.** Eight tests of the core and one of the CLI used a
@@ -422,7 +460,7 @@ waiting. That no longer holds anything.
 | Test | Change |
 |---|---|
 | `a_cancelled_join_returns_once_its_room_has_released_the_slot` | It asserted that the join waits for the microphone. It now asserts that the join returns with the microphone still held |
-| `aborted_room_admission_discards_latched_start_call_permit`, `stale_room_goodbye_during_rejoin_negotiation_survives_until_peer_affirms` | Their hang-up returns while the speaker still opens |
+| `aborted_room_admission_discards_latched_start_call_permit`, `stale_room_goodbye_during_rejoin_negotiation_survives_until_peer_affirms` | Their hang-up returns while the speaker still opens. The second one is replaced, see the review below |
 | `manager_iteration_change_during_input_setup_preserves_hangup` | It took a hang-up that waits for proof that the room was still there, and failed in 2 of the 35 mutant runs. It now reads the slot |
 | `retried_shutdown_still_joins_a_room_controller_a_cancelled_shutdown_was_joining`, `redriven_call_waits_for_superseded_accepted_call_instead_of_busy` | A microphone that closes slowly holds the controller or the call, for up to three seconds |
 | `a_hang_up_on_a_waiting_connection_ends_an_answered_call` | The call now has to end before the speaker is released |
@@ -452,19 +490,80 @@ that does not look at the cancellation first. Not caught: a call that was answer
 marked as one that nobody waits for. It matters only between the answer and the next instruction
 of the thread.
 
+**Review of `6d33f23c`.** Two reviewers read the fix. `f87f5aee` has what they found.
+
+- **The peer's end was not heard (Kimi, medium).** Alice hung up while Bob's speaker was held.
+  Bob stayed in the call for the three seconds of the probe and heard the end only when the
+  speaker was released. With a driver that hangs that was twelve seconds, and on macOS without
+  end. `a_callee_whose_caller_hangs_up_while_the_speaker_opens_is_out_of_the_call_at_once` is
+  that reproduction, and ten of the tests above fail without the read.
+- **A thread that could not start (Kimi, medium).** `enqueue` then made the queued driver calls
+  on the task that asked, where a call that hangs holds a worker again. Under
+  `prlimit --nproc=1:1` a stream closed on `main`, and a held call never returned. The test
+  `without_a_thread_no_call_is_made_and_no_stream_closes_on_the_caller` runs its checks in a
+  second process of itself, in which `RUST_MIN_STACK` asks for a stack that no address space
+  holds, so that every thread fails to start with or without privileges. The same checks pass
+  under the reviewer's `prlimit`.
+- **The wrong device (GLM, low).** A refusal behind a speaker that hung read "The microphone did
+  not respond". Every job now has its device.
+- **macOS (GLM, low).** The microphone's missing limit also covered the query for the rate, the
+  session change and the refusal behind a call that hangs. Behind any driver call that hung,
+  every later call on macOS would have waited without end and without a message.
+- **The room (the lead's question).** A member's speaker opened inside the controller's loop, so
+  the room handled nothing else for up to twelve seconds, and a member's goodbye was read only
+  after its admission.
+- **Three tests that relied on the old order.** The first full run of the integration suite
+  failed three tests. `a_call_moves_to_the_replacement_session_without_ending` and
+  `sess_03_a_call_ends_when_the_peer_gave_way_to_an_offer_the_user_withdrew` had a scripted peer
+  end the call right after the answer and expected `Connected` before the end. The call now
+  hears that end while its devices open, so both wait for `Connected` first.
+  `stale_room_goodbye_during_rejoin_negotiation_survives_until_peer_affirms` held a member's
+  session with a speaker that does not open, so that it did not read a goodbye and an offer. A
+  session reads them now. The test is
+  `a_member_that_left_while_its_speaker_opened_is_answered_when_it_joins_again`: the member has
+  its peer back with the speaker still held. The grace that the old test was named for is tested
+  by `a_room_offer_waits_for_the_answer_behind_a_goodbye`, as MS-CALLS-18 found.
+- **Records (GLM, low).** What does not use the thread was not said, and two rows of the table
+  said more than their sources. `an_audio_test_that_is_ended_while_the_microphone_opens_ends_at_once`
+  slept 200 ms. It now polls the second test once. That showed that the end of the second test
+  can come while its speaker opens, so the test waits for the microphone to close.
+
+**Mutants after the review.** 35 by hand, 35 caught, one of them after its test was corrected:
+the queue worked on the caller, a queue that stays marked as worked, queued jobs dropped at
+once or with the queue, a close that waits without a thread, a call that ignores the missing
+thread, the caller's own device named, a running job and a close without a device, a start
+limit that covers the call, that is not refused or that waits a thousand times as long, the
+open's limit for the query and the reverse, the speaker named as microphone, the two messages
+swapped, an error that is no audio error, no read while opening, a read without a bound, what
+was read lost at the open or at the hang-up, given back in reverse or kept after the peer's
+end, a closed connection not heard, a withdrawal and an answer to another offer that do not
+end the call, a goodbye reported as local, a leave that keeps the opening speaker, a second
+join while opening, an entry that stays after the admission, a dropped admission that is
+silent, a give-up that is not watched, and a handshake that does not read, does not tell the
+room or answers a member that left. The one that passed at first gave the query the open's
+limit. `a_microphone_that_does_not_tell_its_rate_ends_the_plan_after_twelve_seconds` started
+with a stopped clock, which ran into the limit before the driver had the query. It now stops
+the clock once the driver has it.
+
 **Measured.** With devices that open at once, in a debug build, the median of 500 setups rose
 from 0.12 ms to 0.42 ms, and that of a setup with its stop from 0.19 ms to 0.55 ms. Two runs each
 agreed within 0.03 ms.
 
 **What stays.**
 
-- The peer's hang-up is not read while a device opens. The call hears it when the device has
-  opened, or ends after the twelve seconds.
-- A room does nothing else while the speaker of a member opens, for up to twelve seconds.
+- A call keeps four messages of the peer while a device opens. A goodbye behind more than four
+  is read when the device has opened, or the call ends after the twelve seconds.
+- The driver opens one speaker at a time. A member whose speaker waits behind one that hangs
+  joins when that one has opened, and a speaker that does not open in twelve seconds still ends
+  the room for everyone.
 - Streams that are open when the driver hangs stay open until it returns, because their close
   waits behind the call that hangs.
-- The microphone has no limit on macOS.
+- When no thread can be started, the streams of the call that ended stay open until the next
+  call or audio test starts one. No test covers that later thread, because the test process can
+  start none at all.
+- On macOS the open of the microphone has no limit once it has started.
 - The list of devices and the sound player still call the driver on their own task or thread.
+- The limit of the session change cannot be tested on Linux, where that call does nothing.
 - No real driver was used, and the iOS code was not compiled here. The limit rests on the reports
   above.
 
@@ -737,6 +836,31 @@ The checks after MS-AUDIO-20, at `6d33f23c`, without retries:
 | `cargo check` for `wasm32-unknown-unknown`, and for Android `arm64-v8a` with cargo-ndk | - | Both pass |
 | Flutter Rust Bridge codegen | - | No difference |
 
+The checks after the review of MS-AUDIO-20, at `f87f5aee`, without retries:
+
+| Run | Duration | Result |
+|---|---|---|
+| `cargo fmt`, Clippy for the three packages with all targets and features | - | No warning in the core and the CLI. The audio crate did not change |
+| Main suite | 32 s | 786 of 786, 2 skipped |
+| Core integration suite | 209 s | 459 of 459 |
+| The 130 tests of the changed modules in the core and the CLI, `--stress-count 10` | 195 s | 10 of 10 rounds |
+| `call::`, `room::`, `media::` and `session::` integration tests, `--stress-count 10` | 1,925 s | 3,939 of 3,940, see below |
+| `cargo check` for `wasm32-unknown-unknown`, and for Android `arm64-v8a` with cargo-ndk | - | Both pass |
+| Flutter Rust Bridge codegen | - | No difference |
+
+The first run of the integration suite failed three tests that relied on the old order, which
+the review above lists. The bridge codegen then stopped with "unexpected token", because the call
+controller used `std::pin::pin!`, which expands to `super let`, and the codegen reads the expanded
+crate. Every other use of that macro is in a test. The controller uses `tokio::pin!`. The table
+is the run after both corrections.
+
+The one failure of the last row was `a_second_restart_repeats_a_hang_up_of_the_second_iteration`
+in the second round. After the second restart of the manager, the scripted peer's new connection
+did not come up within its fifteen seconds. The manager logged `incoming_handshake_timed_out` for
+one attempt and "authentication failed" for two more. No session existed yet, and none of the
+code that changed runs there. The test then passed 60 of 60 times alone, and the same row passed
+10 of 10 rounds one commit earlier, before the change of the pin macro. Its cause is open.
+
 An earlier 50-times run failed seven times on a new test that assumed a volume change right
 after `play` could not reach that sound. The test was wrong and was corrected.
 
@@ -784,7 +908,7 @@ be used to compare the versions, because the load rose from 13 to 31 between the
   not list `audio` as a background mode, so an iPhone may suspend the app there.
 - The device thread of MS-AUDIO-20 ran on Linux with devices that the tests hold up. `cargo check`
   for iOS needs Xcode, so the two lines that change the iOS audio session on that thread were not
-  compiled here.
+  compiled here. The test for a thread that cannot start runs on Linux alone.
 - No generated mutant of `io/output.rs` compiles, so only its tests speak for it.
 - The order of the two reads in `RingBufferInput::read_into` has no test. The window between them
   is a few instructions.
