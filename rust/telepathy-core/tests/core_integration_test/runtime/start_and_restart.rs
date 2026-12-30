@@ -1,10 +1,13 @@
 //! The findings are in docs/findings/2026-12-18-network-race-audit/runtime.md.
 use crate::common::{
     CallbackSpec, ManagerLifecycle, RecordingTelepathyHandle, SessionStatusProbe,
-    in_process_network_config, init_test_tracing, shared_relay_map, unstarted_handle,
+    in_process_network_config, init_test_tracing, shared_address_lookup, shared_relay_map,
+    unstarted_handle,
 };
+use crate::scripted_peer::{SESSION_ALPN, bind_scripted_peer};
 use crate::signals::Gate;
-use iroh::SecretKey;
+use iroh::endpoint::presets;
+use iroh::{Endpoint, RelayMode, SecretKey};
 use std::future::poll_fn;
 use std::pin::Pin;
 use std::task::Poll;
@@ -175,4 +178,48 @@ async fn race_audit_runtime_cancelled_join_reports_call_already_active_after_rea
         telepathy_core::internal::call::slot::CallSlotState::Idle,
         "runtime-2: the slot must be Idle once the prepared switch and the cancelled join are gone"
     );
+}
+
+/// The operating system can give the port from before the restart to anyone. A peer sends its
+/// first packet to every address it finds, and follows whoever answers first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_that_looks_the_app_up_after_a_restart_finds_only_its_new_address() {
+    init_test_tracing();
+    let key = SecretKey::generate();
+    let app_id = key.public();
+    let app = mock_handle(ManagerLifecycle::Restartable);
+    app.set_identity(&key.to_bytes(), Vec::new(), Vec::new())
+        .await
+        .unwrap();
+    app.start_manager_and_wait().await.unwrap();
+    let addresses = || {
+        let found = shared_address_lookup().get_endpoint_info(app_id).unwrap();
+        found.ip_addrs().copied().collect::<Vec<_>>()
+    };
+    let before = addresses();
+    app.restart_manager().await.unwrap();
+
+    let stranger = Endpoint::builder(presets::Minimal)
+        .alpns(vec![SESSION_ALPN.to_vec()])
+        .relay_mode(RelayMode::Disabled)
+        .clear_ip_transports()
+        .bind_addr(before[0])
+        .unwrap()
+        .bind()
+        .await
+        .unwrap();
+    let answering = tokio::spawn(async move {
+        while let Some(incoming) = stranger.accept().await {
+            _ = incoming.accept().unwrap().await;
+        }
+    });
+    let peer = bind_scripted_peer(shared_relay_map(), SecretKey::generate()).await;
+    let connected = timeout(TEST_TIMEOUT, peer.connect(app_id, SESSION_ALPN)).await;
+
+    let after = addresses();
+    answering.abort();
+    app.shutdown().await;
+    connected.expect("the peer follows the stranger").unwrap();
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_ne!(after, before);
 }

@@ -48,9 +48,10 @@ impl RuntimeIntent {
         };
 
         // Register this endpoint's own `addr()` (relay URL + direct addrs) into
-        // the configured lookup so peers sharing it can resolve this endpoint.
+        // the configured lookup so peers sharing it can resolve this endpoint. It replaces
+        // the address of the endpoint before a restart, whose port anyone can have now.
         if let Some(shared_lookup) = self.network_config.snapshot().address_lookup {
-            shared_lookup.add_endpoint_info(endpoint.addr());
+            shared_lookup.set_endpoint_info(endpoint.addr());
         }
 
         let online = select! {

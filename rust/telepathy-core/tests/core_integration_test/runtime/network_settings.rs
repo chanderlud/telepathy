@@ -2,7 +2,7 @@
 
 use crate::common::{
     CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE, ManagerLifecycle, build_client_with,
-    init_test_tracing, shared_relay_map,
+    init_test_tracing, loopback, shared_relay_map,
 };
 use iroh::SecretKey;
 use std::sync::{Arc, Barrier};
@@ -38,7 +38,7 @@ async fn client(lifecycle: ManagerLifecycle) -> Client {
 /// A UDP port on loopback that nothing used a moment ago. Every client already binds
 /// loopback, so a change of settings varies the port.
 fn free_loopback_port() -> u16 {
-    let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind a loopback port");
+    let socket = std::net::UdpSocket::bind((loopback(), 0)).expect("bind a loopback port");
     socket.local_addr().expect("the bound address").port()
 }
 

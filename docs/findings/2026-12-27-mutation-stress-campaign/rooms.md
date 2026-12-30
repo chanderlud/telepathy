@@ -45,6 +45,7 @@ Base: `origin/master` a485f97b. Branch: `codex/msc-rooms`. Scope: `internal/room
 | MS-ROOMS-26 | Flaky test | Low | Fixed | A test of a cancelled join waits for a status that another one can overtake |
 | MS-ROOMS-27 | Bug | Medium | Fixed | A member that gives up before the answer to its offer arrives stays on the list and cannot join again |
 | MS-ROOMS-28 | Bug | Medium | Open | Over the public relay the sound of a room arrives later and later |
+| MS-ROOMS-29 | Flaky test | Low | Fixed | A peer dials a port that the app had before a restart, and another test answers there |
 
 ### MS-ROOMS-01: a room published between two manager lifetimes holds shutdown forever
 
@@ -525,6 +526,53 @@ read, and no other relay was tried.
 
 **Not covered.** Peers with a direct path, a relay without a limit, and more than two members.
 
+### MS-ROOMS-29: a stranger on the port from before a restart
+
+**What was seen.** `a_second_restart_repeats_a_hang_up_of_the_second_iteration` failed once in 3,940 test
+runs. After the second restart the scripted peer did not connect within 15 seconds. The manager logged one
+handshake that timed out and two packets with "authentication failed".
+
+**Mechanism.** Each restart binds a new port. iroh sends the first packet of a connection to every address
+it knows for the peer, and noq takes over the connection ID of the server that answers first. If a server
+of someone else has the old port and is first, the client follows it. The key of that server is wrong, so
+the attempt fails, or it hangs. The app got the first packet too, so its handshake waits for the rest. What
+the client then sends to the app carries the ID of the other server, and the app cannot decrypt it.
+
+**Who remembers the old port.**
+
+- The address lookup that the tests share. `setup_endpoint` added the new address to the old ones.
+- The iroh endpoint of the peer, for 60 seconds after its last use.
+
+**Reproduction.** An iroh endpoint with another key was bound to the port that the app had before its
+restart.
+
+| Setup | Connected |
+|---|---|
+| Two plain endpoints, no stranger, or one that never answers | 40 of 40 each |
+| The same, a stranger that accepts connections | 6 of 40, 30 hung and 4 failed |
+| The app after one restart | 0 of 12, 8 hung and 4 failed |
+| The same with only the new address in the lookup | 0 of 12, the peer's endpoint still knew the old one |
+| The same with a new endpoint for the peer as well | 12 of 12 |
+| With both fixes, the stranger on the address of another test process | 12 of 12 |
+
+The hanging attempts left the same lines in the log of the app. That another test had the port in the failed
+run is inferred. The log does not show it. Six tests run at a time on `127.0.0.1`, and each binds several
+ports.
+
+**Fix.**
+
+- `85f01893`: the app replaces its address in the lookup. Only the tests configure such a lookup.
+  `a_peer_that_looks_the_app_up_after_a_restart_finds_only_its_new_address` failed 5 of 5 times without it.
+- `9162b5d7`: each process of the core integration tests uses a loopback address of its own, from its
+  process ID. No other test can get a port there. macOS has only `127.0.0.1`, so there the
+  second cause is left.
+
+**In the app (open).** This is how iroh 1.6.0 and noq 1.6.0 work, so a contact that restarts can meet the
+same if within a minute someone else gets its old address and port and runs a server that speaks this
+protocol. That server cannot pass for the contact, because its key is checked. Read in `open_session` and
+not run: an attempt that fails is repeated up to four times. One that hangs until QUIC gives it up is not,
+and the contact then shows as offline until it is started again or connects itself. A room dials it again.
+
 ## Older findings assessed again
 
 | Finding | Verdict |
@@ -785,6 +833,10 @@ nobody in it, as it also does after its last member has left.
 | All integration tests | 411 of 411, 193 s |
 | The new integration tests, `--stress-count 10` | 10 of 10 rounds of 6 tests, 109 s |
 | Unit tests of the room controller, the room join and the manager iteration, `--stress-count 10` | 10 of 10 rounds of 24 tests, 5 s |
+| After MS-ROOMS-29, with retries off: main suite | 786 of 786, 32 s |
+| All integration tests | 461 of 461, 210 s |
+| All integration tests, `--stress-count 3` | 3 of 3 rounds of 461 tests |
+| The tests of the runtime, of restarts and of `session::admission::`, `--stress-count 10`, before the rebase | 10 of 10 rounds of 61 tests, 342 s |
 | Random directory histories, 120 steps each with three peers | 3,000 and 60,000 histories without a missed wake-up or a session left running. With one wake-up removed the probe failed at history 7 |
 | Random scheduler histories, 400 steps each with up to 24 members, before 32018751 | 20,000 histories with 1.6 million dials, 535 s. No member starved and the limit on dials held |
 | The same with the final scheduler, seeds 11 to 14 | 4 runs of 5,000 histories, 190 s each, all passed |
