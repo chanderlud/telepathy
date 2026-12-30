@@ -16,16 +16,17 @@ The machine is Linux. In the first pass it blocked user namespaces for its users
 system tests ran through `system-tests/run-privileged.sh` and `run-in-user-namespace.sh`
 was only read. Since the restart of 2026-12-28 its users can make namespaces. The second
 pass ran that launcher, its tests and the mutants of the harness as the normal user.
-Nothing for iOS, macOS or Windows was built or run. Android was built and run on 2026-12-29 and
-2026-12-30 in an emulator, and no phone was used.
+Nothing for Windows was built or run, and iOS and macOS only for the last part. Android was
+built and run on 2026-12-29 and 2026-12-30 in an emulator, and no phone was used.
 
-The record has six parts. The sections up to [Second pass](#second-pass) describe the
+The record has seven parts. The sections up to [Second pass](#second-pass) describe the
 first pass at `f5002e63`. They are kept as written, apart from the status of a finding
 that a later part closed. [After the merge](#after-the-merge) answers two reviews of the
 merged campaign code, and [After the coverage run](#after-the-coverage-run) tests the
 commands of the CLI that no test sent. [On an Android emulator](#on-an-android-emulator)
-runs the app there, and [Android after #220](#android-after-220) runs it again with #220 merged.
-The table of findings covers all six.
+runs the app there, [Android after #220](#android-after-220) runs it again with #220 merged,
+and [After encrypted contact lookups](#after-encrypted-contact-lookups) covers the rest of #220
+with a run on macOS and iOS. The table of findings covers all seven.
 
 ## Findings
 
@@ -87,6 +88,9 @@ The table of findings covers all six.
 | MS-TOOLING-54 | Missing test | - | `telepathy-cli` `runner.rs` | Nine audio commands are sent by no test, and `set_muted` and `stop_session` by none that checks what they do | Added |
 | MS-TOOLING-55 | Bug | High | `android/app/src/main`, `lib/app.dart` | On Android 16 a call or room ends about 40 seconds after the app leaves the front | Open in [#195](https://github.com/chanderlud/telepathy/issues/195) |
 | MS-TOOLING-56 | Bug | Medium | `android/app/src/main/AndroidManifest.xml` | A change of the system's font weight recreates the activity and ends a call | Fixed |
+| MS-TOOLING-80 | Missing test | - | `system-tests/tests` | No system test shows that a contact is looked up on the PKARR server alone | Added |
+| MS-TOOLING-81 | Cleanup | - | `system-tests/`, skill, `CONTRIBUTING.md` | An attribute and the wording of the DNS path were left | Removed |
+| MS-TOOLING-82 | Docs | Low | `docs/CLI.md`, `PRIVACY.md` | Neither says what the end of DNS lookups does to removed options, to older versions and to servers of one's own | Fixed. The effective date is open |
 
 Solution notes:
 [command lines](../../solutions/runtime-errors/cli-command-lines-read-the-wrong-way-2026-12-27.md) (01, 02, 03, 05, 21, 32),
@@ -1751,6 +1755,7 @@ picture.
   such an error goes on Android was not followed up.
 - The toast for waiting files covers the mute, deafen and settings buttons for its six seconds, and the
   settings menu of a phone stays open over the page after a section is chosen. Both were left as they are.
+
 ## Android after #220
 
 Run on 2026-12-30 on `codex/msc-ui`, after #220 was merged into the campaign in `96d9b0e4`. The device was an
@@ -1898,3 +1903,138 @@ The question for notifications appeared at the first call and was allowed.
   and not run.
 - An activity that Android destroys during a call for a reason other than a change of configuration.
 - A call that rings while the app is behind another one. That is still open in #195.
+
+## After encrypted contact lookups
+
+`96d9b0e4` brought #220 (`86808136`) into the campaign. The app and the CLI look a contact up on a
+PKARR server over HTTPS and send no Peer ID in DNS, and public servers need HTTPS. This part
+covers what that changed in `system-tests/`, in the docs, and on macOS and iOS.
+
+### MS-TOOLING-80: no system test showed how a contact is looked up
+
+**What was missing.** The harness of #220 dropped its DNS server and its test of the DNS port. The
+scenarios then found contacts over PKARR, and would have found them as well with a DNS lookup
+beside it. The unit tests of the endpoint watch one DNS server that they configure.
+
+**Test.** `test_a_contact_is_looked_up_on_the_pkarr_server_alone` in `test_peer_lookup.py`
+(`3496ec3f`) records every packet in the network namespace of a client while it starts and opens a
+session. `harness/capture.py` reads them from an `AF_PACKET` socket and fails if the kernel dropped
+one.
+
+| Case | Expected |
+|---|---|
+| The contact has published | A `GET` for its record on the PKARR server, and the session connects |
+| The contact has never published | The same `GET`, and the session ends `Inactive` |
+| The PKARR server does not answer | Only that server is tried, and the session ends `Inactive` |
+
+In each case no packet to another address than the PKARR server and the relay has one of the two
+Peer IDs in it, as bytes, hex, z-base-32 or base32, and nothing goes to port 53. The test sends one
+DNS query with the Peer ID itself and expects to find exactly that one, so a capture that sees
+nothing fails.
+
+**Checked.** With `DnsAddressLookup::n0_dns()` added to `endpoint_builder`, all three cases fail with
+queries to `1.1.1.1:53`.
+
+### MS-TOOLING-81: what was left of the DNS path
+
+- `test_ordering.py` still set `_gateway_ips`, an attribute the topology no longer has. Removed.
+- `100.64.0.1`, `192.0.2.2` and the DNS options of the CLI are gone from the harness.
+- The skill for the system tests, `CONTRIBUTING.md` and `browser-tests.yml` spoke of a DNS server.
+  They now say PKARR (`77385a7a`).
+- `dns/config.dev.toml` keeps its `[dns]` section, and port 5300 stays taken during a run. Without
+  the section `iroh-dns-server` 1.7.0 ends with "missing field \`dns\`". `docs/SYSTEM-TESTS.md` says so.
+
+**The alias `192.168.253.1/32` on `lo`.** `run-privileged.sh` removes it when it ends and on SIGINT
+and SIGTERM, which its tests check with stand-ins for `ip` and `sudo`. A wrapper killed with SIGKILL
+leaves it. The next run sets it with `ip addr replace`, which accepts an address that is there, and
+removes it at its end. Under `run-in-user-namespace.sh` it goes with the namespace. This is read from
+the scripts and their tests, because the privileged wrapper did not run here.
+
+### MS-TOOLING-82: the docs and the merged code
+
+| Document | Was | Now |
+|---|---|---|
+| `docs/CLI.md` | Nothing about the removed options | `--dns-endpoint` and `--dns-origin-domain` fail at startup with "unknown argument". `TELEPATHY_DNS_ENDPOINT` and `TELEPATHY_DNS_ORIGIN_DOMAIN` are ignored without a message |
+| `PRIVACY.md` | Installed apps up to 2.11.0 look Peer IDs up over DNS, which "Older versions" left out. Nothing about an upgrade with servers of one's own, or about a contact's relay | All three are said. The text assumes the fixes for GLM-220-01 and 02, which are on another branch |
+| `encrypted-peer-discovery-2026-12-29.md` | Nothing about an upgrade | A section on upgrades, and the new system test |
+| `docs/SYSTEM-TESTS.md` | No word on the lookup test, and old counts | Both |
+| `docs/BROWSER-TESTS.md` | Matches the code | Unchanged |
+
+The rest of `docs/CLI.md` was tried on the binary with ten URLs for each option. Private and loopback
+addresses and `localhost` start over http. A public name, `foo.localhost`, `169.254.1.1`,
+`100.64.0.1` and `[fe80::1]` are refused.
+
+**For the owners.**
+
+- The policy has changed since its effective date of December 27, 2026, which is also
+  `Terms.privacyVersion`. While both stay, no user gets the notice of a changed policy.
+- A CLI that is set up with `TELEPATHY_DNS_ENDPOINT` alone now asks n0's server and does not say so.
+
+### On macOS and iOS
+
+The merged code (`3496ec3f`) as debug builds, on macOS and in an iOS 27.3 Simulator (iPhone 17). The
+contacts were two CLIs on the same Mac. The PKARR server was a small one on `127.0.0.1` that prints
+each request. The apps had a driver, macOS was not asked for the microphone, and the tone that
+members of the room heard came from the build. All calls ran over n0's relay.
+
+| Check | macOS | iOS |
+|---|---|---|
+| Start with the settings of 2.11: custom DNS, http relays, an http PKARR server | Terms, then "Network Settings Changed" with both parts. The app is online with the default servers | The same |
+| Review Settings | Opens Networking with the old addresses and an error at each | The same |
+| Relays off, a local PKARR address, Save | "Settings saved", and the app publishes there at once | The same |
+| The next start | No notice, and the saved settings are in use | The same |
+| The DNS keys | Removed after the notice | The same |
+| A contact is added | One `GET` for its record, then connected | The same |
+| Calls in both directions, ended by each side | 4 of 4, the app is active 0.34 to 0.39 s after the answer | 4 of 4, 0.35 to 0.74 s |
+| A room of three, with one member that leaves and comes back | 3/3, 2/3, 3/3. Both heard the app in every reading | The same |
+| The default servers | Not tried with a contact | Both contacts connect, and the local server gets no request |
+
+**A trap.** `xcrun simctl spawn UDID defaults write` writes outside the container of the app. The app
+reads such a value and cannot remove it, so the DNS notice came back at the next start. With the old
+settings in the container it did not.
+
+**Limits.** No packet was captured on the Mac, so the requests of the PKARR server are the only view of
+the lookup there. SSH on that Mac allows no port forwarding, so the server and the contacts ran on it.
+No iPhone was used, and macOS kept its profile only until the app quit, because the build is unsigned.
+
+### Mutants of the changed harness
+
+Each file was mutated in copies of the tree, without root. Strings inside f-strings were mutated too,
+because the addresses are built that way. A timeout counts as killed.
+
+| File | Lines | Mutants | Killed | Left |
+|---|---|---|---|---|
+| `harness/discovery.py` | all | 40 | 23 | 17 |
+| `harness/topology.py` | 30-45, 155-180 | 29 | 26 | 3 |
+| `harness/process.py` | 82-91, 142-153 | 22 | 20 | 2 |
+| `conftest.py` | 270-290 | 9 | 9 | 0 |
+| `harness/namespace_runner.py` | 428-444, 494-503 | 28 | 24 | 4 |
+| `harness/capture.py` | all | 153 | 135 | 18 |
+
+What is left in the first five files changes nothing a run can tell: type hints, `frozen` and `slots`,
+the pause between two probes, the words of a message, the closing of a connection, lists that are
+empty anyway, and the path of a probe, for which any answer below 500 counts.
+
+In `capture.py`, 65 of the 135 were killed by `test_peer_lookup.py` in the namespace and the rest by
+`test_capture.py`. Two of the packets in `test_capture.py` were too simple for that at first: their
+hardware addresses were zero and nothing followed the ports (`b8194cd4`). The 18 left are sizes of buffers,
+type hints, the words of a message, two forms of the same loop, and the cleanup of a capture that does
+not start or is left before its end, which no test reaches.
+
+`browser/` was read and not mutated. #220 changed only addresses and the DNS option there.
+
+### Checks after encrypted contact lookups
+
+As the normal user, with one iteration and `-p no:rerunfailures`.
+
+| Check | Result |
+|---|---|
+| All system tests through `run-in-user-namespace.sh`, eight workers | 316 passed, 51 skipped in 98 s. The skipped ones test the two launchers |
+| The tests of the harness and the launchers outside the namespace | 268 passed, 4 skipped |
+| `test_network.py` as the root of a namespace of its own | 6 passed |
+
+The second run also took in `test_blocking.py` and `test_teardown_scenarios.py`. Their eight tests need
+the namespace and could not be set up there. They passed in the first run.
+
+The browser tests did not run, because their fixtures were not touched. `run-privileged.sh` did not run,
+because it needs root. No Rust or Dart code changed.

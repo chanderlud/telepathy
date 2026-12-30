@@ -15,6 +15,10 @@ Both paths preserve nested client namespaces, veth pairs, forwarding rules,
 reachability probes, and `tc netem`. Both generate per-run relay certificates
 outside the checkout, capture Compose logs, and tear Compose down.
 
+`test_peer_lookup.py` records every packet of a client while it looks up a contact. It
+fails if the client asks a DNS server, or if a packet to anything but the relay and the
+PKARR server contains a Peer ID.
+
 Browser end-to-end tests share this Compose stack; see
 [BROWSER-TESTS.md](BROWSER-TESTS.md).
 
@@ -205,10 +209,11 @@ artifacts until investigation ends.
 On this branch, the real local unprivileged path completed:
 
 - smoke: `4 passed in 3.69s`
-- full suite: `624 passed, 8 skipped in 210.07s`
+- full suite, one iteration with 8 workers: `316 passed, 51 skipped in 98.25s`
 
-The eight skips are the privileged-wrapper fake tests, which do not apply when the
-suite itself is already running as mapped root inside the local user namespace.
+The skips are the tests of the two launchers, which refuse to start as root. The suite
+itself runs as mapped root inside the local user namespace. Run `test_namespace_runner.py`
+and `test_user_namespace.py` without the launcher to include them.
 Compose teardown was verified after the run. GitHub Actions then validated the
 privileged entrypoint: all three PR sweeps passed, and full CI and Smoke reached
 success.
@@ -221,5 +226,6 @@ success.
   printed run directory. Do not replace it with host networking in local mode.
 - Compose startup failure: inspect `relay.log` and `dns.log`; check fixed ports
   `3340`, `3478`, `5300`, and `8080` and whether another run holds the lock.
+  `iroh-dns-server` needs its DNS port even though no test uses it.
 - Namespace forwarding failure: inspect live topology snapshots before cleanup;
   preserve `cleanup.json` semantics.
