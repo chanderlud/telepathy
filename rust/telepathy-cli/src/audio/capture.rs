@@ -17,7 +17,7 @@ const CAPTURE_CAPACITY: usize = 512;
 /// Opens the devices it lists and no other, as a host with real devices does, so that
 /// the device a command chose shows.
 #[derive(Debug, Clone)]
-pub(super) struct TestAudioHost(MockAudioHost<SequencedInput, CapturingOutput>);
+pub struct TestAudioHost(MockAudioHost<SequencedInput, CapturingOutput>);
 
 impl TestAudioHost {
     fn listed(&self, direction: DeviceDirection, id: Option<&str>) -> Result<(), DeviceError> {
@@ -73,7 +73,7 @@ impl AudioHost for TestAudioHost {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct FrameCapture {
+pub struct FrameCapture {
     indices: Arc<Mutex<VecDeque<usize>>>,
 }
 
@@ -86,7 +86,7 @@ impl FrameCapture {
         indices.push_back(index);
     }
 
-    pub(super) fn drain(&self) -> Vec<usize> {
+    pub fn drain(&self) -> Vec<usize> {
         self.indices.lock().unwrap().drain(..).collect()
     }
 }
@@ -100,7 +100,7 @@ impl Default for FrameCapture {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct SequencedInput {
+pub struct SequencedInput {
     counter: Arc<AtomicUsize>,
 }
 
@@ -125,7 +125,7 @@ impl AudioInput for SequencedInput {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct CapturingOutput {
+pub struct CapturingOutput {
     capture: FrameCapture,
 }
 
@@ -147,7 +147,7 @@ impl AudioOutput for CapturingOutput {
     }
 }
 
-pub(super) fn host() -> (TestAudioHost, FrameCapture) {
+pub fn host() -> (TestAudioHost, FrameCapture) {
     let capture = FrameCapture::default();
     let host = TestAudioHost(MockAudioHost::new(
         SequencedInput::new(),

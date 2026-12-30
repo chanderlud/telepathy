@@ -1,15 +1,10 @@
 //! Frontend stalls for system tests, described in docs/CLI.md. An armed stall parks
 //! every matching callback or audio host call until it is released.
 
-use crate::events::Event;
+use crate::protocol::Event;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use telepathy_audio::devices::{AudioDeviceList, AudioHost, DeviceError};
-#[cfg(not(target_family = "wasm"))]
-use telepathy_audio::internal::traits::AudioInput;
-use telepathy_audio::internal::traits::AudioOutput;
-use telepathy_audio::io::StreamErrorCallback;
 use telepathy_core::types::Contact;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
@@ -174,50 +169,6 @@ impl Stalls {
     }
 }
 
-#[derive(Clone)]
-pub struct StallingAudioHost<H> {
-    inner: H,
-    stalls: Stalls,
-}
-
-impl<H> StallingAudioHost<H> {
-    pub fn new(inner: H, stalls: Stalls) -> Self {
-        Self { inner, stalls }
-    }
-}
-
-impl<H: AudioHost> AudioHost for StallingAudioHost<H> {
-    type InputStream = H::InputStream;
-    type OutputStream = H::OutputStream;
-
-    fn list_all_devices(&self) -> Result<AudioDeviceList, DeviceError> {
-        self.inner.list_all_devices()
-    }
-
-    fn input_sample_rate(&self, device_id: Option<&str>) -> Result<u32, DeviceError> {
-        self.stalls.hold_blocking(StallKind::AudioInputSampleRate);
-        self.inner.input_sample_rate(device_id)
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    fn open_input(
-        &self,
-        device_id: Option<&str>,
-        error_callback: Option<StreamErrorCallback>,
-    ) -> Result<(impl AudioInput + Send + 'static, u32, Self::InputStream), DeviceError> {
-        self.stalls.hold_blocking(StallKind::AudioInputOpen);
-        self.inner.open_input(device_id, error_callback)
-    }
-
-    fn open_output(
-        &self,
-        device_id: Option<&str>,
-        error_callback: Option<StreamErrorCallback>,
-    ) -> Result<(impl AudioOutput + Send + 'static, u32, Self::OutputStream), DeviceError> {
-        self.inner.open_output(device_id, error_callback)
-    }
-}
-
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -228,12 +179,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use super::*;
     use std::time::Duration;
-    use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
     use tokio::time::timeout;
 
     // Real iroh peer ids captured from system-test transcripts.
     const BOB_PEER: &str = "5a1f11ff1b2d254f0da4a8902b93356f5cea041fdd89c662adb9ccdb3e66e01b";
+
     const CAROL_PEER: &str = "d51fd0c05f26fa8c107bd70ca8c530a20bf549350a4c214776e8cc941d194fba";
 
     fn contact(id: &str, peer: &str) -> Contact {
@@ -345,27 +296,6 @@ mod tests {
             releaser.join().expect("the releaser ran"),
             (StallKind::AudioInputSampleRate, None)
         );
-    }
-
-    #[test]
-    fn stalling_host_passes_on_what_the_host_it_wraps_reports() {
-        let (stalls, mut events) = stalls();
-        let host = StallingAudioHost::new(
-            MockAudioHost::new(MockAudioInput::default(), 44_100, MockAudioOutput, 96_000),
-            stalls,
-        );
-
-        assert_eq!(host.input_sample_rate(None).expect("a rate"), 44_100);
-        let (_, input_rate, ()) = host.open_input(None, None).expect("an input");
-        assert_eq!(input_rate, 44_100);
-        let (_, output_rate, ()) = host.open_output(None, None).expect("an output");
-        assert_eq!(output_rate, 96_000);
-        let devices = host.list_all_devices().expect("devices");
-        assert_eq!(
-            (devices.input_devices.len(), devices.output_devices.len()),
-            (1, 1)
-        );
-        assert!(events.try_recv().is_err(), "nothing parks without a stall");
     }
 
     #[test]

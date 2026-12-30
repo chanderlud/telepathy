@@ -1,7 +1,7 @@
-use super::{MAX_PARSE_LINE_LEN, send_ack_ok, spawn_event_forwarder, truncate_line};
-use crate::callbacks::Hub;
-use crate::events::Event;
-use crate::output::OutputLine;
+use super::dispatcher::{MAX_PARSE_LINE_LEN, truncate_line};
+use super::replies::{send_ack_ok, spawn_event_forwarder};
+use crate::frontend::Hub;
+use crate::protocol::{Event, OutputLine};
 use serde_json::{Value, json};
 use std::time::Duration;
 use telepathy_core::types::{

@@ -14,7 +14,7 @@ resolution_type: code_fix
 related_components:
   - rust/telepathy-core/src/internal/media/controls.rs
   - rust/telepathy-audio/src/internal/utils.rs
-  - rust/telepathy-audio/src/player.rs
+  - rust/telepathy-audio/src/player/mod.rs
 tags: [audio, volume, decibel, nan, infinity, validation]
 ---
 

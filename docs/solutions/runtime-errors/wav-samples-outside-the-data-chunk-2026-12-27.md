@@ -12,7 +12,7 @@ symptoms:
 root_cause: missing_validation
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-audio/src/player.rs
+  - rust/telepathy-audio/src/player/wav.rs
 tags: [audio, wav, riff, ringtone, parser]
 ---
 
