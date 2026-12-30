@@ -200,7 +200,6 @@ def test_debug_artifact_payload_keeps_the_network_and_every_actor(
 
     topology = TopologyManager()
     topology.client_namespaces = ["ns-0-cli-0"]
-    topology._gateway_ips = {"ns-0-cli-0": "100.80.0.1"}
     no_report = SimpleNamespace(longreprtext="")
 
     def payload(failed: bool = True, **fixtures: object) -> dict:
