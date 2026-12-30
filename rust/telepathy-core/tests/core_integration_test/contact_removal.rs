@@ -1,6 +1,5 @@
 //! Removing a contact retires only that contact, through a token per peer.
-use crate::common::*;
-use crate::signals::Gate;
+use crate::harness::*;
 use iroh::SecretKey;
 use std::future::{Future, poll_fn};
 use std::sync::{Arc, Mutex};

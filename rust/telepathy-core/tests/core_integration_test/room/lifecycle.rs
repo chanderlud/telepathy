@@ -1,21 +1,19 @@
-use crate::common::{
+use crate::harness::{
     CallbackCapturingAudioHost, CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE,
-    DeviceSelectionOperation, DeviceSelectionProbe, InputSampleRateGate, MOCK_DEVICE_ID,
-    ManagerLifecycle, OutputOpenGate, PendingAcceptProbe, RoomEventKind, StreamErrorProbe,
-    TwoClientShutdownGuard, assert_call_slot_idle, assert_room_event_sequence,
-    assert_room_rejoin_sequence, assert_slot_remains_outside_direct_call_states, build_client,
+    DeviceSelectionOperation, DeviceSelectionProbe, Gate, InputSampleRateGate, MOCK_DEVICE_ID,
+    ManagerLifecycle, OutputOpenGate, PendingAcceptProbe, RoomEventKind, ScriptedControl,
+    ScriptedFrame, ScriptedPeer, StreamErrorProbe, TwoClientShutdownGuard, assert_call_slot_idle,
+    assert_room_event_sequence, assert_room_rejoin_sequence,
+    assert_slot_remains_outside_direct_call_states, bind_scripted_peer, build_client,
     build_client_with, build_client_with_accept_probe, call_state_snapshot, init_test_tracing,
-    log_lines_containing, room_join_count, room_leave_count, shared_address_lookup,
-    shared_relay_map, simulated_stream_error, sorted_room_members, wait_for_call_ended_contains,
-    wait_for_connected, wait_for_initial_sessions, wait_for_log_line, wait_for_log_line_count,
-    wait_for_no_extra_room_leave, wait_for_room_join_count, wait_for_room_leave_count,
-    wait_for_sessions, wait_for_slot_idle, wait_for_slot_room_call, wait_for_stable_session_pair,
+    log_lines_containing, open_scripted_session_with, room_join_count, room_leave_count,
+    shared_address_lookup, shared_relay_map, simulated_stream_error, sorted_room_members,
+    wait_for_call_ended_contains, wait_for_connected, wait_for_initial_sessions, wait_for_log_line,
+    wait_for_log_line_count, wait_for_no_extra_room_leave, wait_for_room_join_count,
+    wait_for_room_leave_count, wait_for_sessions, wait_for_slot_idle, wait_for_slot_room_call,
+    wait_for_stable_session_pair,
 };
-use crate::signals::Gate;
 
-use crate::scripted_peer::{
-    ScriptedControl, ScriptedFrame, ScriptedPeer, bind_scripted_peer, open_scripted_session_with,
-};
 use futures_util::{SinkExt, StreamExt};
 use iroh::{EndpointAddr, PublicKey, SecretKey};
 use speedy::{Readable, Writable};
@@ -838,8 +836,8 @@ async fn room_input_task_panic_clears_ownership_and_notifies_once() {
     init_test_tracing();
     let call_states = Arc::new(Mutex::new(Vec::new()));
     let host = CallbackCapturingAudioHost::new(
-        crate::common::StreamErrorProbe::new(),
-        crate::common::StreamErrorProbe::new(),
+        crate::harness::StreamErrorProbe::new(),
+        crate::harness::StreamErrorProbe::new(),
     );
     let client = build_client(
         shared_relay_map(),

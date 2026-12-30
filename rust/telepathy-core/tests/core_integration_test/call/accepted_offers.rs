@@ -3,20 +3,17 @@
 //! reports its end once, and never after the local user hung up. The caller is scripted,
 //! because the app never repeats an offer id or reports a lost session it still has.
 
-use crate::common::{
+use crate::harness::{
     CallbackCapturingAudioHost, CallbackSpec, ClientHarness, DeviceSelectionOperation,
-    DeviceSelectionProbe, InputSampleRateGate, MOCK_DEVICE_ID, ManagerLifecycle, OutputOpenGate,
-    PendingAcceptProbe, STALE_INPUT_DEVICE_ID, StreamErrorProbe, build_client_with,
-    call_state_snapshot, init_test_tracing, log_lines_containing, observe, room_leave_count,
-    shared_relay_map, simulated_stream_error, wait_for_connected, wait_for_log_line,
-    wait_for_log_line_count, wait_for_room_join_count, wait_for_room_leave_count,
+    DeviceSelectionProbe, Gate, InputSampleRateGate, MOCK_DEVICE_ID, ManagerLifecycle,
+    OutputOpenGate, PendingAcceptProbe, STALE_INPUT_DEVICE_ID, ScriptedControl, ScriptedRecv,
+    ScriptedRejectReason, ScriptedSend, StreamErrorProbe, bind_scripted_peer, build_client_with,
+    call_state_snapshot, init_test_tracing, log_lines_containing, observe, open_scripted_session,
+    open_scripted_session_with, read_scripted_control, read_scripted_control_within,
+    room_leave_count, send_scripted_control, shared_relay_map, simulated_stream_error,
+    wait_for_connected, wait_for_log_line, wait_for_log_line_count, wait_for_room_join_count,
+    wait_for_room_leave_count, write_without_pause,
 };
-use crate::scripted_peer::{
-    ScriptedControl, ScriptedRecv, ScriptedRejectReason, ScriptedSend, bind_scripted_peer,
-    open_scripted_session, open_scripted_session_with, read_scripted_control,
-    read_scripted_control_within, send_scripted_control, write_without_pause,
-};
-use crate::signals::Gate;
 use iroh::endpoint::Connection;
 use iroh::{Endpoint, PublicKey, SecretKey};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};

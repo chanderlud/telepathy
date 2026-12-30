@@ -1,6 +1,6 @@
 //! A hang-up reaches the peer whatever happens to the connection that should carry it.
 
-use crate::common::{
+use crate::harness::{
     CallbackSpec, DEFAULT_SAMPLE_RATE, ManagerLifecycle, PendingAcceptProbe, build_client_with,
     init_test_tracing, shared_relay_map, wait_for_initial_sessions,
 };

@@ -5,7 +5,7 @@
 //! [ScriptedControl] must keep the wire layout of `ProtocolMessage`. Speedy encodes a
 //! `u32` tag and then the fields in order, so nested structs can be flattened.
 
-use crate::common;
+use crate::harness;
 use futures_util::{SinkExt, StreamExt};
 use iroh::endpoint::{
     ConnectOptions, Connection, QuicTransportConfig, RecvStream, SendStream, VarInt, presets,
@@ -18,27 +18,36 @@ use tokio::time::timeout;
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 
 /// The session protocol identifier (`ALPN` in `internal.rs`).
-pub(super) const SESSION_ALPN: &[u8] = b"telepathy/session/3";
+pub(crate) const SESSION_ALPN: &[u8] = b"telepathy/session/3";
 
 const CONTROL_KEEP_ALIVE: u32 = 6;
+
 const CONTROL_HELLO: u32 = 0;
+
 const CONTROL_HELLO_ACK: u32 = 1;
+
 const CONTROL_GOODBYE: u32 = 4;
+
 const CONTROL_CHAT: u32 = 5;
+
 /// `GoodbyeReason::None`, the reason of a plain hang-up.
 const GOODBYE_NONE: u32 = 3;
+
 /// The tag of an audio keep-alive and the next sequence number.
 const AUDIO_KEEP_ALIVE_LENGTH: usize = 5;
+
 /// Larger than the session frame limit, so a scripted peer can read any frame.
 const MAX_FRAME_LENGTH: usize = 16 * 1024 * 1024;
+
 const READ_BOUND: Duration = Duration::from_secs(15);
 
-pub(super) type ScriptedSend = FramedWrite<SendStream, LengthDelimitedCodec>;
-pub(super) type ScriptedRecv = FramedRead<RecvStream, LengthDelimitedCodec>;
+pub(crate) type ScriptedSend = FramedWrite<SendStream, LengthDelimitedCodec>;
+
+pub(crate) type ScriptedRecv = FramedRead<RecvStream, LengthDelimitedCodec>;
 
 /// Why a callee rejected an offer (`RejectReason`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Readable, Writable)]
-pub(super) enum ScriptedRejectReason {
+pub(crate) enum ScriptedRejectReason {
     #[speedy(tag = 0)]
     Declined,
     #[speedy(tag = 1)]
@@ -46,13 +55,13 @@ pub(super) enum ScriptedRejectReason {
 }
 
 #[derive(Clone, Debug, PartialEq, Readable, Writable)]
-pub(super) struct ScriptedAttachment {
-    pub(super) name: String,
-    pub(super) data: Vec<u8>,
+pub(crate) struct ScriptedAttachment {
+    pub(crate) name: String,
+    pub(crate) data: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Readable, Writable)]
-pub(super) enum ScriptedControl {
+pub(crate) enum ScriptedControl {
     #[speedy(tag = 0)]
     Hello {
         ringtone: Option<Vec<u8>>,
@@ -101,7 +110,7 @@ pub(super) enum ScriptedControl {
 }
 
 impl ScriptedControl {
-    pub(super) fn hello(offer_id: u64) -> Self {
+    pub(crate) fn hello(offer_id: u64) -> Self {
         Self::Hello {
             ringtone: None,
             sample_rate: 48_000,
@@ -113,7 +122,7 @@ impl ScriptedControl {
         }
     }
 
-    pub(super) fn hello_ack(offer_id: u64) -> Self {
+    pub(crate) fn hello_ack(offer_id: u64) -> Self {
         Self::HelloAck {
             sample_rate: 48_000,
             codec_enabled: true,
@@ -125,7 +134,7 @@ impl ScriptedControl {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum ScriptedFrame {
+pub(crate) enum ScriptedFrame {
     Hello,
     HelloAck,
     Goodbye,
@@ -133,7 +142,7 @@ pub(super) enum ScriptedFrame {
     Other(u32),
 }
 
-pub(super) struct ScriptedPeer {
+pub(crate) struct ScriptedPeer {
     _endpoint: Endpoint,
     connection: Connection,
     send: ScriptedSend,
@@ -143,7 +152,7 @@ pub(super) struct ScriptedPeer {
 }
 
 impl ScriptedPeer {
-    pub(super) async fn dial(
+    pub(crate) async fn dial(
         relays: &RelayMap,
         key: SecretKey,
         peer: impl Into<EndpointAddr>,
@@ -160,7 +169,7 @@ impl ScriptedPeer {
     }
 
     /// Reads the next control frame, skipping keep-alives.
-    pub(super) async fn next_frame(&mut self) -> ScriptedFrame {
+    pub(crate) async fn next_frame(&mut self) -> ScriptedFrame {
         timeout(READ_BOUND, async {
             loop {
                 let frame = self
@@ -199,11 +208,11 @@ impl ScriptedPeer {
     }
 
     /// Reads the next control message other than `KeepAlive`, with all its fields.
-    pub(super) async fn next_control(&mut self) -> ScriptedControl {
+    pub(crate) async fn next_control(&mut self) -> ScriptedControl {
         read_scripted_control(&mut self.recv).await
     }
 
-    pub(super) async fn accept_call(&mut self) {
+    pub(crate) async fn accept_call(&mut self) {
         assert_eq!(
             self.next_frame().await,
             ScriptedFrame::Hello,
@@ -214,22 +223,22 @@ impl ScriptedPeer {
     }
 
     /// Answers the last offer read with `Busy`.
-    pub(super) async fn refuse_offer_as_busy(&mut self) {
+    pub(crate) async fn refuse_offer_as_busy(&mut self) {
         let offer_id = self.last_offer.expect("an offer was read");
         self.send(ScriptedControl::Busy { offer_id }).await;
     }
 
     /// Withdraws an offer it never made, which a real peer only logs.
-    pub(super) async fn withdraw_unknown_offer(&mut self, offer_id: u64) {
+    pub(crate) async fn withdraw_unknown_offer(&mut self, offer_id: u64) {
         self.send(ScriptedControl::Withdraw { offer_id }).await;
     }
 
-    pub(super) async fn send(&mut self, message: ScriptedControl) {
+    pub(crate) async fn send(&mut self, message: ScriptedControl) {
         send_scripted_control(&mut self.send, message).await;
     }
 
     /// Sends a control frame that no message decodes from.
-    pub(super) async fn send_malformed_frame(&mut self) {
+    pub(crate) async fn send_malformed_frame(&mut self) {
         self.send
             .send(tokio_util::bytes::Bytes::from_static(&[0xff; 4]))
             .await
@@ -237,7 +246,7 @@ impl ScriptedPeer {
     }
 
     /// Sends an audio datagram that is too short to hold a sequence number.
-    pub(super) async fn send_short_datagram(&self) {
+    pub(crate) async fn send_short_datagram(&self) {
         self.connection
             .send_datagram_wait(tokio_util::bytes::Bytes::from_static(&[0; 2]))
             .await
@@ -245,7 +254,7 @@ impl ScriptedPeer {
     }
 
     /// Waits for the next frame of sound, skipping audio keep-alives.
-    pub(super) async fn next_sound(&self) {
+    pub(crate) async fn next_sound(&self) {
         while self
             .connection
             .read_datagram()
@@ -257,14 +266,14 @@ impl ScriptedPeer {
     }
 
     /// Sends the audio keep-alive tag and a sequence floor of zero.
-    pub(super) async fn send_audio_keep_alive(&self) {
+    pub(crate) async fn send_audio_keep_alive(&self) {
         self.connection
             .send_datagram_wait(tokio_util::bytes::Bytes::from_static(&[1, 0, 0, 0, 0]))
             .await
             .expect("send an audio keep-alive");
     }
 
-    pub(super) async fn hang_up(&mut self) {
+    pub(crate) async fn hang_up(&mut self) {
         send_scripted_control(
             &mut self.send,
             ScriptedControl::Goodbye {
@@ -274,7 +283,7 @@ impl ScriptedPeer {
         .await;
     }
 
-    pub(super) fn close(&self) {
+    pub(crate) fn close(&self) {
         self.connection.close(0u32.into(), b"scripted peer done");
     }
 }
@@ -286,7 +295,7 @@ fn codec() -> LengthDelimitedCodec {
         .new_codec()
 }
 
-pub(super) async fn bind_scripted_peer_with_alpn(
+pub(crate) async fn bind_scripted_peer_with_alpn(
     relays: &RelayMap,
     key: SecretKey,
     alpn: &[u8],
@@ -302,30 +311,30 @@ pub(super) async fn bind_scripted_peer_with_alpn(
         .alpns(vec![alpn.to_vec()])
         .relay_mode(RelayMode::Custom(relays.clone()))
         .ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify())
-        .address_lookup(common::shared_address_lookup().clone())
+        .address_lookup(harness::shared_address_lookup().clone())
         // Loopback alone, like the clients (`in_process_network_config`).
         .clear_ip_transports()
-        .bind_addr((common::loopback(), 0))
+        .bind_addr((harness::loopback(), 0))
         .expect("a loopback bind address")
         .bind()
         .await
         .expect("bind the scripted peer")
 }
 
-pub(super) async fn bind_scripted_peer(relays: &RelayMap, key: SecretKey) -> Endpoint {
+pub(crate) async fn bind_scripted_peer(relays: &RelayMap, key: SecretKey) -> Endpoint {
     bind_scripted_peer_with_alpn(relays, key, SESSION_ALPN).await
 }
 
 /// Opens a control stream to `peer` as the dialer and sends the `KeepAlive`
 /// a real session starts with.
-pub(super) async fn open_scripted_session(
+pub(crate) async fn open_scripted_session(
     endpoint: &Endpoint,
     peer: impl Into<EndpointAddr>,
 ) -> (Connection, ScriptedSend, ScriptedRecv) {
     open_scripted_session_with(endpoint, peer, ScriptedControl::KeepAlive).await
 }
 
-pub(super) async fn open_scripted_session_with(
+pub(crate) async fn open_scripted_session_with(
     endpoint: &Endpoint,
     peer: impl Into<EndpointAddr>,
     first: ScriptedControl,
@@ -335,7 +344,7 @@ pub(super) async fn open_scripted_session_with(
 
 /// Like [open_scripted_session], but the peer can write only `window` bytes of the
 /// control stream ahead of what the test has read.
-pub(super) async fn open_scripted_session_with_window(
+pub(crate) async fn open_scripted_session_with_window(
     endpoint: &Endpoint,
     peer: PublicKey,
     window: u32,
@@ -368,7 +377,7 @@ async fn connect_scripted_session(
 }
 
 /// A real session starts with a `KeepAlive`.
-pub(super) async fn open_scripted_stream(
+pub(crate) async fn open_scripted_stream(
     connection: &Connection,
     first: ScriptedControl,
 ) -> (ScriptedSend, ScriptedRecv) {
@@ -378,7 +387,7 @@ pub(super) async fn open_scripted_stream(
     (send, FramedRead::new(recv, codec()))
 }
 
-pub(super) async fn accept_scripted_stream(
+pub(crate) async fn accept_scripted_stream(
     connection: &Connection,
 ) -> (ScriptedSend, ScriptedRecv) {
     let (send, recv) = tokio::time::timeout(Duration::from_secs(5), connection.accept_bi())
@@ -391,7 +400,7 @@ pub(super) async fn accept_scripted_stream(
     )
 }
 
-pub(super) async fn send_scripted_control(send: &mut ScriptedSend, message: ScriptedControl) {
+pub(crate) async fn send_scripted_control(send: &mut ScriptedSend, message: ScriptedControl) {
     send.send(tokio_util::bytes::Bytes::from(
         message.write_to_vec().unwrap(),
     ))
@@ -401,13 +410,13 @@ pub(super) async fn send_scripted_control(send: &mut ScriptedSend, message: Scri
 
 /// Sends `message` over and over, frame by frame, until the peer closes the stream. The
 /// reader on the other side then rarely finds the stream empty.
-pub(super) async fn write_without_pause(send: &mut ScriptedSend, message: ScriptedControl) {
+pub(crate) async fn write_without_pause(send: &mut ScriptedSend, message: ScriptedControl) {
     let frame = tokio_util::bytes::Bytes::from(message.write_to_vec().unwrap());
     while send.send(frame.clone()).await.is_ok() {}
 }
 
 /// Reads the next control message other than `KeepAlive`, within `within`.
-pub(super) async fn read_scripted_control_within(
+pub(crate) async fn read_scripted_control_within(
     recv: &mut ScriptedRecv,
     within: Duration,
 ) -> Option<ScriptedControl> {
@@ -432,7 +441,7 @@ pub(super) async fn read_scripted_control_within(
 }
 
 /// Reads the next control message other than `KeepAlive`.
-pub(super) async fn read_scripted_control(recv: &mut ScriptedRecv) -> ScriptedControl {
+pub(crate) async fn read_scripted_control(recv: &mut ScriptedRecv) -> ScriptedControl {
     read_scripted_control_within(recv, Duration::from_secs(5))
         .await
         .expect("receive a control message other than KeepAlive")

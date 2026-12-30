@@ -1,10 +1,10 @@
 //! CALL-04: every call has an id. Its events name it, and ending a call by id ends no other.
 
-use crate::common::{
-    CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE, PendingAcceptProbe, build_client_with,
-    init_test_tracing, shared_relay_map, wait_for_initial_sessions, wait_for_slot_idle,
+use crate::harness::{
+    CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE, EventLog, PendingAcceptProbe,
+    build_client_with, init_test_tracing, shared_relay_map, wait_for_initial_sessions,
+    wait_for_slot_idle,
 };
-use crate::signals::EventLog;
 use iroh::SecretKey;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;

@@ -1,4 +1,4 @@
-use crate::common::{
+use crate::harness::{
     CallbackSpec, DEFAULT_SAMPLE_RATE, TwoClientShutdownGuard, build_client_with,
     init_test_tracing, shared_relay_map, wait_for_connected, wait_for_initial_sessions,
 };

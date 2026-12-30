@@ -2,11 +2,7 @@
 //! the identity it runs, so neither a stalled frontend nor a prepared profile
 //! switch has a say, and strangers cannot use up the room contacts need.
 
-use crate::common::*;
-use crate::scripted_peer::{
-    SESSION_ALPN, ScriptedControl, ScriptedRejectReason, bind_scripted_peer, open_scripted_session,
-    read_scripted_control, send_scripted_control,
-};
+use crate::harness::*;
 use iroh::endpoint::{ConnectionError, presets};
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 use std::future::pending;

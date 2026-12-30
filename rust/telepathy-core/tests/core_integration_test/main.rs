@@ -8,12 +8,10 @@
 mod blocking;
 mod call;
 mod chat;
-mod common;
 mod contact_removal;
 mod frontend;
+mod harness;
 mod media;
 mod room;
 mod runtime;
-mod scripted_peer;
 mod session;
-mod signals;

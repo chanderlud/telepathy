@@ -1,6 +1,6 @@
 //! AUDIO-01: an audio processor thread that dies during a call ends the call
 //! with an error, and one that ends because its stream was closed does not.
-use crate::common::*;
+use crate::harness::*;
 use iroh::SecretKey;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};

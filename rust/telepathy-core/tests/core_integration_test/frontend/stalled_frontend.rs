@@ -1,8 +1,7 @@
 //! A frontend that stops answering holds no call slot, device, session worker or shutdown.
 //! C1 to C5 are coverage rows of phase 1 of
 //! docs/plans/2026-12-18-002-fix-network-race-audit-findings-plan.md.
-use crate::common::*;
-use crate::scripted_peer::{ScriptedControl, ScriptedFrame, ScriptedPeer};
+use crate::harness::*;
 use iroh::{PublicKey, SecretKey};
 use std::future::Future;
 use std::sync::atomic::Ordering::Relaxed;

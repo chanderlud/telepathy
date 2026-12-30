@@ -1,4 +1,4 @@
-use crate::common::{
+use crate::harness::{
     CallbackCapturingAudioHost, CallbackSpec, DEFAULT_SAMPLE_RATE, InputSampleRateGate,
     ManagerLifecycle, PendingAcceptProbe, RecordingOutput, RoomEventKind, SequencedInput,
     StreamErrorProbe, TwoClientShutdownGuard, assert_call_slot_idle, assert_no_call_ended_contains,

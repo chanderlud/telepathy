@@ -1,12 +1,11 @@
 //! See docs/findings/2026-12-01-core-race-hunt/protocol_transport.md
 
-use crate::common::{
-    CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE, Observed, build_client, build_client_with,
+use crate::harness::{
+    CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE, EventLog, Observed, ScriptedAttachment,
+    ScriptedControl, ScriptedFrame, ScriptedPeer, build_client, build_client_with,
     init_test_tracing, observe, shared_relay_map, wait_for_connected, wait_for_initial_sessions,
     wait_for_log_line, wait_for_slot_idle,
 };
-use crate::scripted_peer::{ScriptedAttachment, ScriptedControl, ScriptedFrame, ScriptedPeer};
-use crate::signals::EventLog;
 use iroh::SecretKey;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

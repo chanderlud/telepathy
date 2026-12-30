@@ -1,11 +1,9 @@
 //! The findings are in docs/findings/2026-12-18-network-race-audit/runtime.md.
-use crate::common::{
-    CallbackSpec, ManagerLifecycle, RecordingTelepathyHandle, SessionStatusProbe,
-    in_process_network_config, init_test_tracing, shared_address_lookup, shared_relay_map,
-    unstarted_handle,
+use crate::harness::{
+    CallbackSpec, Gate, ManagerLifecycle, RecordingTelepathyHandle, SESSION_ALPN,
+    SessionStatusProbe, bind_scripted_peer, in_process_network_config, init_test_tracing,
+    shared_address_lookup, shared_relay_map, unstarted_handle,
 };
-use crate::scripted_peer::{SESSION_ALPN, bind_scripted_peer};
-use crate::signals::Gate;
 use iroh::endpoint::presets;
 use iroh::{Endpoint, RelayMode, SecretKey};
 use std::future::poll_fn;

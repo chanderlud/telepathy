@@ -1,13 +1,12 @@
-use crate::common::{
-    CallbackSpec, DEFAULT_SAMPLE_RATE, ManagerLifecycle, PendingAcceptProbe,
+use crate::harness::{
+    CallbackSpec, DEFAULT_SAMPLE_RATE, ManagerLifecycle, PendingAcceptProbe, SESSION_ALPN,
     TwoClientShutdownGuard, assert_no_busy_end, assert_no_call_ended_before_connected,
-    build_client, build_client_with, build_client_with_accept_probe, call_state_snapshot,
-    init_test_tracing, shared_address_lookup, shared_relay_map, wait_for_active_transport,
-    wait_for_connected, wait_for_initial_sessions, wait_for_log_line, wait_for_sessions,
-    wait_for_slot_idle, wait_for_stable_session_pair,
+    bind_scripted_peer, build_client, build_client_with, build_client_with_accept_probe,
+    call_state_snapshot, init_test_tracing, open_scripted_session, shared_address_lookup,
+    shared_relay_map, wait_for_active_transport, wait_for_connected, wait_for_initial_sessions,
+    wait_for_log_line, wait_for_sessions, wait_for_slot_idle, wait_for_stable_session_pair,
 };
 
-use crate::scripted_peer::{SESSION_ALPN, bind_scripted_peer, open_scripted_session};
 use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 use std::sync::atomic::AtomicBool;
@@ -1253,7 +1252,7 @@ async fn a_dial_that_is_refused_every_time_is_given_up_after_five_attempts() {
     .await
     .expect("the dial is given up");
     let peer = refusing_id.to_string();
-    let logged = |event| crate::common::log_lines_containing(&[event, &peer]).len();
+    let logged = |event| crate::harness::log_lines_containing(&[event, &peer]).len();
     let (failed_with_another_to_follow, given_up) =
         (logged("connect_failed"), logged("connect_abandoned"));
     client.telepathy.shutdown().await;

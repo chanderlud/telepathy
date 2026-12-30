@@ -1,4 +1,4 @@
-use crate::common::{
+use crate::harness::{
     CallbackCapturingAudioHost, CallbackSpec, DEFAULT_SAMPLE_RATE, DeviceSelectionOperation,
     DeviceSelectionProbe, InputSampleRateGate, MOCK_DEVICE_ID, ManagerLifecycle,
     PendingAcceptProbe, STALE_INPUT_DEVICE_ID, STALE_OUTPUT_DEVICE_ID, StreamErrorProbe,

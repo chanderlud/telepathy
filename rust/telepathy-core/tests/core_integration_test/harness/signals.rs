@@ -13,29 +13,29 @@ struct GateState {
 
 /// Holds whatever enters it until the test releases it.
 #[derive(Debug, Clone, Default)]
-pub(super) struct Gate {
+pub(crate) struct Gate {
     state: watch::Sender<GateState>,
 }
 
 impl Gate {
-    pub(super) async fn pass(&self) {
+    pub(crate) async fn pass(&self) {
         self.state.send_modify(|state| state.entries += 1);
         self.reach(|state| state.released).await;
     }
 
-    pub(super) async fn wait_entered(&self) {
+    pub(crate) async fn wait_entered(&self) {
         self.wait_entries(1).await;
     }
 
-    pub(super) async fn wait_entries(&self, count: usize) {
+    pub(crate) async fn wait_entries(&self, count: usize) {
         self.reach(|state| state.entries >= count).await;
     }
 
-    pub(super) fn release(&self) {
+    pub(crate) fn release(&self) {
         self.state.send_modify(|state| state.released = true);
     }
 
-    pub(super) fn is_released(&self) -> bool {
+    pub(crate) fn is_released(&self) -> bool {
         self.state.borrow().released
     }
 
@@ -49,7 +49,7 @@ impl Gate {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct EventLog<T> {
+pub(crate) struct EventLog<T> {
     events: watch::Sender<Vec<T>>,
 }
 
@@ -62,20 +62,20 @@ impl<T> Default for EventLog<T> {
 }
 
 impl<T: Clone> EventLog<T> {
-    pub(super) fn record(&self, event: T) {
+    pub(crate) fn record(&self, event: T) {
         self.events.send_modify(|events| events.push(event));
     }
 
-    pub(super) fn snapshot(&self) -> Vec<T> {
+    pub(crate) fn snapshot(&self) -> Vec<T> {
         self.events.borrow().clone()
     }
 
-    pub(super) fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.events.borrow().len()
     }
 
     /// Waits up to ten seconds for `count` events. Returns whether they came.
-    pub(super) async fn wait_for_len(&self, count: usize) -> bool {
+    pub(crate) async fn wait_for_len(&self, count: usize) -> bool {
         let mut changes = self.events.subscribe();
         timeout(
             Duration::from_secs(10),

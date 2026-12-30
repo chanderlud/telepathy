@@ -1,7 +1,7 @@
 //! MEDIA-03: the input settings change while a call is being set up or a room is
 //! open. The remote side hears a 440 Hz tone at the wrong pitch when the
 //! announced rate is not the rate the frames were made at.
-use crate::common::*;
+use crate::harness::*;
 use iroh::SecretKey;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};

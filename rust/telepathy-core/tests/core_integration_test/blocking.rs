@@ -1,5 +1,5 @@
 //! Blocking a peer while it rings, talks to the user or shares a room with them.
-use crate::common::*;
+use crate::harness::*;
 use iroh::SecretKey;
 use std::future::ready;
 use std::pin::pin;

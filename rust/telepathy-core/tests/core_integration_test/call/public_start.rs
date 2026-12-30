@@ -1,7 +1,7 @@
 //! Races between a public start and the peer's offer. See
 //! docs/findings/2026-12-18-network-race-audit/directory.md
 
-use crate::common::{
+use crate::harness::{
     CallbackCapturingAudioHost, DEFAULT_SAMPLE_RATE, DeviceSelectionOperation,
     DeviceSelectionProbe, InputSampleRateGate, MOCK_DEVICE_ID, PendingAcceptProbe,
     StreamErrorProbe, build_client_with_accept_probe, call_state_snapshot, init_test_tracing,
@@ -71,7 +71,7 @@ fn poll_once_parked<F: Future>(future: Pin<&mut F>) -> bool {
     pending
 }
 
-async fn slot<H>(client: &crate::common::ClientHarness<H>) -> CallSlotSnapshot
+async fn slot<H>(client: &crate::harness::ClientHarness<H>) -> CallSlotSnapshot
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {

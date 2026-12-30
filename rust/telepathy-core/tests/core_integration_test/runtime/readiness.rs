@@ -1,8 +1,8 @@
-use crate::common::{
-    CallbackSpec, MANAGER_BOUND, ManagerLifecycle, RecordingTelepathyHandle, SessionStatusProbe,
-    in_process_network_config, init_test_tracing, shared_relay_map, unstarted_handle,
+use crate::harness::{
+    CallbackSpec, Gate, MANAGER_BOUND, ManagerLifecycle, RecordingTelepathyHandle,
+    SessionStatusProbe, in_process_network_config, init_test_tracing, shared_relay_map,
+    unstarted_handle,
 };
-use crate::signals::Gate;
 use iroh::SecretKey;
 use std::future::poll_fn;
 use std::net::UdpSocket;

@@ -2,13 +2,12 @@
 //! audio test that waits for it still ends at once when its user, its session or its peer
 //! ends it.
 
-use crate::common::{
+use crate::harness::{
     CallbackCapturingAudioHost, CallbackSpec, ClientHarness, ManagerLifecycle, Observed,
-    OutputOpenGate, PendingAcceptProbe, StreamErrorProbe, build_client, build_client_with,
-    call_state_snapshot, init_test_tracing, observe, shared_relay_map, wait_for_connected,
-    wait_for_log_line_count, wait_for_sessions,
+    OutputOpenGate, PendingAcceptProbe, ScriptedControl, ScriptedFrame, ScriptedPeer,
+    StreamErrorProbe, build_client, build_client_with, call_state_snapshot, init_test_tracing,
+    observe, shared_relay_map, wait_for_connected, wait_for_log_line_count, wait_for_sessions,
 };
-use crate::scripted_peer::{ScriptedControl, ScriptedFrame, ScriptedPeer};
 use iroh::SecretKey;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};

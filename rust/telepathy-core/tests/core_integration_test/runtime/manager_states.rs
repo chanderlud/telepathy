@@ -1,14 +1,13 @@
 //! The findings are in docs/findings/2026-12-01-core-race-hunt/state_lifecycle.md.
 
-use crate::common::{
-    CallbackCapturingAudioHost, CallbackSpec, DEFAULT_SAMPLE_RATE, InputSampleRateGate,
-    MANAGER_BOUND, ManagerLifecycle, RecordingTelepathyHandle, SessionStatusProbe,
-    StreamErrorProbe, build_client, build_client_with, call_state_snapshot,
+use crate::harness::{
+    CallbackCapturingAudioHost, CallbackSpec, DEFAULT_SAMPLE_RATE, EventLog, Gate,
+    InputSampleRateGate, MANAGER_BOUND, ManagerLifecycle, RecordingTelepathyHandle,
+    SessionStatusProbe, StreamErrorProbe, build_client, build_client_with, call_state_snapshot,
     in_process_network_config, init_test_tracing, observe, shared_address_lookup, shared_relay_map,
     unstarted_handle, wait_for_call_ended_contains, wait_for_connected, wait_for_sessions,
     wait_for_slot_idle,
 };
-use crate::signals::{EventLog, Gate};
 use iroh::SecretKey;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};

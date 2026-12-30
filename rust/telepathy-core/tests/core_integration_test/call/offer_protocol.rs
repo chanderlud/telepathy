@@ -1,17 +1,15 @@
 //! Offer-scoped answers and withdrawals, and the one deadline each side keeps per offer.
 //! The peer under test is real and the other one is usually scripted.
 
-use crate::common::{
-    CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE, PendingAcceptProbe, assert_call_slot_idle,
-    build_client, build_client_with, build_client_with_accept_probe, call_state_snapshot,
-    init_test_tracing, log_lines_containing, shared_address_lookup, shared_relay_map,
+use crate::harness::{
+    CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE, PendingAcceptProbe, ScriptedControl,
+    ScriptedRecv, ScriptedRejectReason, ScriptedSend, accept_scripted_stream,
+    assert_call_slot_idle, bind_scripted_peer, bind_scripted_peer_with_alpn, build_client,
+    build_client_with, build_client_with_accept_probe, call_state_snapshot, init_test_tracing,
+    log_lines_containing, open_scripted_session, open_scripted_session_with, read_scripted_control,
+    read_scripted_control_within, send_scripted_control, shared_address_lookup, shared_relay_map,
     wait_for_connected, wait_for_log_line, wait_for_sessions, wait_for_slot_idle,
-};
-use crate::scripted_peer::{
-    ScriptedControl, ScriptedRecv, ScriptedRejectReason, ScriptedSend, accept_scripted_stream,
-    bind_scripted_peer, bind_scripted_peer_with_alpn, open_scripted_session,
-    open_scripted_session_with, read_scripted_control, read_scripted_control_within,
-    send_scripted_control, write_without_pause,
+    write_without_pause,
 };
 use futures_util::{SinkExt, StreamExt};
 use iroh::endpoint::Connection;
@@ -1705,7 +1703,7 @@ async fn offer_protocol_withdraw_closes_only_the_prompt_for_its_offer() {
 /// Whether the callee has handled the withdrawal of `offer`.
 fn log_settled(peer: &str, offer: u64) -> bool {
     let offer = format!("{offer}");
-    !crate::common::log_lines_containing(&["offer_withdrawn", peer, &offer]).is_empty()
+    !crate::harness::log_lines_containing(&["offer_withdrawn", peer, &offer]).is_empty()
 }
 
 /// Both directions run at once so that their handshake timeouts overlap. The old peer's
@@ -1788,7 +1786,7 @@ async fn offer_protocol_session_2_peer_is_refused_in_both_directions() {
         .session_status_probe
         .connecting_count(old_id.as_bytes());
     let connects_at_inactive =
-        crate::common::log_lines_containing(&["connect_failed", &peer]).len() + 1;
+        crate::harness::log_lines_containing(&["connect_failed", &peer]).len() + 1;
     let old_dial = tokio::time::timeout(Duration::from_secs(45), old_dial)
         .await
         .expect("the old peer's dial must settle")
@@ -1797,7 +1795,7 @@ async fn offer_protocol_session_2_peer_is_refused_in_both_directions() {
     let dials_later = client
         .session_status_probe
         .connecting_count(old_id.as_bytes());
-    let abandoned = crate::common::log_lines_containing(&["connect_abandoned", &peer]).len();
+    let abandoned = crate::harness::log_lines_containing(&["connect_abandoned", &peer]).len();
     let reached_old_peer = incoming.load(Ordering::SeqCst);
     let session = client.telepathy.session_id(&old_id).await;
     let call = client.telepathy.start_call(&old_contact).await;

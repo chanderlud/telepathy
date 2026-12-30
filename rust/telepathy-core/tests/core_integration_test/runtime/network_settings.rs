@@ -1,6 +1,6 @@
 //! Network settings are applied whole, or not at all.
 
-use crate::common::{
+use crate::harness::{
     CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE, ManagerLifecycle, SessionStatusProbe,
     build_client_with, in_process_network_config, init_test_tracing, loopback, shared_relay_map,
     unstarted_handle,

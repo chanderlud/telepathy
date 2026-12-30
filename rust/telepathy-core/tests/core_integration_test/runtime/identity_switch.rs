@@ -1,4 +1,4 @@
-use crate::common::{
+use crate::harness::{
     CallbackSpec, DEFAULT_SAMPLE_RATE, ManagerLifecycle, RecordingEvents, RecordingTelepathyHandle,
     SessionStatusProbe, build_client_with, in_process_network_config, init_test_tracing,
     shared_relay_map, unstarted_handle,
@@ -42,7 +42,7 @@ async fn wait_for_start_readiness(handle: &RecordingHandle, contact: &Contact) {
 
 async fn restartable_client(
     identity: SecretKey,
-) -> crate::common::ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>> {
+) -> crate::harness::ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>> {
     build_client_with(
         shared_relay_map(),
         identity,

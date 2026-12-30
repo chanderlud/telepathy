@@ -1,4 +1,4 @@
-use crate::common::{
+use crate::harness::{
     CallbackCapturingAudioHost, DEFAULT_SAMPLE_RATE, StreamErrorProbe,
     assert_no_call_ended_before_connected, build_client, call_state_snapshot, init_test_tracing,
     shared_relay_map, wait_for_call_ended_contains, wait_for_connected, wait_for_initial_sessions,

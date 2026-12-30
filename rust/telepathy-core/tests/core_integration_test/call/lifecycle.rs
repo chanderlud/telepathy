@@ -1,18 +1,15 @@
-use crate::common;
-use crate::common::{
+use crate::harness;
+use crate::harness::{
     CallbackCapturingAudioHost, CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE,
-    DeviceSelectionOperation, DeviceSelectionProbe, InputSampleRateGate, MOCK_DEVICE_ID,
-    ManagerLifecycle, OutputOpenGate, PendingAcceptProbe, StreamErrorProbe, TwoClientShutdownGuard,
-    assert_call_slot_idle, assert_no_busy_end, assert_no_call_ended_before_connected, build_client,
-    build_client_with, build_client_with_accept_probe, call_state_snapshot, init_test_tracing,
-    log_lines_containing, shared_relay_map, wait_for_active_transport, wait_for_connected,
+    DeviceSelectionOperation, DeviceSelectionProbe, Gate, InputSampleRateGate, MOCK_DEVICE_ID,
+    ManagerLifecycle, OutputOpenGate, PendingAcceptProbe, ScriptedControl, StreamErrorProbe,
+    TwoClientShutdownGuard, assert_call_slot_idle, assert_no_busy_end,
+    assert_no_call_ended_before_connected, bind_scripted_peer, build_client, build_client_with,
+    build_client_with_accept_probe, call_state_snapshot, init_test_tracing, log_lines_containing,
+    open_scripted_session, open_scripted_session_with_window, read_scripted_control,
+    send_scripted_control, shared_relay_map, wait_for_active_transport, wait_for_connected,
     wait_for_log_line, wait_for_sessions, wait_for_slot_idle, wait_for_stable_session_pair,
 };
-use crate::scripted_peer::{
-    ScriptedControl, bind_scripted_peer, open_scripted_session, open_scripted_session_with_window,
-    read_scripted_control, send_scripted_control,
-};
-use crate::signals::Gate;
 
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::{Endpoint, PublicKey, RelayMap, SecretKey};
@@ -1381,7 +1378,7 @@ async fn reset_sessions_clears_pending_outgoing_slot() {
     .await;
 
     client_a.telepathy.start_session(&contact_b).await;
-    common::wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    harness::wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
     client_a
         .telepathy
@@ -1839,7 +1836,7 @@ async fn restart_manager_recovers_slot_respawns_sessions_and_allows_fresh_start_
     };
 
     client_a.telepathy.start_session(&contact_b).await;
-    common::wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    harness::wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
     let pre_restart_session_a = client_a.telepathy.session_id(&peer_id_b).await.unwrap();
     let pre_restart_session_b = client_b.telepathy.session_id(&peer_id_a).await.unwrap();
@@ -3074,7 +3071,7 @@ async fn caller_hang_up_racing_callee_glare_win_releases_callee_slot() {
     )
     .await;
 
-    let room_members = common::sorted_room_members(&contact_a, &contact_b);
+    let room_members = harness::sorted_room_members(&contact_a, &contact_b);
     // Bob joins as soon as the prompt closes, while the winning dial is gated.
     let join_b = client_b.telepathy.join_room(room_members.clone()).await;
     client_b.session_status_probe.release_connecting();
@@ -3141,7 +3138,7 @@ async fn setup_scripted_prompt_glare(
     let contact_a = Contact::new("Alicja Wiśniewska".into(), peer_a.to_string()).unwrap();
     let contact_b = Contact::new("Bartholomew O'Neill".into(), peer_b.to_string()).unwrap();
     let endpoint_a = bind_scripted_peer(relay_map, key_a.clone()).await;
-    common::shared_address_lookup().add_endpoint_info(endpoint_a.addr());
+    harness::shared_address_lookup().add_endpoint_info(endpoint_a.addr());
     let accept_probe_b = PendingAcceptProbe::default();
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
     let client_b = build_client_with(

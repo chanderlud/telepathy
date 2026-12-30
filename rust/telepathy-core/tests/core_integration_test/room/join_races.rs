@@ -1,15 +1,14 @@
 //! Race-hunt reproductions: room_controller scope.
 //! See docs/findings/2026-12-01-core-race-hunt/room_controller.md
 
-use crate::common::{
+use crate::harness::{
     CallbackCapturingAudioHost, CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE,
-    DeviceSelectionOperation, DeviceSelectionProbe, InputSampleRateGate, MOCK_DEVICE_ID,
+    DeviceSelectionOperation, DeviceSelectionProbe, Gate, InputSampleRateGate, MOCK_DEVICE_ID,
     ManagerLifecycle, OutputOpenGate, RecordingOutput, SequencedInput, StreamErrorProbe,
     build_client, build_client_with, call_state_snapshot, init_test_tracing, log_lines_containing,
     observe, room_join_count, shared_relay_map, sorted_room_members, wait_for_room_join_count,
     wait_for_room_leave_count, wait_for_sessions,
 };
-use crate::signals::Gate;
 use iroh::SecretKey;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
