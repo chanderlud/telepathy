@@ -500,7 +500,7 @@ the room for more than six minutes without an answer.
 **Reproduction.** `a_member_that_withdraws_an_accepted_offer_leaves_and_can_join_again`, with a scripted
 peer. The room never reported its departure.
 
-**Fix.** `6da94be7`. The withdrawal of the accepted offer ends the member's leg, and its next offer is
+**Fix.** `a567e6cc`. The withdrawal of the accepted offer ends the member's leg, and its next offer is
 answered. That of another offer changes nothing.
 
 ### MS-ROOMS-28: the sound of a room arrives later and later over the relay (open)
