@@ -46,6 +46,13 @@ Base: `origin/master` a485f97b. Branch: `codex/msc-rooms`. Scope: `internal/room
 | MS-ROOMS-27 | Bug | Medium | Fixed | A member that gives up before the answer to its offer arrives stays on the list and cannot join again |
 | MS-ROOMS-28 | Bug | Medium | Fixed | Over a relay that limits the app, as the public ones do, the sound of a room arrives later and later |
 | MS-ROOMS-29 | Flaky test | Low | Fixed | A peer dials a port that the app had before a restart, and another test answers there |
+| MS-ROOMS-30 | Bug | Medium | Fixed | A discovery server that does not answer keeps a contact connecting until the app restarts |
+| MS-ROOMS-31 | Security | Medium | Fixed | A discovery server that redirects to HTTP makes the app show Peer IDs to the network |
+| MS-ROOMS-32 | Security | Medium | Fixed | A contact with a public HTTP relay makes the app show both Peer IDs to the network |
+| MS-ROOMS-33 | Bug | Medium | Fixed | A discovery server that does not answer once stops the app from publishing its address |
+| MS-ROOMS-34 | Security | Low | Fixed | The app reads an answer of any size from the discovery server |
+| MS-ROOMS-35 | Security | Low | Fixed | A password in the URL of a relay is published for everyone who knows the Peer ID |
+| MS-ROOMS-36 | Bug | Low | Fixed | With a slash at the end of the PKARR URL no contact is found |
 
 ### MS-ROOMS-01: a room published between two manager lifetimes holds shutdown forever
 
@@ -680,6 +687,184 @@ same if within a minute someone else gets its old address and port and runs a se
 protocol. That server cannot pass for the contact, because its key is checked. Read in `open_session` and
 not run: an attempt that fails is repeated up to four times. One that hangs until QUIC gives it up is not,
 and the contact then shows as offline until it is started again or connects itself. A room dials it again.
+
+## Contact lookups over HTTPS (#220)
+
+#220 (`86808136`) looks contacts up on a PKARR server over HTTPS and requires HTTPS for public servers. The
+Rust side was audited on the merged code at `96d9b0e4`. GLM reviewed the same code and found 31, 32 and 34
+independently, as GLM-220-01 to 03.
+
+iroh's PKARR client has no setting for a time limit, for redirects or for the size of an answer. Native
+builds now use a client of their own in `runtime/endpoint/discovery.rs`, with the same servers and the same
+signed records. One client was the smallest change that closes 30, 31, 33 and 34, because the publisher has
+the same gaps as the lookup. It needs no new package, only two that iroh already brings.
+[Write-up](../../solutions/runtime-errors/discovery-server-that-hangs-or-redirects-2026-12-30.md).
+
+### MS-ROOMS-30: a lookup that never ends
+
+iroh runs one lookup for each contact, and every dial to the contact waits for it. A server that took the
+request and said nothing kept the first dial waiting past 40 s. After it had recovered, a second dial sent
+no request and waited as well. The contact showed as connecting until the app restarted. An answer now has
+ten seconds, and the next dial asks again. `919b334c`,
+`a_contact_can_be_dialed_again_after_the_server_did_not_answer`.
+
+### MS-ROOMS-31: a redirect to HTTP
+
+The app followed 301, 302, 307 and 308 from HTTPS to HTTP. The request for a contact showed the contact's
+Peer ID, and the request that publishes showed the app's own, with its relay. It takes a server that is set
+up wrongly or means harm. Now a redirect is followed from HTTPS to HTTPS only. Those are kept because
+self-hosted servers may rely on them and they show nothing to the network. `919b334c`,
+`nothing_is_sent_over_plain_http_when_the_server_redirects_there`.
+
+### MS-ROOMS-32: the relay of a contact
+
+A contact's record names its relay, and iroh connects to any relay. For a public `http://` relay the app
+sent its own Peer ID and the contact's in the clear, although its own settings refuse such a relay. In a
+capture on loopback both were in the first 10 kB, in WebSocket frames whose mask stands in front of them.
+Calls stay encrypted.
+
+The app now leaves out of a record every relay that the settings would refuse, and keeps the rest.
+`d0a8c009`, `a_contacts_relay_is_used_only_if_the_user_could_choose_it`. iroh learns the relay of a contact
+only from the address given to `connect`, which is always a Peer ID here, from the lookup, and from the
+relay that an open connection already uses, which came from one of the other two or is the app's own. So the
+lookup is the only place for the rule.
+
+**What the user sees.** This concerns contacts with an old version and a public HTTP relay of their own. A
+version with #220 no longer starts with such a relay and takes the default one.
+
+| | Before | After |
+|---|---|---|
+| The app dials the contact, at its start, from the contact list or in a room | Connects over the contact's relay, unencrypted at that level, and then directly if possible | Finds no address. The contact shows as offline |
+| The contact dials the app | Connects over the app's own relay | The same. Calls work both ways while this session lasts |
+| The way out | | The contact updates or takes an HTTPS relay |
+
+The records of the released versions 2.9 to 2.11 hold only the relay, no direct address, because iroh
+publishes no other by default. So such a contact is **not** reachable directly by a lookup. Whether the two
+meet depends on the contact dialing, which it does when it starts.
+
+### MS-ROOMS-33: a publisher that stops
+
+The publisher waited for its answer without a limit too. After one request that was not answered, none
+followed within 45 s, and nothing would have ended the wait while the connection stayed open. Contacts would then find an old relay, or none. It now
+gives up after ten seconds and tries again after one second, then two and so on, up to five minutes.
+`919b334c`, `the_address_is_published_again_after_a_failure_and_from_time_to_time`.
+
+### MS-ROOMS-34: an answer of any size
+
+An answer of 1 GiB was read to its end and took 2.7 GB of memory. A record has at most 1,104 bytes. The app
+stops after that. `919b334c`, `an_answer_longer_than_any_record_is_not_read_to_its_end`.
+
+### MS-ROOMS-35 and MS-ROOMS-36: two URLs
+
+A relay URL such as `https://user:password@relay.example` was accepted. iroh sends neither to the relay, but
+the app publishes the URL. Both are now removed from the URLs of relays and kept for the PKARR server,
+which gets them. `https://example.org/pkarr/` led to requests for `/pkarr//<Peer ID>`. The slash is now
+removed. Both in `3f1d9256`.
+
+### The URL policy against odd input
+
+66 inputs, among them octal, hex and short IPv4 forms, IPv4-mapped and NAT64 IPv6, zone IDs, punycode, wide
+characters, user names, backslashes, control characters, ports 0 and 65536 and 5 MB of path. No public host
+was accepted over HTTP. The app connects with the URL that was checked, so no second parser can read it
+differently. `localhost` is answered without DNS.
+
+### A server against the lookup and the manager
+
+| Case | Result |
+|---|---|
+| Garbage, an empty or cut answer, 404, 500, no HTTP, a changed record, the record of another peer | The lookup fails, and the app says so |
+| An older record that the contact signed | Used. A server can always hold back the newer one |
+| Shutdown or a closed endpoint during a lookup and a publish | Returns at once, and both requests end |
+| Another server saved while the old one is silent | The contact is looked up on the new one within the second |
+| Other settings saved while the relay is silent | Applied at once |
+
+### Mutants
+
+cargo-mutants on the changed functions, with the unit tests of the endpoint and the settings:
+
+| Files | Mutants | Caught | Unviable | Left |
+|---|---|---|---|---|
+| `types.rs`, `endpoint.rs`, `endpoint/discovery.rs` | 64 | 34 | 23 | 7 |
+| `telepathy-cli` `parse_args` and `run_with_host` | 20 | 19 | 1 | 0 |
+
+The seven that are left:
+
+| Mutant | Why |
+|---|---|
+| `setup_endpoint` returns nothing, or closes an endpoint that is online | Both are caught by the integration tests |
+| `add_discovery` of the browser build | Not compiled here |
+| The time until the address is published again is 65 s, not 5 minutes | The test takes the constant as it is |
+| `>` to `>=` at the size of the largest record | Equivalent. A record in an answer lacks the 32 bytes of the key |
+| `<` to `<=` at the relays left out | Equivalent for the user. The log then blames a relay for an empty record |
+| `residual_bits` in `CodecConfig` | Not part of #220, and the filter leaves out its tests |
+
+48 more by hand, as branches in one build, for what it cannot reach. "Before" are the tests at `96d9b0e4`.
+
+| Mutant | Before | Now | Test that fails, or why none does |
+|---|---|---|---|
+| 9301, client: a redirect from HTTPS may lead to HTTP | missed | caught | `runtime::endpoint::discovery::tests::nothing_is_sent_over_plain_http_when_the_server_redirects_there` |
+| 9302, client: a server reached over HTTP may redirect | unreached | caught | `runtime::endpoint::discovery::tests::a_redirect_is_followed_only_from_https_to_https` |
+| 9303, client: no HTTPS redirect is followed | missed | caught | `runtime::endpoint::discovery::tests::a_redirect_is_followed_only_from_https_to_https` |
+| 9304, client: no time limit | missed | caught | `runtime::endpoint::discovery::tests::a_contact_can_be_dialed_again_after_the_server_did_not_answer` |
+| 9305, client: asks the system for server names, not the endpoint's resolver | missed | caught | `runtime::endpoint::discovery::tests::the_default_server_is_reached_over_https_and_dns_hears_only_its_name` |
+| 9306, default: n0's staging server | missed | caught | `runtime::endpoint::discovery::tests::the_default_server_is_reached_over_https_and_dns_hears_only_its_name` |
+| 9307, publish: direct addresses are published too | missed | caught | `runtime::endpoint::discovery::tests::the_address_is_published_again_after_a_failure_and_from_time_to_time` |
+| 9308, publish: goes on after the endpoint is closed | missed | caught | `runtime::endpoint::discovery::tests::a_closed_endpoint_leaves_no_request_behind` |
+| 9309, publish: the new address is not taken over | missed | caught | `runtime::endpoint::discovery::tests::a_closed_endpoint_leaves_no_request_behind` |
+| 9310, lookup: an answer of any length is read | missed | caught | `runtime::endpoint::discovery::tests::an_answer_longer_than_any_record_is_not_read_to_its_end` |
+| 9311, lookup and publish: any status counts as success | missed | caught | `runtime::endpoint::discovery::tests::a_redirect_is_followed_only_from_https_to_https` |
+| 9312, errors: name the URL with the Peer ID | missed | caught | `runtime::endpoint::discovery::tests::a_failed_lookup_does_not_name_the_contact_in_its_reason` |
+| 9313, lookup: a relay the policy refuses is kept | missed | caught | `runtime::endpoint::discovery::tests::a_contacts_relay_is_used_only_if_the_user_could_choose_it` |
+| 9314, lookup: a contact left without an address is no error of its own | unreached | caught | `runtime::endpoint::discovery::tests::a_contacts_relay_is_used_only_if_the_user_could_choose_it` |
+| 9315, lookup: direct addresses are left out too | unreached | caught | `runtime::endpoint::discovery::tests::a_contacts_relay_is_used_only_if_the_user_could_choose_it` |
+| 9316, publish: a failure waits for the whole interval | missed | caught | `runtime::endpoint::discovery::tests::nothing_is_sent_over_plain_http_when_the_server_redirects_there` |
+| 9317, publish: retries do not slow down | missed | caught | `runtime::endpoint::discovery::tests::the_address_is_published_again_after_a_failure_and_from_time_to_time` |
+| 9318, publish: a success does not reset the pause | unreached | caught | `runtime::endpoint::discovery::tests::the_address_is_published_again_after_a_failure_and_from_time_to_time` |
+| 9319, publish: a change waits for the timer | missed | caught | `runtime::endpoint::discovery::tests::the_address_is_published_again_after_a_failure_and_from_time_to_time` |
+| 9320, publish: never again without a change | missed | caught | `runtime::endpoint::discovery::tests::the_address_is_published_again_after_a_failure_and_from_time_to_time` |
+| 9321, publish: the current address is seen as new again | missed | missed | near equivalent: the first address can be sent twice in a row |
+| 9331, endpoint: the user's PKARR server is ignored | caught | caught | `runtime::endpoint::tests::https_discovery_reads_existing_pkarr_records_and_never_falls_back_to_dns` |
+| 9332, endpoint: no discovery at all | caught | caught | `runtime::endpoint::tests::https_discovery_reads_existing_pkarr_records_and_never_falls_back_to_dns` |
+| 9333, endpoint: a configured lookup is used beside the PKARR server | missed | caught | `runtime::endpoint::discovery::tests::a_configured_lookup_replaces_the_server` |
+| 9334, endpoint: a configured lookup is ignored | caught | caught | `room::lifecycle::a_member_that_answers_after_the_user_left_ends_its_connecting_status` |
+| 9335, endpoint: iroh's own IP transports stay beside the bind addresses | caught | caught | `room::limited_relay::a_relay_that_limits_the_app_delays_neither_the_sound_nor_the_answers_of_a_room` |
+| 9336, endpoint: the key exchange of a peer is not checked | caught | caught | `session::peer_crypto::classical_peer_is_rejected_in_both_roles_over_classical_relay` |
+| 9337, endpoint: the listen port is ignored | caught | caught | `runtime::readiness::restart_manager_returns_setup_failure_when_endpoint_cannot_bind` |
+| 9338, endpoint: the user's relays are ignored | caught | caught | `runtime::endpoint::tests::https_discovery_reads_existing_pkarr_records_and_never_falls_back_to_dns` |
+| 9339, endpoint: an older relay handshake is accepted | caught | caught | `runtime::endpoint::tests::relay_without_the_url_bound_handshake_is_refused_with_its_reason` |
+| 9340, endpoint: without relays by default | missed | caught | `runtime::endpoint::tests::the_default_settings_use_the_default_relays` |
+| 9341, endpoint: the TLS configuration is ignored | caught | caught | `call::lifecycle::cancelled_start_call_before_acquisition_leaves_slot_idle` |
+| 9342, endpoint: runs without the relay window | caught | caught | `room::limited_relay::a_relay_that_limits_the_app_delays_neither_the_sound_nor_the_answers_of_a_room` |
+| 9343, endpoint: the relay window does not hear of the relay's limit | caught | caught | `room::limited_relay::a_relay_that_limits_the_app_delays_neither_the_sound_nor_the_answers_of_a_room` |
+| 9344, endpoint: a closed setup leaves the endpoint open | missed | missed | equivalent for the user: dropping the endpoint closes its sockets too, only without a goodbye to the relay |
+| 9351, setup: a shutdown while the frontend hears Starting is ignored | caught | caught | `runtime::manager_states::race_state_lifecycle_shutdown_interrupting_setup_parks_on_stopped_callback` |
+| 9352, setup: a restart while the frontend hears Starting is ignored | caught | caught | `runtime::readiness::restart_manager_returns_stopped_when_shutdown_interrupts_setup` |
+| 9353, setup: a shutdown while the socket is bound is ignored | missed | missed | equivalent: binding a socket does not wait, and the next step looks for the shutdown |
+| 9354, setup: a restart while the socket is bound is ignored | missed | missed | equivalent for the same reason |
+| 9355, setup: a shutdown while it connects to a relay is ignored | caught | caught | `runtime::network_settings::network_settings_that_cannot_connect_are_kept_and_say_why` |
+| 9356, setup: a restart while it connects to a relay is ignored | missed | caught | `runtime::network_settings::settings_saved_while_the_relay_is_silent_are_applied_at_once` |
+| 9357, relay wait: a relay that comes up later is not seen | caught | caught | `blocking::blocking_a_member_during_the_join_cancels_it` |
+| 9358, relay wait: it ends at the deadline without a failure | caught | caught | `runtime::endpoint::tests::relay_that_is_only_slow_brings_the_endpoint_online_after_the_deadline` |
+| 9359, relay wait: it never ends | caught | caught | `runtime::endpoint::tests::relay_without_the_url_bound_handshake_is_refused_with_its_reason` |
+| 9361, settings: the relay's user name is kept | missed | caught | `types::tests::a_password_in_a_url_is_kept_for_discovery_and_never_for_a_relay` |
+| 9362, settings: the relay's password is kept | missed | caught | `types::tests::a_password_in_a_url_is_kept_for_discovery_and_never_for_a_relay` |
+| 9363, settings: the slash after the PKARR path is kept | missed | caught | `types::tests::a_slash_at_the_end_of_the_discovery_path_makes_no_difference` |
+| 9364, settings: a relay map is not checked | caught | caught | `types::tests::a_relay_map_cannot_introduce_a_public_http_server` |
+
+### Left open
+
+- **The browser build** still uses iroh's client. A page over HTTPS cannot send a plain request, except to
+  its own computer, so 31 and 32 do not apply there. For 30, 33 and 34 it depends on the limits of the
+  browser. This was read, not run.
+- **A private HTTP relay of a contact**, such as `http://192.168.1.7`, is allowed like the user's own. The
+  address then means a device in the user's network, and the app sends it both Peer IDs. The system tests
+  need such relays. Whether to allow only those that the user has configured is a decision for the owners.
+- **PRIVACY.md** says that others may see Peer IDs if *you* choose an HTTP server in a private network. The
+  point above is the exception.
+- **A check for login pages.** When UDP does not work, iroh sends `GET http://<relay>/generate_204` in the
+  clear, also for an HTTPS relay. It names the relay and no Peer ID. This was read, not run.
+- **Android** (GLM-220-05). `ndk_context` ends the app if another library sets the context first. None in
+  the build does. `android.rs` was only compiled here.
 
 ## Older findings assessed again
 

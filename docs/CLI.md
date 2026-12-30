@@ -19,6 +19,8 @@ Startup networking configuration can be provided in two ways:
 
 Both URLs require HTTPS. HTTP is allowed only for `localhost`, loopback IP addresses, private IPv4 addresses (RFC 1918) and unique local IPv6 addresses. For example, a local test can use `http://10.0.10.1:3340` and `http://10.0.10.1:8080/pkarr`.
 
+Versions up to 2.11 had options for a DNS server. `--dns-endpoint` and `--dns-origin-domain` now stop the CLI with "unknown argument", and `TELEPATHY_DNS_ENDPOINT` and `TELEPATHY_DNS_ORIGIN_DOMAIN` are ignored.
+
 `--worker-threads <n>` / `TELEPATHY_CLI_WORKER_THREADS` sets the number of tokio runtime worker threads. It must be a positive integer and defaults to `2`; invalid values are startup failures. The runtime's blocking pool is capped at 16 threads on top of the workers. System tests run dozens of CLIs in one container, so the CLI keeps a small fixed set of threads instead of a worker per core: an idle CLI runs 4 to 5 threads (main, the stdin reader, two workers and a transient blocking thread). The core opens and closes audio devices on one more thread, which lives while such a call runs. A stalled audio host call (`audio_input_sample_rate`, `audio_input_open`) parks that thread and no worker, so the runtime keeps running commands even with one worker.
 
 Ordinary startup uses the Cpal audio host. `--system-test-audio` is a test-only option for the

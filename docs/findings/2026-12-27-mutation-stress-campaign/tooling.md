@@ -85,6 +85,7 @@ runs the app there. The table of findings covers all five.
 | MS-TOOLING-53 | Bug | Low | `run-in-user-namespace.sh` | A `slirp4netns` that ignores SIGTERM holds the launcher for good | Fixed |
 | MS-TOOLING-54 | Missing test | - | `telepathy-cli` `runner.rs` | Nine audio commands are sent by no test, and `set_muted` and `stop_session` by none that checks what they do | Added |
 | MS-TOOLING-55 | Bug | High | `android/app/src/main`, `lib/app.dart` | On Android 16 a call or room ends about 40 seconds after the app leaves the front | Open in [#195](https://github.com/chanderlud/telepathy/issues/195) |
+| MS-TOOLING-70 | Bug | Low | `telepathy-cli` `runner.rs` | A server URL that is refused at the start is not named | Fixed |
 
 Solution notes:
 [command lines](../../solutions/runtime-errors/cli-command-lines-read-the-wrong-way-2026-12-27.md) (01, 02, 03, 05, 21, 32),
@@ -1749,3 +1750,15 @@ picture.
   such an error goes on Android was not followed up.
 - The toast for waiting files covers the mute, deafen and settings buttons for its six seconds, and the
   settings menu of a phone stays open over the page after a section is chosen. Both were left as they are.
+
+## The server URLs of the CLI (#220)
+
+### MS-TOOLING-70: which URL is refused
+
+The CLI passed on only the reason, "Use HTTPS unless the server is on localhost or a private IP address". It
+is the same for `--relay-url` and `--pkarr-relay`, and both are often set in the environment. The message now
+starts with "relay URL", "PKARR URL" or "bind address". `053c443f`,
+`commands::a_server_url_that_is_refused_is_named_before_the_cli_exits`.
+
+#220 removed the DNS options. A script that still passes `--dns-endpoint` or `--dns-origin-domain` stops with
+"unknown argument", and their environment variables are ignored. `docs/CLI.md` says so now.

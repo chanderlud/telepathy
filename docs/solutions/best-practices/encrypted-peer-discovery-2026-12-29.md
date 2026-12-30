@@ -23,6 +23,10 @@ Use the same PKARR server for publication and resolution. Older clients already
 publish signed packets there, so they remain discoverable without a DNS fallback.
 A self-hosted server must handle both PUT and GET at the configured path.
 
+Native builds use [a client of their own](../../../rust/telepathy-core/src/internal/runtime/endpoint/discovery.rs)
+for this. iroh's follows a redirect to HTTP and connects to a plain HTTP relay that a contact names, and both
+show Peer IDs. See [the write-up](../runtime-errors/discovery-server-that-hangs-or-redirects-2026-12-30.md).
+
 ## Verification
 
 - Run the [endpoint tests](../../../rust/telepathy-core/src/internal/runtime/endpoint/tests.rs)
