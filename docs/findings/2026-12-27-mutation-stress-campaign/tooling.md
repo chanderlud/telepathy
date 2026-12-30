@@ -1691,7 +1691,7 @@ the peer printed, on the host's clock.
 
 ### MS-TOOLING-55: a call ends about 40 seconds after the app leaves the front
 
-Bug, high. `android/app/src/main` and `lib/core/utils/mobile_call.dart`. Fixed in `7ecb68c7` and `e2c1b7bd`, for
+Bug, high. `android/app/src/main` and `lib/core/utils/mobile_call.dart`. Fixed in `75a098ff`, `bfc6a604`, `3ded99e3` and `c636dbea`, for
 [#195](https://github.com/chanderlud/telepathy/issues/195), which describes it from the code.
 
 **Mechanism.** The app had no foreground service. Android 15 and later block the network of an app
@@ -1735,7 +1735,7 @@ picture.
 | In a call | 52 s | The app shows "Call failed. The call ended unexpectedly" within the gap. The peer ends the call 2.6 and 9.9 s after the network is back |
 | In a room | 62 s | The app shows 1/3 online after 40 s and 3/3 online 7 s after the network is back |
 
-**Fix.** `7ecb68c7` and `e2c1b7bd` on the branch of [#195](https://github.com/chanderlud/telepathy/issues/195).
+**Fix.** `75a098ff`, `bfc6a604`, `3ded99e3` and `c636dbea` on the branch of [#195](https://github.com/chanderlud/telepathy/issues/195).
 
 - `CallService` is a foreground service of the microphone type. Its notification names an ongoing call and
   has a Hang Up button. Android 13 and later ask before the first call whether Telepathy may show
@@ -1748,6 +1748,12 @@ picture.
 - Whoever begins the ending of a call also finishes it. A start that was cancelled can settle before the
   hang-up or the block that cancelled it has returned, and used to free the screen for another call, which
   the first hang-up then ended.
+- The start of the service ends with its call. An offer that ends, a hang-up and a block stop a service
+  that is still starting, and the start reports that no service runs. After ten seconds without an answer
+  from the system the start fails with "Call audio took too long to start. Try the call again." An answer
+  that arrives later is dropped, and the stop that was sent by then ends the service it reports.
+- A service that Android destroys before its first command fails the waiting call and frees its place.
+  Before, the place stayed taken and every later start was refused as busy.
 - On an iPhone the app declares the `audio` background mode, hangs up after an interruption that iOS does
   not let it resume, and allows a Bluetooth headset. That part has run in no simulator and on no iPhone
   since it was put on top of the campaign's code.
@@ -1757,7 +1763,18 @@ picture.
 accepted while the service cannot start is declined, a call starts with notifications refused, refused for
 good, allowed and not asked for, a hang-up from the notification ends a call and a room, a late one does not
 end the next call, and a start that settles during a hang-up or block leaves the end to it. `RunnerTests`
-covers the interruptions on iOS. The Kotlin service has no test and was run on the emulator.
+covers the interruptions on iOS.
+
+`mobile_call_test.dart`, `call_start_lifecycle_test.dart` and `core_event_handler_test.dart` hold the system's
+answer to the start back. An offer that ends meanwhile is declined at once and the next one can be accepted.
+A hang-up and a block end the start and settle the start request. The limit fails an outgoing and an incoming
+call with its message. An answer that comes after a stop does not count for the next call. Five changes that
+each undo one part of this were tried by hand, and each failed at least one of these tests on Android and on
+iOS.
+
+The Kotlin service has no unit test and was run on the emulator. The Android project has no unit-test
+source set and no JUnit dependency, CI runs no Gradle test, and the service needs a `MainActivity`, which
+loads the native library.
 
 **With the fix, on the emulator.** Android 16 again, on 2026-12-29, with CLI peers. No phone was used. The
 ten-minute runs used the release build. Another app, Settings, was in front, and the screen was switched
@@ -1782,6 +1799,31 @@ off 20 seconds later. The state of the service is from `dumpsys activity service
 | The app swiped away from the recents during a room | Both peers see `RoomLeave` after 1.0 s. The service, the notification and the process are gone. A call after the next start works |
 | The network away for 8 s in a call | The call and its timer go on. The peer reports the relay after 11.5 s and a direct path a second later |
 | logcat, 964,867 lines | No crash, ANR, native abort or refused service of the app. The debug build started in 7.3 s and the release build in 3.5 s |
+
+**The start of the service, on the emulator.** Android 16, on 2026-12-30, with builds that log each step of
+`CallService` and the time `MobileCall.start` waits. The numbers are counts of those log lines.
+
+| Run | What was seen |
+|---|---|
+| 282 starts of the debug build | The system answered after 3.0 to 48.2 ms, 5.0 ms in the middle. 7 took longer than 20 ms |
+| 50 starts of the release build, while an APK was built on the host | 3.0 to 19.6 ms, 3.8 ms in the middle |
+| 100 calls, each hung up with a second tap right after the first | Every service started and was stopped by the app 18 to 391 ms later. No start was refused as busy |
+| 60 starts of a room while Android was asked to stop the service in a loop | Every service got its command and was promoted first. Android destroyed it 0 to 19 ms later, and the app left the room each time. None was destroyed before its command |
+| 23 starts in a build that withholds the first command, each stopped by Android after one second | The service was destroyed with its call still waiting. The call failed within a millisecond with "Could not start call audio", and the next start got its service |
+| The same 11 times with the earlier `onDestroy` | The call kept waiting. The limit ended it after 10.0 s with "Call audio took too long to start" |
+| 4 starts with the command withheld and no stop | The same message after 10.0 s, and no service was left |
+
+Android sends the first command together with the creation of the service, so no stop from outside came
+before it in 60 tries. The case in `c636dbea` was reached only with the build that withholds the command. A
+stop from the shell is refused, because the service is not exported. The stops came from the app's own user
+ID through `run-as`, which a debug build allows.
+
+The limit of ten seconds is 200 times the longest answer seen. It is also twice the five seconds after
+which Android reports an app that does not respond to input.
+
+**Review.** Kimi found both gaps in the first version of the fix: the start had no limit and no way to end
+with its call, and `onDestroy` only handled a promoted service. It noted that turning the phone, a second
+activity and a recreated process have no test that runs.
 
 **What the emulator could not show.** Its microphone ends about 50 seconds into every call. Its sound input
 also fails as soon as the screen goes off. In the locked run the system logged
