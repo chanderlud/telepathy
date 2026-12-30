@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/core/types.dart';
 import 'package:telepathy/widgets/dialogs.dart';
+import 'package:telepathy/core/calls/accept_call_prompt.dart';
 import 'package:telepathy/core/calls/microphone_permission.dart';
 
 /// Asks the user to accept [contact]'s call, then for the microphone if needed.

@@ -12,6 +12,7 @@ import 'package:telepathy/core/logging/frontend_errors.dart';
 import 'package:telepathy/core/platform/io_shim.dart';
 import 'package:telepathy/core/updates/update_checker.dart';
 import 'package:telepathy/widgets/dialogs.dart';
+import 'package:telepathy/core/updates/update_dialog.dart';
 import 'package:telepathy/screens/home/home_page.dart';
 import 'package:telepathy/screens/settings/view.dart';
 import 'package:telepathy/screens/terms/privacy_notice.dart';

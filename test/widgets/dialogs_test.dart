@@ -7,6 +7,8 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:telepathy/core/types.dart';
 import 'package:telepathy/widgets/dialogs.dart';
+import 'package:telepathy/core/updates/update_dialog.dart';
+import 'package:telepathy/core/calls/accept_call_prompt.dart';
 import 'package:telepathy/core/updates/update_checker.dart';
 import 'package:telepathy/ui/ui.dart';
 import 'package:url_launcher_platform_interface/link.dart';

@@ -12,7 +12,7 @@ import 'package:shared_preferences_platform_interface/shared_preferences_async_p
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/types.dart';
-import 'package:telepathy/widgets/dialogs.dart';
+import 'package:telepathy/core/calls/accept_call_prompt.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/screens/settings/sections/profiles.dart';
 import 'package:telepathy/ui/ui.dart';

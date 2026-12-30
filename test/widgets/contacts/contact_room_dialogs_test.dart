@@ -12,7 +12,7 @@ import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/types.dart';
-import 'package:telepathy/widgets/dialogs.dart';
+import 'package:telepathy/core/calls/accept_call_prompt.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/ui/ui.dart';
 import 'package:telepathy/widgets/contacts/contact_widget.dart';
