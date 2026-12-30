@@ -5,7 +5,7 @@ use crate::harness::{
     DEFAULT_SAMPLE_RATE, ScriptedControl, ScriptedPeer, build_client_on, init_test_tracing,
     relay_only_network_config, wait_for_room_join_count, wait_for_room_leave_count,
 };
-use crate::room::lifecycle::{room_hash, room_offer};
+use crate::room::scripted_member::{room_hash, room_offer};
 use iroh::{EndpointAddr, RelayConfig, RelayMap, RelayUrl, SecretKey};
 use iroh_relay::server::{
     CertConfig, ClientRateLimit, RelayConfig as RelayServerConfig, RelayUrls, Server, ServerConfig,
