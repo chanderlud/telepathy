@@ -8,14 +8,14 @@ import '../types/error.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 (String, Uint8List) generateKeys() =>
-    RustLib.instance.api.crateFlutterUtilsGenerateKeys();
+    RustLib.instance.api.crateFlutterPeerIdsGenerateKeys();
 
 /// The peer ID that belongs to the secret key of a profile.
 String peerIdFromKey({required List<int> key}) =>
-    RustLib.instance.api.crateFlutterUtilsPeerIdFromKey(key: key);
+    RustLib.instance.api.crateFlutterPeerIdsPeerIdFromKey(key: key);
 
 String roomHash({required List<String> peers}) =>
-    RustLib.instance.api.crateFlutterUtilsRoomHash(peers: peers);
+    RustLib.instance.api.crateFlutterPeerIdsRoomHash(peers: peers);
 
 bool validatePeerId({required String peerId}) =>
-    RustLib.instance.api.crateFlutterUtilsValidatePeerId(peerId: peerId);
+    RustLib.instance.api.crateFlutterPeerIdsValidatePeerId(peerId: peerId);

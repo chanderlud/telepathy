@@ -5,7 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:telepathy/core/rust/flutter.dart';
-import 'package:telepathy/core/rust/flutter/utils.dart';
+import 'package:telepathy/core/rust/flutter/peer_ids.dart';
 import 'package:telepathy/core/types.dart';
 import 'package:telepathy/core/utils/console.dart';
 import 'package:telepathy/core/utils/frontend_errors.dart';
