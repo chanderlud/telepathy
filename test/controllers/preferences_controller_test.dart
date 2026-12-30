@@ -11,7 +11,7 @@ import 'package:shared_preferences_platform_interface/types.dart';
 import 'package:telepathy/app.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/frb_generated.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/core/utils/console.dart';
 
 import '../support/mock_app.dart';

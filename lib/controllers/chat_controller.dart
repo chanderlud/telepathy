@@ -6,7 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/core/rust/player.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/models/index.dart';
 
 /// A file waiting in the composer: its name, its bytes, and where it was read

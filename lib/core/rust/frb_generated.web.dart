@@ -16,7 +16,14 @@ import 'lib.dart';
 import 'overlay.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_web.dart';
 import 'player.dart';
-import 'types.dart';
+import 'types/chat.dart';
+import 'types/codec.dart';
+import 'types/contact.dart';
+import 'types/error.dart';
+import 'types/event.dart';
+import 'types/network.dart';
+import 'types/screenshare.dart';
+import 'types/video.dart';
 
 abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RustLibApiImplPlatform({

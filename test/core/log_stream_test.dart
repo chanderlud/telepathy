@@ -6,7 +6,7 @@ import 'package:telepathy/core/rust/flutter/logging.dart';
 import 'package:telepathy/core/rust/frb_generated.dart';
 import 'package:telepathy/core/rust/overlay.dart';
 import 'package:telepathy/core/rust/player.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 
 import '../support/native_rust_lib.dart';
 

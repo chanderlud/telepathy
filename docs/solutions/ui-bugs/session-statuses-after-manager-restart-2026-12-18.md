@@ -12,7 +12,7 @@ root_cause: stale_state
 resolution_type: code_fix
 related_components:
   - lib/controllers/state_controller.dart
-  - rust/telepathy-core/src/types.rs
+  - rust/telepathy-core/src/types/event.rs
 tags: [flutter, session-manager, session-status, widget-test]
 ---
 

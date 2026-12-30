@@ -1,6 +1,6 @@
 import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/core/rust/flutter.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/core/utils/console.dart';
 
 /// Whether [state] belongs to a call the app does not show. One that connects

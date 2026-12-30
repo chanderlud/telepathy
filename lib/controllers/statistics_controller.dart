@@ -3,7 +3,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:telepathy/core/utils/format_utils.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 
 class StatisticsController extends ChangeNotifier {
   static const int lossWindowSize = 100;

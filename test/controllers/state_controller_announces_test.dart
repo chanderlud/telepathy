@@ -3,7 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/core/rust/lib.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/models/room.dart';
 
 import '../support/fake_contact.dart';

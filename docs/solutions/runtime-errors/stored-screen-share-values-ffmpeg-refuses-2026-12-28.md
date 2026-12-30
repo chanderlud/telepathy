@@ -12,7 +12,7 @@ symptoms:
 root_cause: missing_validation
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/types.rs
+  - rust/telepathy-core/src/types/screenshare.rs
 tags: [screenshare, settings, ffmpeg, validation]
 ---
 
@@ -36,6 +36,6 @@ height of 0 could pass FFmpeg's test run and then be refused by every share.
 
 ## Test coverage
 
-- `stored_screenshare_values_that_ffmpeg_refuses_are_replaced` in `types.rs`.
-- `a_video_setting_out_of_range_is_refused_by_name_and_keeps_the_settings` in `types.rs`.
+- `stored_screenshare_values_that_ffmpeg_refuses_are_replaced` in `types/tests.rs`.
+- `a_video_setting_out_of_range_is_refused_by_name_and_keeps_the_settings` in `types/tests.rs`.
 - The `settings` fuzz target of the campaign checks the ranges for arbitrary stored bytes.

@@ -11,7 +11,7 @@ import 'package:telepathy/core/utils/console.dart';
 import 'package:telepathy/core/utils/turn_queue.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/core/rust/flutter.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 
 class NetworkSettingsController with ChangeNotifier {
   final SharedPreferencesAsync options;

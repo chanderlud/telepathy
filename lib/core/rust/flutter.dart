@@ -8,7 +8,14 @@ import 'lib.dart';
 import 'overlay.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'player.dart';
-import 'types.dart';
+import 'types/chat.dart';
+import 'types/codec.dart';
+import 'types/contact.dart';
+import 'types/error.dart';
+import 'types/event.dart';
+import 'types/network.dart';
+import 'types/screenshare.dart';
+import 'types/video.dart';
 
 // These functions are ignored because they are not marked as `pub`: `frontend_handler`, `parse_blocked`, `parse_peer_id`
 

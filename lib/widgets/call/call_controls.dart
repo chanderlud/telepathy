@@ -9,7 +9,7 @@ import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/screens/settings/view.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/flutter.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/ui/ui.dart';
 
 class VideoControlActions {

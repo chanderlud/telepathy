@@ -1,6 +1,6 @@
 import 'dart:typed_data';
 
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 
 /// A chat message as the backend delivers it, in the first call by default.
 ReceivedChat receivedChat({

@@ -7,7 +7,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/controllers/chat_controller.dart';
 import 'package:telepathy/controllers/state_controller.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/core/utils/file_name.dart';
 import 'package:telepathy/core/utils/io_shim.dart';
 import 'package:telepathy/models/index.dart';
