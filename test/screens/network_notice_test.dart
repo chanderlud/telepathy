@@ -121,6 +121,63 @@ void main() {
     await settle(tester);
   }
 
+  testWidgets('the notice says which servers are in use meanwhile',
+      (WidgetTester tester) async {
+    String notice() => tester
+        .widget<Text>(find.textContaining('Telepathy no longer uses'))
+        .data!;
+
+    // Only the DNS server is gone, and discovery is the default one.
+    MockApp app = await MockApp.create('empty');
+    await storeCustomDns(app.options);
+    await launch(tester, app);
+    expect(
+        notice(),
+        'Telepathy no longer uses your custom DNS server. It already looks up '
+        "contacts through n0's default Pkarr relay instead, so contacts that "
+        'only your DNS server knew may be offline. You can enter a Pkarr '
+        'relay of your own in Settings → Networking.');
+    await quit(tester);
+
+    // The user has a discovery server of their own that is still in use.
+    app = await MockApp.create('empty');
+    await storeCustomDns(app.options);
+    await app.options.setBool('customPkarrEnabled', true);
+    await app.options.setString('pkarrRelay', 'https://pkarr.example.com');
+    const MethodChannel windowManager = MethodChannel('window_manager');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        windowManager, (MethodCall call) async => null);
+    app.network.networkSettings = await app.network.loadNetworkSettings();
+    await tester.pumpWidget(MultiProvider(
+        key: UniqueKey(),
+        providers: app.providers,
+        child: const TelepathyApp()));
+    await settle(tester);
+    expect(
+        notice(),
+        'Telepathy no longer uses your custom DNS server. It already looks up '
+        'contacts through your Pkarr relay instead, so contacts that only '
+        'your DNS server knew may be offline.');
+    expect(find.text('Review Settings'), findsNothing);
+    await quit(tester);
+
+    // Servers were skipped as well.
+    app = await MockApp.create('empty');
+    await storeCustomDns(app.options);
+    await storePublicHttpServers(app.options);
+    await launch(tester, app);
+    expect(
+        notice(),
+        'Telepathy no longer uses your custom DNS server. It already looks up '
+        "contacts through n0's default Pkarr relay instead, so contacts that "
+        'only your DNS server knew may be offline.\n\n'
+        'Telepathy skipped saved server addresses that need HTTPS. It already '
+        "uses n0's default servers where no valid address remains, so "
+        'contacts on your own servers may be offline. In Settings → '
+        'Networking, enter https:// addresses or turn off the custom '
+        'servers.');
+  });
+
   testWidgets('the notices of a start come one after the other',
       (WidgetTester tester) async {
     final MockApp app = await MockApp.create('empty');
