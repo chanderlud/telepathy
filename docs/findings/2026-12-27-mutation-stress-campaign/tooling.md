@@ -88,6 +88,7 @@ with a run on macOS and iOS. The table of findings covers all seven.
 | MS-TOOLING-54 | Missing test | - | `telepathy-cli` `runner.rs` | Nine audio commands are sent by no test, and `set_muted` and `stop_session` by none that checks what they do | Added |
 | MS-TOOLING-55 | Bug | High | `android/app/src/main`, `lib/app.dart` | On Android 16 a call or room ends about 40 seconds after the app leaves the front | Open in [#195](https://github.com/chanderlud/telepathy/issues/195) |
 | MS-TOOLING-56 | Bug | Medium | `android/app/src/main/AndroidManifest.xml` | A change of the system's font weight recreates the activity and ends a call | Fixed |
+| MS-TOOLING-70 | Bug | Low | `telepathy-cli` `runner.rs` | A server URL that is refused at the start is not named | Fixed |
 | MS-TOOLING-80 | Missing test | - | `system-tests/tests` | No system test shows that a contact is looked up on the PKARR server alone | Added |
 | MS-TOOLING-81 | Cleanup | - | `system-tests/`, skill, `CONTRIBUTING.md` | An attribute and the wording of the DNS path were left | Removed |
 | MS-TOOLING-82 | Docs | Low | `docs/CLI.md`, `PRIVACY.md` | Neither says what the end of DNS lookups does to removed options, to older versions and to servers of one's own | Fixed. The effective date is open |
@@ -1786,9 +1787,9 @@ time.
 | Build | The peer | The app 10 s later |
 |---|---|---|
 | `630a7f7f`, release | Path relayed after 5.7 s, `CallEnded ["The session was stopped", false]` after 6.8 s | "Inactive" |
-| `cb0e6a64`, with #195, release | `CallEnded ["", true]` after 0.1 s | "Inactive", the call service and its notification gone |
+| The same with #195 merged, release | `CallEnded ["", true]` after 0.1 s | "Inactive", the call service and its notification gone |
 | `fa3cf0e9`, debug | No change | The timer reads 00:00:15 |
-| `0dbbe7bd`, with #195, release | No change | The timer reads 00:00:16, the service is in the foreground, and the events log has no `onDestroy` or `onCreate` |
+| `fa3cf0e9` with #195 merged, release | No change | The timer reads 00:00:16, the service is in the foreground, and the events log has no `onDestroy` or `onCreate` |
 
 **Fix.** `configChanges` also names `fontWeightAdjustment`, `grammaticalGender`, `colorMode`, `mcc`, `mnc`, `navigation`
 and `touchscreen`. None of them changes what Flutter draws from resources. No automated test covers the
@@ -1879,7 +1880,7 @@ context from `JNI_OnLoad`, into `MainActivity.onCreate`, before `super.onCreate`
 
 ### #195 on top of #220
 
-The branch `fix/background-calls-195` at `e47208c4` was merged with `codex/msc-ui` in a scratch branch that
+The branch `fix/background-calls-195` was merged with `codex/msc-ui` in a scratch branch that
 was not pushed. The one conflict was `MainActivity.kt`. It is resolved by keeping the `calls` channel of #195
 and the `onCreate` of #220, and by dropping the `init` block that loaded the library.
 
@@ -1955,7 +1956,7 @@ the scripts and their tests, because the privileged wrapper did not run here.
 | Document | Was | Now |
 |---|---|---|
 | `docs/CLI.md` | Nothing about the removed options | `--dns-endpoint` and `--dns-origin-domain` fail at startup with "unknown argument". `TELEPATHY_DNS_ENDPOINT` and `TELEPATHY_DNS_ORIGIN_DOMAIN` are ignored without a message |
-| `PRIVACY.md` | Installed apps up to 2.11.0 look Peer IDs up over DNS, which "Older versions" left out. Nothing about an upgrade with servers of one's own, or about a contact's relay | All three are said. The text assumes the fixes for GLM-220-01 and 02, which are on another branch |
+| `PRIVACY.md` | Installed apps up to 2.11.0 look Peer IDs up over DNS, which "Older versions" left out. Nothing about an upgrade with servers of one's own, or about a contact's relay | All three are said. The text counts on the fixes of MS-ROOMS-31 and 32 |
 | `encrypted-peer-discovery-2026-12-29.md` | Nothing about an upgrade | A section on upgrades, and the new system test |
 | `docs/SYSTEM-TESTS.md` | No word on the lookup test, and old counts | Both |
 | `docs/BROWSER-TESTS.md` | Matches the code | Unchanged |
@@ -2038,3 +2039,15 @@ the namespace and could not be set up there. They passed in the first run.
 
 The browser tests did not run, because their fixtures were not touched. `run-privileged.sh` did not run,
 because it needs root. No Rust or Dart code changed.
+
+## The server URLs of the CLI (#220)
+
+### MS-TOOLING-70: which URL is refused
+
+The CLI passed on only the reason, "Use HTTPS unless the server is on localhost or a private IP address". It
+is the same for `--relay-url` and `--pkarr-relay`, and both are often set in the environment. The message now
+starts with "relay URL", "PKARR URL" or "bind address". `053c443f`,
+`commands::a_server_url_that_is_refused_is_named_before_the_cli_exits`.
+
+#220 removed the DNS options. A script that still passes `--dns-endpoint` or `--dns-origin-domain` stops with
+"unknown argument", and their environment variables are ignored. `docs/CLI.md` says so now.

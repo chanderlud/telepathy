@@ -499,7 +499,11 @@ impl TryFrom<NetworkSettings> for ParsedNetworkSettings {
             .map(|urls| {
                 urls.iter()
                     .map(|url| {
-                        parse_server_url(url, NetworkSettingsField::Relays).map(RelayUrl::from)
+                        let mut url = parse_server_url(url, NetworkSettingsField::Relays)?;
+                        // A relay never gets them, and the app publishes the URL for its contacts.
+                        _ = url.set_username("");
+                        _ = url.set_password(None);
+                        Ok(RelayUrl::from(url))
                     })
                     .collect::<Result<Vec<_>, _>>()
                     .map(RelayMap::from_iter)
@@ -508,7 +512,14 @@ impl TryFrom<NetworkSettings> for ParsedNetworkSettings {
         let pkarr_relay = settings
             .pkarr_relay
             .map(|url| parse_server_url(&url, NetworkSettingsField::PkarrRelay))
-            .transpose()?;
+            .transpose()?
+            .map(|mut url| {
+                // The Peer ID is added as a segment, which would leave an empty one before it.
+                if let Ok(mut path) = url.path_segments_mut() {
+                    path.pop_if_empty();
+                }
+                url
+            });
         Ok(Self {
             listen_port: settings.listen_port,
             bind_addresses,
@@ -1007,7 +1018,10 @@ fn parse_server_url(input: &str, field: NetworkSettingsField) -> Result<Url, Net
     Ok(url)
 }
 
-fn check_server_url(url: &Url, field: NetworkSettingsField) -> Result<(), NetworkSettingsError> {
+pub(crate) fn check_server_url(
+    url: &Url,
+    field: NetworkSettingsField,
+) -> Result<(), NetworkSettingsError> {
     // Never resolve a name to decide whether it is safe to use HTTP.
     let local = match url.host() {
         Some(Host::Domain(name)) => matches!(name, "localhost" | "localhost."),
@@ -1451,6 +1465,40 @@ mod tests {
         assert_eq!(written.pkarr_relay.as_deref(), Some(VALID_PKARR));
     }
 
+    /// The app publishes its relay's URL in a record that anyone with its Peer ID can read.
+    #[test]
+    fn a_password_in_a_url_is_kept_for_discovery_and_never_for_a_relay() {
+        let url = "https://amina:s3cret@iroh.example:8443/";
+        let written = read_back(NetworkSettings {
+            relays: Some(vec![url.into()]),
+            pkarr_relay: Some(url.into()),
+            ..NetworkSettings::default()
+        });
+
+        assert_eq!(written.relays.unwrap(), ["https://iroh.example:8443/"]);
+        assert_eq!(written.pkarr_relay.as_deref(), Some(url));
+    }
+
+    #[test]
+    fn a_slash_at_the_end_of_the_discovery_path_makes_no_difference() {
+        for (url, expected) in [
+            ("https://iroh.example/pkarr/", "https://iroh.example/pkarr"),
+            ("https://iroh.example/pkarr", "https://iroh.example/pkarr"),
+            ("https://iroh.example/", "https://iroh.example/"),
+            (
+                "https://iroh.example/?key=a/",
+                "https://iroh.example/?key=a/",
+            ),
+        ] {
+            let written = read_back(NetworkSettings {
+                pkarr_relay: Some(url.into()),
+                ..NetworkSettings::default()
+            });
+
+            assert_eq!(written.pkarr_relay.as_deref(), Some(expected));
+        }
+    }
+
     #[test]
     fn both_server_settings_allow_http_only_on_local_networks() {
         for url in [
@@ -1463,6 +1511,11 @@ mod tests {
             "http://192.168.254.2:8080/pkarr",
             "http://[::1]",
             "http://[fd12::1]",
+            "http://0x7f.1",
+            "http://2130706433",
+            "http://012.0.0.1",
+            "http://localhost#@relay.example.org",
+            "http://localhost:0",
         ] {
             assert!(super::is_allowed_server_url(url.into()), "{url}");
             let settings = NetworkSettings {
@@ -1480,6 +1533,19 @@ mod tests {
             "http://192.0.2.2",
             "http://[2606:4700:4700::1111]",
             "http://[::ffff:8.8.8.8]",
+            "http://[::ffff:127.0.0.1]",
+            "http://010.0.0.1",
+            "http://0x08080808",
+            "http://0.0.0.0",
+            "http://169.254.0.1",
+            "http://100.64.0.1",
+            "http://[fe80::1]",
+            "http://192.167.255.255",
+            "http://localhost..",
+            "http://localhost%2eexample.org",
+            "http://localhost:65536",
+            " https://relay.example.org",
+            "ht\ntps://relay.example.org",
             "ws://localhost",
             "file:///tmp/relay",
             "https:relay.example.org",

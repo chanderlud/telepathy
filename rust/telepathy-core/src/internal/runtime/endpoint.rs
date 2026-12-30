@@ -1,3 +1,5 @@
+#[cfg(not(target_family = "wasm"))]
+mod discovery;
 mod relay_window;
 
 use crate::internal::error::ErrorKind;
@@ -6,6 +8,9 @@ use crate::internal::runtime::RuntimeIntent;
 use crate::internal::runtime::peer_crypto;
 use crate::internal::{ALPN, Result};
 use crate::types::{ManagerState, NetworkValues};
+#[cfg(not(target_family = "wasm"))]
+use discovery::Discovery;
+#[cfg(target_family = "wasm")]
 use iroh::address_lookup::{PkarrPublisher, PkarrResolver};
 use iroh::endpoint::{Builder, default_relay_mode, presets};
 use iroh::{Endpoint, RelayMode, RelayProtocolVersion, SecretKey, Watcher};
@@ -20,6 +25,7 @@ use tokio::select;
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 use tracing::{instrument, trace};
+use url::Url;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::sleep;
 
@@ -93,14 +99,8 @@ impl RuntimeIntent {
         // Older clients publish the same signed records. Never query DNS for a peer ID.
         if let Some(configured) = address_lookup {
             endpoint_builder = endpoint_builder.address_lookup(configured);
-        } else if let Some(relay) = settings.pkarr_relay {
-            endpoint_builder = endpoint_builder
-                .address_lookup(PkarrPublisher::builder(relay.clone()))
-                .address_lookup(PkarrResolver::builder(relay));
         } else {
-            endpoint_builder = endpoint_builder
-                .address_lookup(PkarrPublisher::n0_dns())
-                .address_lookup(PkarrResolver::n0_dns());
+            endpoint_builder = add_discovery(endpoint_builder, settings.pkarr_relay);
         }
 
         #[cfg(not(target_family = "wasm"))]
@@ -126,6 +126,23 @@ impl RuntimeIntent {
         }
 
         Ok(endpoint_builder)
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn add_discovery(builder: Builder, server: Option<Url>) -> Builder {
+    builder.address_lookup(Discovery::on(server))
+}
+
+#[cfg(target_family = "wasm")]
+fn add_discovery(builder: Builder, server: Option<Url>) -> Builder {
+    match server {
+        Some(server) => builder
+            .address_lookup(PkarrPublisher::builder(server.clone()))
+            .address_lookup(PkarrResolver::builder(server)),
+        None => builder
+            .address_lookup(PkarrPublisher::n0_dns())
+            .address_lookup(PkarrResolver::n0_dns()),
     }
 }
 

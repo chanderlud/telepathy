@@ -4,16 +4,16 @@ The campaign tested the code at `a485f97b` by changing it in small ways and chec
 
 ## Result
 
-It found 160 bugs, of which 158 are fixed. The other two are under [Open](#open). The numbers include unbounded growth that a peer can cause, five findings marked as security, and bugs in the test harness and scripts. One bug has an ID in two areas, MS-AUDIO-16 and MS-TOOLING-29.
+It found 172 bugs, of which 170 are fixed. The other two are under [Open](#open). The numbers include unbounded growth that a peer can cause, nine findings marked as security, and bugs in the test harness and scripts. One bug has an ID in two areas, MS-AUDIO-16 and MS-TOOLING-29.
 
 | Area | Components | High | Medium | Low | Missing or weak tests | Record |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | calls | `telepathy-core`: `call/`, `session/`, `messages.rs`, `error.rs` | 0 | 6 | 4 | 13 | [calls.md](calls.md) |
-| rooms | `telepathy-core`: `room/`, `directory/`, `runtime/`, `internal.rs`, `frontend_events.rs`, `callbacks.rs` | 2 | 10 | 8 | 3 | [rooms.md](rooms.md) |
+| rooms | `telepathy-core`: `room/`, `directory/`, `runtime/`, `internal.rs`, `frontend_events.rs`, `callbacks.rs` | 2 | 14 | 11 | 3 | [rooms.md](rooms.md) |
 | audio | `telepathy-audio`, and `media/` in `telepathy-core` | 2 | 5 | 13 | 1 | [audio.md](audio.md) |
 | video | `telepathy-core`: `video/`, `overlay`, `flutter`, `types.rs`, `lib.rs` | 1 | 3 | 7 | 2 | [video.md](video.md) |
-| flutter | `lib/` and `test/` | 0 | 26 | 37 | 18 | [flutter.md](flutter.md) |
-| tooling | `telepathy-cli`, `system-tests/`, `.github/scripts/`, `scripts/`, `web/`, `rust_builder/` and the platform runners | 2 | 11 | 23 | 19 | [tooling.md](tooling.md) |
+| flutter | `lib/` and `test/` | 0 | 27 | 39 | 18 | [flutter.md](flutter.md) |
+| tooling | `telepathy-cli`, `system-tests/`, `.github/scripts/`, `scripts/`, `web/`, `rust_builder/` and the platform runners | 2 | 12 | 24 | 20 | [tooling.md](tooling.md) |
 
 Ten flaky tests were found as well. Nine are fixed, and MS-VIDEO-11 is explained in its record.
 
@@ -30,6 +30,8 @@ The high ones:
 | MS-TOOLING-55 | On Android 16 a call or room ends about 40 seconds after the app leaves the front. Open in [#195](https://github.com/chanderlud/telepathy/issues/195) |
 
 `master` was merged on 2026-12-28 at `ca0716c6`, which brought the block list. The review of the merge found two more bugs, both in blocking a peer. A block waited behind an earlier save while the peer stayed connected (MS-FLUTTER-74), and a peer that had just answered held the call for up to ten seconds after it was blocked or its contact was removed (MS-CALLS-24).
+
+`master` was merged again on 2026-12-30 at `373d1b08`, which brought #220. It looks contacts up over HTTPS and requires HTTPS for public servers. Its code was mutated and tested like the rest, and ran in an Android emulator, on macOS and in the iOS Simulator. That found 12 more bugs. In two cases a contact's Peer ID still crossed the network in plaintext, after a redirect to HTTP (MS-ROOMS-31) and to a contact with a public HTTP relay (MS-ROOMS-32). The other new ones are MS-ROOMS-30 and 33 to 36, MS-FLUTTER-82 to 84, and MS-TOOLING-56 and 70.
 
 What a peer could do to an app that does not answer events, for example a phone app in the background, is bounded now. MS-ROOMS-14, 20, 21 and 22 and MS-VIDEO-02 cover it, and the table under MS-ROOMS-20 lists every event with its bound.
 
@@ -81,5 +83,7 @@ On 2026-12-28 at about 04:00 UTC a run of the campaign broke `/dev` of the works
 - **MS-TOOLING-55.** On Android a call or room ends about 40 seconds after another app or the file picker is in front. [#195](https://github.com/chanderlud/telepathy/issues/195) has the plan, and the branch `fix/background-calls-195` is working on it. A service that was tried here kept a call for four minutes, see [tooling.md](tooling.md).
 - **Rooms over a public relay.** The public relays let one app send about 50 kB/s. The sound of a room is no longer late there (MS-ROOMS-28), but a listener hears gaps, because a room sends more than that. Each of two members gets about 75 of 100 frames and each of five about 30. [#202](https://github.com/chanderlud/telepathy/issues/202) is about relays of our own.
 - **Contacts after a lost network.** While the app is in front, contacts stay offline until retried when the network was away for more than about 30 seconds (MS-FLUTTER-79).
+- **Contacts with a public HTTP relay of their own.** Dialing one no longer works, because it would show both Peer IDs to the network. The contact can still dial the app, until it updates or takes an HTTPS relay (MS-ROOMS-32). An HTTP relay in a private network is still used, also when only the contact has configured it.
+- **Privacy Policy.** Its text has changed since its effective date, which is also `Terms.privacyVersion`. While both stay, nobody sees the notice of a changed policy (MS-TOOLING-82).
 - **Platforms.** On 2026-12-29 the code ran on a Mac with macOS 27.3.1, in the iOS Simulator with iOS 27.3 and in an Android 16 emulator. No iPhone, no Android phone and no Windows machine was used, and the overlay ran under Wine. Not settled there are a change of the default output on a Mac (MS-AUDIO-02), the microphone of a Mac, and the earpiece, headphones and Bluetooth of an iPhone (MS-AUDIO-09 and 12).
 - **Not covered.** Each record ends with what it could not cover.
