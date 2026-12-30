@@ -730,7 +730,7 @@ relay that an open connection already uses, which came from one of the other two
 lookup is the only place for the rule.
 
 **What the user sees.** This concerns contacts with an old version and a public HTTP relay of their own. A
-version with #220 no longer starts with such a relay and takes the default one.
+version with #220 no longer starts with such a relay and takes another valid or the default one.
 
 | | Before | After |
 |---|---|---|
@@ -745,8 +745,8 @@ meet depends on the contact dialing, which it does when it starts.
 ### MS-ROOMS-33: a publisher that stops
 
 The publisher waited for its answer without a limit too. After one request that was not answered, none
-followed within 45 s, and nothing would have ended the wait while the connection stayed open. Contacts would then find an old relay, or none. It now
-gives up after ten seconds and tries again after one second, then two and so on, up to five minutes.
+followed within 45 s, and nothing would have ended the wait while the connection stayed open. Contacts
+would then find an old relay, or none. It now gives up after ten seconds and tries again after one second, then two and so on, up to five minutes.
 `919b334c`, `the_address_is_published_again_after_a_failure_and_from_time_to_time`.
 
 ### MS-ROOMS-34: an answer of any size
@@ -1130,6 +1130,11 @@ nobody in it, as it also does after its last member has left.
 | All integration tests | 461 of 461, 210 s |
 | All integration tests, `--stress-count 3` | 3 of 3 rounds of 461 tests |
 | The tests of the runtime, of restarts and of `session::admission::`, `--stress-count 10`, before the rebase | 10 of 10 rounds of 61 tests, 342 s |
+| After MS-ROOMS-30 to 36, at 11de5fb4 with retries off: main suite | 817 of 817, 33 s |
+| All integration tests | 464 of 464, 213 s |
+| Unit tests of the endpoint and the settings, `--stress-count 10` | 10 of 10 rounds of 48 tests, 53 s |
+| Integration tests of the network settings, `--stress-count 10` | 10 of 10 rounds of 9 tests, 308 s |
+| `cargo check` for `wasm32-unknown-unknown` and for Android `arm64-v8a`, and the bridge codegen | Both pass, and the bindings do not change |
 | Random directory histories, 120 steps each with three peers | 3,000 and 60,000 histories without a missed wake-up or a session left running. With one wake-up removed the probe failed at history 7 |
 | Random scheduler histories, 400 steps each with up to 24 members, before 32018751 | 20,000 histories with 1.6 million dials, 535 s. No member starved and the limit on dials held |
 | The same with the final scheduler, seeds 11 to 14 | 4 runs of 5,000 histories, 190 s each, all passed |
