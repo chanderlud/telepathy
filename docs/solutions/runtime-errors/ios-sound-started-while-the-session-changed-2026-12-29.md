@@ -34,8 +34,15 @@ was found, only the line in the system log.
 The player starts its stream, and the call changes the session, under
 `telepathy_audio::devices::lock_session_change`. It exists only on iOS.
 
+Closing a stream needs no lock. A stop that begins during the change waits for the new device and then
+returns. None of 296 rounds around the change hung. PR #212 saw one abort with "Stop: RPC timeout" in the
+Simulator. It could not be repeated, on the present code or on the teardown that branch had, and its
+cause is not known.
+
 ## Prevention
 
 - Code that opens a stream outside a call, or changes the session, has to hold the lock on iOS.
 - To look for this kind of overlap, start the app afresh for each run and move the delay between the
   two steps in small amounts. Calls with an instant answer met it once in 13.
+- Read from the system log where each run landed, and correct the next delay by it. The first use of
+  audio in a fresh app takes 0.4 to 1 s, so a fixed delay drifts out of a window of 30 ms.
