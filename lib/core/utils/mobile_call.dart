@@ -11,21 +11,30 @@ import 'package:telepathy/core/utils/console.dart';
 /// actions need to identify their call before then, including during setup.
 class MobileCall {
   static const _channel = MethodChannel('telepathy/call');
+
+  /// How long the system gets to bring up the service of a call.
+  static const Duration startLimit = Duration(seconds: 10);
   static int _nextGeneration = 0;
   int? _generation;
   AppLifecycleListener? _listener;
 
-  Future<void> start(Future<void> Function() hangUp) async {
+  /// Set while [start] waits for the system, and completed by [stop].
+  Completer<void>? _startStopped;
+
+  /// Returns whether the system now runs the call. It is false when the call
+  /// was stopped while the system was still starting it.
+  Future<bool> start(Future<void> Function() hangUp) async {
     if (kIsWeb ||
         (defaultTargetPlatform != TargetPlatform.android &&
             defaultTargetPlatform != TargetPlatform.iOS)) {
-      return;
+      return true;
     }
 
     if (_generation != null) {
       throw const DartError(message: 'There is a call already active');
     }
     final generation = _generation = ++_nextGeneration;
+    final stopped = _startStopped = Completer<void>();
     _listener = AppLifecycleListener(onDetach: hangUp);
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'hangUp' && call.arguments == _generation) {
@@ -33,20 +42,38 @@ class MobileCall {
       }
     });
     try {
-      await _channel.invokeMethod<void>('start', generation);
+      // An answer of the system that comes after the stop or the limit is
+      // dropped, and the stop sent by then ends what it started.
+      await Future.any([
+        _channel.invokeMethod<void>('start', generation),
+        stopped.future,
+      ]).timeout(startLimit);
     } on Exception catch (error) {
       if (_generation == generation) stop();
       DebugConsole.error('Could not start call audio: $error');
-      throw const DartError(
-        message: 'Could not start call audio. Open Telepathy and try again.',
+      throw DartError(
+        message: error is TimeoutException
+            ? 'Call audio took too long to start. Try the call again.'
+            : 'Could not start call audio. Open Telepathy and try again.',
       );
     }
+    if (_generation != generation) return false;
+    _startStopped = null;
+    return true;
+  }
+
+  /// Stops a call that the system is still starting. One that runs stays
+  /// until [stop].
+  void cancelStart() {
+    if (_startStopped != null) stop();
   }
 
   void stop() {
     final generation = _generation;
     if (generation == null) return;
     _generation = null;
+    _startStopped?.complete();
+    _startStopped = null;
     _listener?.dispose();
     _listener = null;
     _channel.setMethodCallHandler(null);

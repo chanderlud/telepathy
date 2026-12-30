@@ -266,6 +266,7 @@ class StateController extends ChangeNotifier {
     }
     _callLifecycle = CallLifecycle.ending;
     _endOwed = true;
+    mobileCall.cancelStart();
     _clearVideoSession();
     notifyListeners();
     return true;

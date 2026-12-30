@@ -23,9 +23,11 @@ Future<void> runOutgoingCallStartLifecycle({
     if (stateController.callLifecycle != CallLifecycle.connecting) return;
     await requestCallNotifications();
     if (stateController.callLifecycle != CallLifecycle.connecting) return;
-    await stateController.mobileCall
+    final bool running = await stateController.mobileCall
         .start(() => stateController.hangUp(telepathy));
-    if (stateController.callLifecycle != CallLifecycle.connecting) return;
+    if (!running || stateController.callLifecycle != CallLifecycle.connecting) {
+      return;
+    }
     callId = await startRequest();
   } on DartError catch (error) {
     // The user has already seen a call that ended meanwhile end.

@@ -68,9 +68,13 @@ class CoreEventHandler {
           return;
         }
         try {
-          await stateController.mobileCall
-              .start(() => stateController.hangUp(telepathy));
-          prepared = true;
+          // The answer to an offer that ends must not wait for the service.
+          prepared = await Future.any([
+            stateController.mobileCall
+                .start(() => stateController.hangUp(telepathy)),
+            closed.future.then((_) => false),
+          ]);
+          if (closed.isCompleted) stateController.mobileCall.cancelStart();
         } on DartError catch (error) {
           final context = navigatorKey.currentContext;
           if (!closed.isCompleted && context != null && context.mounted) {

@@ -11,6 +11,7 @@ import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/core_event_handler.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/utils/mobile_call.dart';
 import 'package:telepathy/core/utils/sound_effects.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/ui/ui.dart';
@@ -276,7 +277,7 @@ void main() {
     expect(mobile.calls.last.arguments, current);
   }, variant: mobileApps);
 
-  testWidgets('an expired offer releases a service that was still starting',
+  testWidgets('an offer that ends while its service starts is declined at once',
       (tester) async {
     final ready = Completer<void>();
     mobile.start = ready.future;
@@ -285,10 +286,39 @@ void main() {
     await press(tester, 'Accept');
     expect(telepathy.answers, isEmpty);
     await deliver(tester, const CoreEvent.incomingCallClosed(promptId: 7));
+    expect(telepathy.answers, [(7, false)]);
+    expect(state.hasLiveCall, isFalse);
+    expect(mobile.calls.map((c) => c.method), ['start', 'stop']);
+    expect(mobile.calls.last.arguments, mobile.calls.first.arguments);
+
+    // The system reports the service as started only now.
     ready.complete();
     await tester.pumpAndSettle();
     expect(telepathy.answers, [(7, false)]);
     expect(state.hasLiveCall, isFalse);
+
+    mobile.start = null;
+    await ring(tester, 8);
+    await press(tester, 'Accept');
+    expect(telepathy.answers.last, (8, true));
+    expect(state.callId, 8);
+    expect(mobile.calls.map((c) => c.method), ['start', 'stop', 'start']);
+  }, variant: mobileApps);
+
+  testWidgets('a call accepted while its service does not start is declined',
+      (WidgetTester tester) async {
+    mobile.start = Completer<void>().future;
+    await open(tester);
+    await ring(tester, 7);
+    await press(tester, 'Accept');
+    expect(telepathy.answers, isEmpty);
+
+    await tester.pump(MobileCall.startLimit);
+    await tester.pumpAndSettle();
+    expect(telepathy.answers, <(int, bool)>[(7, false)]);
+    expect(state.hasLiveCall, isFalse);
+    expect(find.text('Call audio took too long to start. Try the call again.'),
+        findsOneWidget);
     expect(mobile.calls.map((c) => c.method), ['start', 'stop']);
   }, variant: mobileApps);
 
