@@ -16,8 +16,8 @@ from pathlib import Path
 
 from select_jobs import ALL_JOBS, ALL_TARGETS, FLUTTER_BUILDS, RULES, select_for_paths
 
-ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = Path(__file__).with_name("select_jobs.py")
+ROOT = Path(__file__).resolve().parents[3]
+SCRIPT = Path(__file__).resolve().parents[1] / "select_jobs.py"
 
 APP_JOBS = {"lint_flutter", "test_flutter", "build_flutter", "browser_tests", "smoke"}
 CLI_JOBS = {

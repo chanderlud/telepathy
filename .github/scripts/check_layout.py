@@ -89,10 +89,11 @@ def source_files(root: Path) -> dict[PurePosixPath, str]:
     return files
 
 
-def main(arguments: list[str]) -> int:
-    root = Path(__file__).resolve().parents[2]
+def main(arguments: list[str], root: Path = Path(__file__).resolve().parents[2]) -> int:
     wanted = tuple(arguments)
-    problems = [line for line in layout_problems(source_files(root)) if line.startswith(wanted or "")]
+    problems = [
+        problem for problem in layout_problems(source_files(root)) if problem.startswith(wanted or "")
+    ]
     for problem in problems:
         print(problem)
     if problems:

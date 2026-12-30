@@ -9,7 +9,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
-SCRIPT = Path(__file__).with_name("package_release.sh")
+SCRIPT = Path(__file__).resolve().parents[1] / "package_release.sh"
 
 # What the release downloads, by artifact. A trailing slash marks a directory.
 LINUX_FILES = ("telepathy.deb", "telepathy.rpm", "telepathy/telepathy")

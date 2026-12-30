@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-SCRIPT = Path(__file__).with_name("star_history.py")
+SCRIPT = Path(__file__).resolve().parents[1] / "star_history.py"
 SVG = "{http://www.w3.org/2000/svg}"
 FIRST_STAR = datetime(2025, 11, 20, 8, 30, tzinfo=timezone.utc)
 
