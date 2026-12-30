@@ -27,11 +27,19 @@ class HomePage extends StatelessWidget {
     final double keyboardInset = ModalRoute.isCurrentOf(context) ?? true
         ? MediaQuery.viewInsetsOf(context).bottom
         : 0;
-    return ColoredBox(
-      color: context.tp.colors.bgApp,
-      child: Padding(
-        padding: EdgeInsets.only(bottom: keyboardInset),
-        child: _buildBody(context, isTyping: keyboardInset > 0),
+    final bool isTyping = keyboardInset > 0;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      excludeFromSemantics: true,
+      // An iPhone's keyboard has no key that only closes it.
+      onTap:
+          isTyping ? () => FocusManager.instance.primaryFocus?.unfocus() : null,
+      child: ColoredBox(
+        color: context.tp.colors.bgApp,
+        child: Padding(
+          padding: EdgeInsets.only(bottom: keyboardInset),
+          child: _buildBody(context, isTyping: isTyping),
+        ),
       ),
     );
   }
@@ -138,9 +146,10 @@ class HomePage extends StatelessWidget {
                     children: [
                       if (isShortWide)
                         Expanded(
-                            child: inRoom
-                                ? const RoomDetailsWidget()
-                                : contactsList)
+                            child: SizedBox.expand(
+                                child: inRoom
+                                    ? const RoomDetailsWidget()
+                                    : contactsList))
                       else
                         Container(
                           constraints: BoxConstraints(maxHeight: topHeight),

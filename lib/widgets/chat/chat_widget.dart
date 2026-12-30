@@ -152,6 +152,10 @@ class ChatWidgetState extends State<ChatWidget> {
                 onNotification: _followNewest,
                 child: ListView.builder(
                     controller: _scroll,
+                    // A trackpad drags too, and types on a keyboard of its own.
+                    keyboardDismissBehavior: TpDensity.usesTouchTargets
+                        ? ScrollViewKeyboardDismissBehavior.onDrag
+                        : ScrollViewKeyboardDismissBehavior.manual,
                     scrollCacheExtent:
                         const ScrollCacheExtent.pixels(_laidOutAhead),
                     padding: const EdgeInsets.fromLTRB(_inset, 8, _inset, 0),

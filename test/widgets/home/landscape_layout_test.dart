@@ -4,11 +4,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/chat_controller.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/models/index.dart';
 import 'package:telepathy/ui/ui.dart';
 import 'package:telepathy/widgets/call/call_controls.dart';
+import 'package:telepathy/widgets/call/room_details_widget.dart';
 import 'package:telepathy/widgets/chat/chat_widget.dart';
 import 'package:telepathy/widgets/contacts/contact_widget.dart';
 import 'package:telepathy/widgets/contacts/contacts_list.dart';
+import 'package:telepathy/widgets/home/home_tab_view.dart';
 
 import '../../support/control_finders.dart';
 import '../../support/fake_contact.dart';
@@ -198,6 +201,64 @@ void main() {
         .map((RenderBox row) => row.size.height);
     expect(heights, hasLength(5));
     expect(heights, everyElement(inInclusiveRange(minRowHeight, 70)));
+  }, variant: onAPhone);
+
+  group('the keyboard of the chat closes and keeps the draft', () {
+    late ChatStateController chat;
+
+    Future<void> type(WidgetTester tester) async {
+      harness.startCallWith(alice);
+      await pumpPhone(tester, const Size(844, 390));
+      await tester.tap(find.bySemanticsLabel('Chat'));
+      await tester.pumpAndSettle();
+      chat =
+          tester.element(find.byType(ChatWidget)).read<ChatStateController>();
+      await tester.enterText(messageField, 'On my way');
+      await openKeyboard(tester, 220);
+      expect(tester.testTextInput.isVisible, isTrue);
+    }
+
+    void expectClosed(WidgetTester tester) {
+      expect(tester.testTextInput.isVisible, isFalse);
+      expect(chat.messageInput.text, 'On my way');
+      expect(harness.telepathy.sentChats, isEmpty);
+    }
+
+    testWidgets('with a tap beside the field', (WidgetTester tester) async {
+      await type(tester);
+      await tester.tapAt(
+          tester.getTopLeft(find.byType(ChatWidget)) + const Offset(40, 10));
+      await tester.pump();
+      expectClosed(tester);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+    testWidgets('with a drag over the messages', (WidgetTester tester) async {
+      await type(tester);
+      for (int i = 0; i < 12; i++) {
+        chat.messageReceived(receivedChat(text: 'Message $i'));
+      }
+      await tester.pumpAndSettle();
+      await tester.drag(find.text('Message 11'), const Offset(0, 60));
+      await tester.pump();
+      expectClosed(tester);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  });
+
+  testWidgets('the room is as tall as the panel beside it',
+      (WidgetTester tester) async {
+    final Room room = Room(
+        id: 'retro',
+        nickname: 'Friday Retro',
+        peerIds: <String>[alice.peerId()]);
+    harness.addRoom(room);
+    harness.stateController
+      ..setPendingRoom(room)
+      ..promotePendingCall();
+    await pumpPhone(tester, const Size(915, 411));
+
+    final Rect details = tester.getRect(find.byType(RoomDetailsWidget));
+    final Rect panel = tester.getRect(find.byType(HomeTabView));
+    expect((details.top, details.bottom), (panel.top, panel.bottom));
   }, variant: onAPhone);
 
   testWidgets('turning the phone keeps the chat open',
