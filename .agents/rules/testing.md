@@ -13,6 +13,7 @@ A test should fail when someone subtly breaks the feature it covers, so it has t
 
 - Don't add test-only production code, feature-gated hooks or runtime switches to make a test possible. Configure production code through its public configuration.
 - Cargo features such as `integration-testing` may pull in test-only dependencies and gate files under `tests/`. Keep test-specific `cfg` branches out of `src/`.
+- Fixtures and test doubles live with the tests that use them. [code-layout.md](code-layout.md) says where the tests themselves go.
 - Mock only external services, such as third-party APIs, and never the code under test. If an internal mock is unavoidable, explain why in a code comment.
 
 ## Never pin file contents
