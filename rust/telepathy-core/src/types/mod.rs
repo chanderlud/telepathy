@@ -15,11 +15,13 @@ pub use contact::Contact;
 pub use error::DartError;
 pub use event::{CallState, CoreEvent, IncomingCall, ManagerState, SessionStatus, Statistics};
 pub use iroh::{PublicKey, SecretKey};
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use network::check_server_url;
 pub use network::{
     AppliedNetworkSettings, NetworkConfig, NetworkSettings, NetworkSettingsError,
     NetworkSettingsField, is_allowed_server_url,
 };
-pub(crate) use network::{NetworkValues, ParsedNetworkSettings, check_server_url};
+pub(crate) use network::{NetworkValues, ParsedNetworkSettings};
 #[cfg(test)]
 pub(crate) use screenshare::ScreenshareConfigDisk;
 pub use screenshare::{Capabilities, RecordingConfig, ScreenshareConfig};

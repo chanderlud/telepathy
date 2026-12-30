@@ -4,7 +4,6 @@ use crate::internal::video::platform::{self, Decoder, Device, Encoder};
 use crate::internal::video::{MAX_VIDEO_DIMENSION, VideoMediaDescriptor};
 use speedy::{Readable, Writable};
 use std::ops::RangeInclusive;
-use std::str::FromStr;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -133,7 +132,7 @@ impl ScreenshareConfig {
 
         let recording_config = RecordingConfig {
             encoder,
-            device: Device::from_str(&device).map_err(|_| "Invalid device".to_string())?,
+            device: device.parse().map_err(|_| "Invalid device".to_string())?,
             bitrate,
             framerate,
             height,
