@@ -1,6 +1,9 @@
 mod admission;
-mod lifecycle;
+mod deferred_candidate;
+mod dialing;
 mod peer_crypto;
+mod replacement;
 mod restarted_peer;
+mod stale_session;
 mod stalled_peer;
 mod trace_file;
