@@ -46,8 +46,8 @@ The reasoning behind these rules is in
 
 ## Conventions
 
-- Import video types at the top of the file (`use crate::internal::video::VideoWorkerStartup;`) instead of spelling
-  inline paths such as `crate::internal::video::VideoWorkerStartup::Failed`. Rename an import only to resolve a conflict.
+- Import video types at the top of the file (`use crate::engine::video::VideoWorkerStartup;`) instead of spelling
+  inline paths such as `crate::engine::video::VideoWorkerStartup::Failed`. Rename an import only to resolve a conflict.
 - Keep video modules `pub(crate)`; test internals with in-crate tests, not feature-gated visibility.
 
 ## Tests

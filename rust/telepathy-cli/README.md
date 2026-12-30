@@ -1,6 +1,6 @@
 # telepathy-cli
 
-`telepathy-cli` is a machine-oriented adapter around `telepathy_core::internal::TelepathyHandle`.
+`telepathy-cli` is a machine-oriented adapter around `telepathy_core::engine::TelepathyHandle`.
 
 It reads newline-delimited JSON commands from `stdin` and writes newline-delimited JSON
 output lines to `stdout` (one complete JSON object per line).

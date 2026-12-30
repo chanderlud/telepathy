@@ -1,4 +1,4 @@
-use crate::internal::error::Error;
+use crate::engine::error::Error;
 use iroh::RelayMap;
 use iroh::RelayUrl;
 use iroh::address_lookup::memory::MemoryLookup;

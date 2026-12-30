@@ -13,15 +13,15 @@
 
 use crate::devices::AudioHost;
 use crate::error::{ConfigError, Error};
-use crate::internal::processor::input_processor;
-use crate::internal::state::InputProcessorState;
-use crate::internal::thread::{self, JoinHandle};
-use crate::internal::traits::AudioInput;
 use crate::io::StreamErrorCallback;
 use crate::io::traits::AudioDataSink;
 use crate::io::{ProcessorEnd, ProcessorExitCallback};
+use crate::platform::thread::{self, JoinHandle};
 #[cfg(target_family = "wasm")]
 use crate::platform::web_audio::WebAudioWrapper;
+use crate::processor::AudioInput;
+use crate::processor::InputProcessorState;
+use crate::processor::input_processor;
 use crate::sea::encoder::{EncoderSettings, MAX_VBR_EFFORT, SeaEncoder};
 use atomic_float::AtomicF32;
 use bytes::Bytes;

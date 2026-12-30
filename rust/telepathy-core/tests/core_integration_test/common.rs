@@ -14,12 +14,12 @@ use std::thread;
 use std::time::Duration;
 use telepathy_audio::devices::{AudioHost, DeviceDirection, DeviceError};
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_audio::internal::traits::{AudioInput, AudioOutput};
 use telepathy_audio::io::StreamErrorCallback;
+use telepathy_audio::processor::{AudioInput, AudioOutput};
 use telepathy_audio::{CpalError, CpalErrorKind};
-use telepathy_core::internal::TelepathyHandle;
-use telepathy_core::internal::call::slot::CallSlotState;
-use telepathy_core::internal::callbacks::{EventAnswer, EventHandler};
+use telepathy_core::engine::TelepathyHandle;
+use telepathy_core::engine::call::slot::CallSlotState;
+use telepathy_core::engine::frontend_events::{EventAnswer, EventHandler};
 use telepathy_core::overlay::Overlay;
 use telepathy_core::types::Contact;
 use telepathy_core::types::{

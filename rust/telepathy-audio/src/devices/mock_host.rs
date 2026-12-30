@@ -1,7 +1,7 @@
 use crate::Error;
 use crate::devices::{AudioDeviceInfo, AudioDeviceList, AudioHost, DeviceError};
-use crate::internal::traits::{AudioInput, AudioOutput};
 use crate::io::StreamErrorCallback;
+use crate::processor::{AudioInput, AudioOutput};
 use std::thread;
 use std::time::Duration;
 

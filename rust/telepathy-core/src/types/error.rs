@@ -1,4 +1,4 @@
-use crate::internal::error::{Error, ErrorKind};
+use crate::engine::error::{Error, ErrorKind};
 
 #[derive(Debug)]
 pub struct DartError {

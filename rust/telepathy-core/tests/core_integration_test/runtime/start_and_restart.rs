@@ -12,8 +12,8 @@ use std::future::poll_fn;
 use std::pin::Pin;
 use std::task::Poll;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::error::{Error, ErrorKind};
-use telepathy_core::internal::runtime::PreparedIdentitySwitch;
+use telepathy_core::engine::error::{Error, ErrorKind};
+use telepathy_core::engine::runtime::PreparedIdentitySwitch;
 use telepathy_core::types::NetworkConfig;
 use tokio::time::{Duration, Instant, timeout};
 use tokio_util::sync::CancellationToken;
@@ -175,7 +175,7 @@ async fn race_audit_runtime_cancelled_join_reports_call_already_active_after_rea
     let slot = handle.call_slot().snapshot();
     assert_eq!(
         slot.state,
-        telepathy_core::internal::call::slot::CallSlotState::Idle,
+        telepathy_core::engine::call::slot::CallSlotState::Idle,
         "runtime-2: the slot must be Idle once the prepared switch and the cancelled join are gone"
     );
 }

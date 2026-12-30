@@ -1,9 +1,9 @@
 use crate::frontend::{StallKind, Stalls};
 use telepathy_audio::devices::{AudioDeviceList, AudioHost, DeviceError};
-#[cfg(not(target_family = "wasm"))]
-use telepathy_audio::internal::traits::AudioInput;
-use telepathy_audio::internal::traits::AudioOutput;
 use telepathy_audio::io::StreamErrorCallback;
+#[cfg(not(target_family = "wasm"))]
+use telepathy_audio::processor::AudioInput;
+use telepathy_audio::processor::AudioOutput;
 
 #[derive(Clone)]
 pub struct StallingAudioHost<H> {

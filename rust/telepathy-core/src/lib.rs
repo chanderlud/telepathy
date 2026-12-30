@@ -4,6 +4,8 @@
 
 #[cfg(target_os = "android")]
 mod android;
+/// flutter_rust_bridge:ignore
+pub mod engine;
 #[cfg(feature = "flutter")]
 pub mod flutter;
 #[cfg(feature = "flutter")]
@@ -11,8 +13,6 @@ pub mod flutter;
 // generator chooses the order of its items.
 #[allow(clippy::type_complexity, clippy::arbitrary_source_item_ordering)]
 mod frb_generated;
-/// flutter_rust_bridge:ignore
-pub mod internal;
 pub mod overlay;
 pub mod player;
 pub mod types;

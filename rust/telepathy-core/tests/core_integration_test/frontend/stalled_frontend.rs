@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::call::slot::{CallSlot, CallSlotState};
+use telepathy_core::engine::call::slot::{CallSlot, CallSlotState};
 use telepathy_core::types::{
     CallState, CodecConfig, Contact, IncomingCall, ReceivedChat, SessionStatus, Statistics,
 };

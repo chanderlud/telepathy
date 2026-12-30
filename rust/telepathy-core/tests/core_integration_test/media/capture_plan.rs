@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{AudioDeviceInfo, AudioDeviceList, AudioHost, DeviceError};
-use telepathy_audio::internal::traits::{AudioInput, AudioOutput};
 use telepathy_audio::io::StreamErrorCallback;
+use telepathy_audio::processor::{AudioInput, AudioOutput};
 use telepathy_core::types::{CodecConfig, Contact};
 
 const HEADSET: &str = "bluetooth-headset";

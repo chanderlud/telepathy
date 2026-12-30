@@ -2,7 +2,7 @@ use super::processor::{BlockingRingBufferOutput, processor};
 use super::source::AudioFrameSource;
 use super::task::spawn_cpu_task;
 use crate::error::{Error, StreamDirection, StreamError, TaskError, is_stream_diagnostic};
-use crate::internal::traits::ring_frames;
+use crate::processor::ring_frames;
 use atomic_float::AtomicF32;
 use cpal::traits::{DeviceTrait, StreamTrait};
 use rtrb::RingBuffer;

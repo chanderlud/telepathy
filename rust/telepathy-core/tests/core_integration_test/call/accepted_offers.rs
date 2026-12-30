@@ -22,7 +22,7 @@ use iroh::{Endpoint, PublicKey, SecretKey};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use telepathy_core::internal::call::slot::CallSlotState;
+use telepathy_core::engine::call::slot::CallSlotState;
 use telepathy_core::types::{CallState, CodecConfig, Contact, ManagerState, SessionStatus};
 use tokio::time::{Instant, sleep};
 

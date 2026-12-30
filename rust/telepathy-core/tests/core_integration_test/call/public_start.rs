@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 use telepathy_audio::devices::{AudioHost, MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::call::slot::{CallSlotSnapshot, CallSlotState};
+use telepathy_core::engine::call::slot::{CallSlotSnapshot, CallSlotState};
 use telepathy_core::types::{CallState, CodecConfig, Contact};
 use tokio_util::sync::CancellationToken;
 

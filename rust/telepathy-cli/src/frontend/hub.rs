@@ -2,7 +2,7 @@ use super::stalls::{StallKind, StallTarget, Stalls};
 use crate::protocol::{Event, OutputTurn};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
-use telepathy_core::internal::callbacks::{EventAnswer, EventHandler};
+use telepathy_core::engine::frontend_events::{EventAnswer, EventHandler};
 use telepathy_core::types::{
     CallState, Contact, CoreEvent, ManagerState, ReceivedChat, SessionStatus,
 };

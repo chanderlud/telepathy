@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::CpalError;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::error::{Error, ErrorKind};
+use telepathy_core::engine::error::{Error, ErrorKind};
 use telepathy_core::types::Contact;
 use telepathy_core::types::{CallState, CodecConfig};
 

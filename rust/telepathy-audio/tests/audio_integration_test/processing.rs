@@ -1,9 +1,7 @@
 //! The sample conversions as callers use them, with input and output slices of
 //! different lengths.
 
-use telepathy_audio::internal::processing::{
-    calculate_rms, f32_to_i16, i16_to_f32, multiply, scale_to_i16_range,
-};
+use telepathy_audio::dsp::{calculate_rms, f32_to_i16, i16_to_f32, multiply, scale_to_i16_range};
 
 const SCALE: f32 = 1.0 / i16::MAX as f32;
 

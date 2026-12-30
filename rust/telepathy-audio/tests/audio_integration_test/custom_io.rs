@@ -10,11 +10,11 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use telepathy_audio::adapters::{MpscSink, MpscSource};
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_audio::internal::processor::{input_processor, output_processor};
-use telepathy_audio::internal::state::{InputProcessorState, OutputProcessorState};
-use telepathy_audio::internal::traits::{AudioInput, AudioOutput};
 use telepathy_audio::io::traits::ClosedOrFailed;
 use telepathy_audio::io::{AudioDataSink, AudioInputBuilder, AudioOutputBuilder};
+use telepathy_audio::processor::{AudioInput, AudioOutput};
+use telepathy_audio::processor::{InputProcessorState, OutputProcessorState};
+use telepathy_audio::processor::{input_processor, output_processor};
 use telepathy_audio::{ChannelError, Error, FRAME_SIZE};
 
 type Ending = fn() -> Result<usize, Error>;

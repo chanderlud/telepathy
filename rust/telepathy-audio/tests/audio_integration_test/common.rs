@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex};
 use telepathy_audio::ChannelError;
 use telepathy_audio::Error;
 use telepathy_audio::FRAME_SIZE;
-use telepathy_audio::internal::state::{InputProcessorState, OutputProcessorState};
-use telepathy_audio::internal::traits::{AudioInput, AudioOutput};
 use telepathy_audio::io::traits::{AudioDataSource, ClosedOrFailed};
+use telepathy_audio::processor::{AudioInput, AudioOutput};
+use telepathy_audio::processor::{InputProcessorState, OutputProcessorState};
 
 pub const TEST_SAMPLE_RATE: usize = 48_000;
 

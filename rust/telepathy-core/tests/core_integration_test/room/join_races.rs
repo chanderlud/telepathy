@@ -17,9 +17,9 @@ use std::time::Duration;
 use telepathy_audio::devices::{
     AudioDeviceList, AudioHost, DeviceError, MockAudioHost, MockAudioInput, MockAudioOutput,
 };
-use telepathy_audio::internal::traits::{AudioInput, AudioOutput};
 use telepathy_audio::io::StreamErrorCallback;
-use telepathy_core::internal::call::slot::{CallSlotSnapshot, CallSlotState};
+use telepathy_audio::processor::{AudioInput, AudioOutput};
+use telepathy_core::engine::call::slot::{CallSlotSnapshot, CallSlotState};
 use telepathy_core::types::{CallState, CodecConfig, Contact, ManagerState};
 use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
@@ -728,8 +728,8 @@ async fn dropped_join_after_spawn_keeps_slot_until_controller_finishes_input_set
     assert_eq!(owner.state, CallSlotState::RoomCall);
     assert_eq!(
         restart.unwrap_err().to_string(),
-        telepathy_core::internal::error::Error::from(
-            telepathy_core::internal::error::ErrorKind::ManagerRestartDuringCall
+        telepathy_core::engine::error::Error::from(
+            telepathy_core::engine::error::ErrorKind::ManagerRestartDuringCall
         )
         .to_string()
     );
@@ -751,7 +751,7 @@ async fn dropped_join_after_spawn_keeps_slot_until_controller_finishes_input_set
 
 #[tokio::test(flavor = "multi_thread")]
 async fn manager_iteration_change_during_input_setup_preserves_hangup() {
-    use telepathy_core::internal::error::{Error, ErrorKind};
+    use telepathy_core::engine::error::{Error, ErrorKind};
 
     init_test_tracing();
     let key = SecretKey::generate();

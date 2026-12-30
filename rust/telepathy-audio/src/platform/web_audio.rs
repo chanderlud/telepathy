@@ -3,7 +3,7 @@
 
 #![cfg(target_family = "wasm")]
 
-use crate::internal::traits::{RingBufferInput, ring_frames};
+use crate::processor::{RingBufferInput, ring_frames};
 use crate::{Error, WasmError};
 use rtrb::RingBuffer;
 use std::sync::Arc;

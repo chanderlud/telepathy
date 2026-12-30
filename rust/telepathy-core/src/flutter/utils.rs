@@ -1,4 +1,4 @@
-use crate::internal::room;
+use crate::engine::room;
 use crate::types::{DartError, IDENTITY_KEY_LENGTH_MESSAGE};
 use flutter_rust_bridge::frb;
 use iroh::{PublicKey, SecretKey};
@@ -42,7 +42,7 @@ pub fn validate_peer_id(peer_id: String) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::internal::call::slot::CallSlot;
+    use crate::engine::call::slot::CallSlot;
     use tokio_util::sync::CancellationToken;
 
     /// The app names a saved room by this hash, and the core offers a joined room by its own.

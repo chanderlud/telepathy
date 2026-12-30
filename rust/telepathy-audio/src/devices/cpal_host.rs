@@ -2,12 +2,12 @@
 use super::streams::open_input_stream;
 use super::streams::open_output_stream;
 use crate::devices::{AudioDeviceList, AudioHost, DeviceDirection, DeviceError, device_to_info};
-#[cfg(not(target_family = "wasm"))]
-use crate::internal::traits::{AudioInput, RingBufferInput};
-use crate::internal::traits::{AudioOutput, RingBufferOutput, ring_frames};
 use crate::io::StreamErrorCallback;
 #[cfg(not(target_family = "wasm"))]
 use crate::io::input::RingBufferSender;
+#[cfg(not(target_family = "wasm"))]
+use crate::processor::{AudioInput, RingBufferInput};
+use crate::processor::{AudioOutput, RingBufferOutput, ring_frames};
 use cpal::traits::{DeviceTrait, HostTrait};
 use cpal::{Device, DeviceId, Stream};
 use rtrb::RingBuffer;

@@ -1,0 +1,516 @@
+//! The idle session loop, which runs between calls.
+
+use super::bootstrap::SessionTransport;
+use super::negotiation::{
+    IncomingCallArgs, OutgoingCallArgs, OutgoingLeg, PENDING_OUTGOING_REPLACEMENT_GRACE, VoidOffers,
+};
+use crate::engine::call::slot::{CallId, CallSlot};
+use crate::engine::directory::{DirectoryHandle, Rearm};
+use crate::engine::error::peer_goodbye_reason_message;
+use crate::engine::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
+use crate::engine::session::Sessions;
+use crate::engine::session::{ControlReader, ControlWriter, SessionState};
+use crate::engine::{HELLO_TIMEOUT, KEEP_ALIVE, MAX_RINGTONE_LENGTH, OFFER_ANSWER_MARGIN, Result};
+use crate::types::Contact;
+use iroh::PublicKey;
+use iroh::endpoint::Connection;
+use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
+use std::time::Duration;
+use telepathy_audio::devices::AudioHost;
+use tokio::select;
+#[cfg(not(target_family = "wasm"))]
+use tokio::time::{Instant, Interval, interval, sleep};
+use tracing::{Span, debug, error, field, info, instrument, warn};
+#[cfg(target_family = "wasm")]
+use wasmtimer::std::Instant;
+#[cfg(target_family = "wasm")]
+use wasmtimer::tokio::{Interval, interval, sleep};
+
+/// How long the peer may take to open the control stream. A real one opens it as soon as
+/// it connects, and a call waits no longer than for an answer.
+const STREAM_OPEN_TIMEOUT: Duration = HELLO_TIMEOUT.saturating_add(OFFER_ANSWER_MARGIN);
+
+impl<H> Sessions<H>
+where
+    H: AudioHost + Send + Sync + Clone + 'static,
+{
+    #[instrument(
+        name = "session.run",
+        skip_all,
+        fields(
+            peer.id = %peer,
+            session.id = %state.id,
+            peer.nickname = %contact.nickname,
+            session.role = field::Empty
+        )
+    )]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn session_outer(
+        &self,
+        peer: PublicKey,
+        connection: &Connection,
+        state: &Arc<SessionState>,
+        contact: &Contact,
+        retained_transport: Option<SessionTransport>,
+        directory: &DirectoryHandle,
+    ) -> Result<()> {
+        let uses_retained_transport = retained_transport.is_some();
+        let transport = match retained_transport {
+            Some(transport) => transport,
+            None => {
+                let opened = async {
+                    if connection.side().is_client() {
+                        Span::current().record("session.role", "dialer");
+                        connection.open_bi().await
+                    } else {
+                        Span::current().record("session.role", "listener");
+                        connection.accept_bi().await
+                    }
+                };
+                // A peer that connects and never opens the stream must not hold the
+                // session's teardown or a call, which ends with this session.
+                let stream_result = select! {
+                    biased;
+                    _ = state.stop_session.cancelled() => return Ok(()),
+                    result = opened => result,
+                    _ = sleep(STREAM_OPEN_TIMEOUT) => {
+                        warn!(event = "session_stream_never_opened", peer.id = %peer);
+                        return Ok(());
+                    }
+                };
+
+                match stream_result {
+                    Ok(streams) => SessionTransport::new(connection, streams),
+                    Err(error) => {
+                        error!(event = "session_stream_failure", error = ?error, peer.id = %peer);
+                        return Ok(());
+                    }
+                }
+            }
+        };
+
+        let mut keep_alive = interval(KEEP_ALIVE);
+        if uses_retained_transport {
+            keep_alive.reset();
+        }
+        let SessionTransport {
+            mut send,
+            mut recv,
+            buffered_offer_deadline,
+        } = transport;
+
+        // A collision may have replaced the session that carried the hang-up on an offer,
+        // and the peer's prompt still waits for a re-drive. Withdraw such offers first.
+        send_withdrawals(&mut send, directory, peer, state);
+
+        // the dialer for room sessions always starts a call
+        if connection.side().is_client()
+            && let Some(room) = self.rooms.active_for(&peer).await
+        {
+            state.notify_room_reconcile(room.generation);
+        } else {
+            // A collision may have replaced the session that was told to place the user's
+            // call.
+            if directory.rearm_pending_outgoing(peer, state.id).await != Rearm::NotPending {
+                info!(
+                    event = "session_rearmed_pending_outgoing",
+                    peer.id = %peer,
+                    session.id = %state.id
+                );
+            }
+        }
+
+        let mut io = SessionIo {
+            send: &mut send,
+            recv: &mut recv,
+            connection,
+            state,
+            keep_alive: &mut keep_alive,
+            buffered_offer_deadline,
+            void_offers: VoidOffers::default(),
+            directory,
+        };
+
+        loop {
+            let result = self.session_inner(contact, &mut io).await;
+
+            // The user can save a room member as a contact during its session.
+            match (result, self.current_contact(contact).is_room_only) {
+                (Ok(step), room_only) if !step.keeps_session(room_only) => {
+                    if step == SessionStep::LegFinished {
+                        info!(event = "session_room_only_completed", peer.id = %contact.peer_id);
+                    }
+                    break;
+                }
+                (Ok(SessionStep::LegFinished), _) => {
+                    debug!(event = "session_continuing_after_call");
+                }
+                (Ok(_), _) => {}
+                (Err(error), room_only) => {
+                    let peer = contact.peer_id;
+                    let in_room = self.rooms.contains(&peer).await;
+                    // A critical transport error with a pending outgoing call usually
+                    // means that the peer's collision winner closed this connection. Give
+                    // its replacement a moment to arrive and take over the call, which
+                    // the still-current check below would otherwise end.
+                    if error.is_session_critical()
+                        && let Some(pending_call) = self.call_slot.own_call(peer)
+                    {
+                        self.wait_for_pending_outgoing_replacement(
+                            directory,
+                            peer,
+                            state.id,
+                            pending_call,
+                            Instant::now() + PENDING_OUTGOING_REPLACEMENT_GRACE,
+                            false,
+                        )
+                        .await;
+                    }
+                    if error.is_session_critical() && !room_only && !in_room {
+                        let message = peer_goodbye_reason_message(
+                            &self.current_contact(contact).nickname,
+                            GoodbyeReason::SessionStopped,
+                        );
+                        directory
+                            .end_call_on_session_error(peer, state.id, (message, true))
+                            .await;
+                    }
+
+                    if room_only || error.is_session_critical() {
+                        // session cannot recover from these errors
+                        error!(event = "session_error_critical", ?error);
+                        break;
+                    } else if state.unexpected_messages.may_log() {
+                        // A message that cannot be read is the only such error a peer
+                        // can repeat.
+                        warn!(event = "session_error_recoverable", ?error);
+                    }
+                }
+            }
+        }
+        // The session can end in the same moment as the user hangs up.
+        send_withdrawals(&mut send, directory, peer, state);
+        // A candidate waiting for this session can take over now. It must not wait for
+        // this session's peer to receive the last messages.
+        state.mark_finished();
+        info!(event = "session_flushing", session.id = %state.id);
+        send.finish().await;
+        Ok(())
+    }
+
+    /// One step of the idle loop: waits for the next event on the session and handles it.
+    #[instrument(
+        name = "session.iter",
+        skip_all,
+        fields(peer.id = %contact.peer_id, room.hash = field::Empty, room.generation = field::Empty)
+    )]
+    async fn session_inner(
+        &self,
+        contact: &Contact,
+        io: &mut SessionIo<'_>,
+    ) -> Result<SessionStep> {
+        info!(event = "session_waiting_for_event");
+
+        select! {
+            _ = io.state.stop_session.cancelled() => {
+                info!(event = "session_stopped");
+                Ok(SessionStep::Stop)
+            },
+            // A session that exists only for a room member has nothing left to wait for
+            // once no room admits the member. Its keepalives would otherwise hold it.
+            _ = self.rooms.no_longer_admits(&contact.peer_id),
+                if self.current_contact(contact).is_room_only =>
+            {
+                info!(event = "session_room_only_room_ended");
+                Ok(SessionStep::LegFinished)
+            },
+            result = io.recv.next() => {
+                info!(event = "session_message_received", ?result);
+                let mut other_ringtone = None;
+                let remote_audio_header;
+                let peer_room_hash;
+                let offer_id;
+                let offer_deadline;
+                let message = result?;
+                io.state.observe_peer_message(&message);
+                let peer = contact.peer_id;
+
+                match message {
+                    ProtocolMessage::Hello { ringtone, audio_header, room_hash, offer_id: offered } => {
+                        let reject = ProtocolMessage::Reject {
+                            offer_id: offered,
+                            reason: RejectReason::Declined,
+                        };
+                        if !audio_header.is_valid() {
+                            warn!(event = "invalid_audio_header_rejected");
+                            io.send.enqueue(&reject)?;
+                            return Ok(SessionStep::Stop);
+                        }
+                        if !ringtone_is_within_limit(&ringtone) {
+                            warn!(
+                                event = "oversized_ringtone_rejected",
+                                size = ringtone.as_ref().map_or(0, Vec::len),
+                                limit = MAX_RINGTONE_LENGTH
+                            );
+                            io.send.enqueue(&reject)?;
+                            return Ok(SessionStep::Stop);
+                        }
+
+                        // An offer keeps the deadline from its first receipt on any
+                        // session of this peer.
+                        let offer = io.directory.incoming_offers().receive(peer, offered);
+                        // An offer a deferred candidate buffered keeps the deadline it got
+                        // on arrival, even if the registry forgot it during the wait.
+                        let offer_deadline_on_arrival = io
+                            .buffered_offer_deadline
+                            .take_if(|(buffered, _)| *buffered == offered)
+                            .map_or(offer.deadline, |(_, deadline)| deadline.min(offer.deadline));
+
+                        remote_audio_header = audio_header;
+                        peer_room_hash = room_hash;
+                        offer_id = offered;
+                        offer_deadline = offer_deadline_on_arrival;
+                        if self.audio.play_custom_ringtones.load(Relaxed) {
+                            other_ringtone = ringtone;
+                        }
+                    },
+                    ProtocolMessage::KeepAlive => return Ok(SessionStep::Continue),
+                    ProtocolMessage::Withdraw { offer_id } => {
+                        self.peer_withdrew_offer(io.directory, peer, offer_id);
+                        return Ok(SessionStep::Continue);
+                    }
+                    // The peer accepted an offer no call can start on, and now runs a
+                    // call this side is not in.
+                    ProtocolMessage::HelloAck { offer_id, .. } if io.void_offers.take(offer_id) => {
+                        info!(event = "void_offer_acceptance_ended", peer.id = %peer, offer.id = offer_id);
+                        io.send.enqueue(&ProtocolMessage::goodbye())?;
+                        // The peer may hang up on that call at the same moment.
+                        io.state.expect_crossing_goodbye();
+                        return Ok(SessionStep::Continue);
+                    }
+                    // An answer the peer sent after this side's negotiation for that
+                    // offer had already ended.
+                    message @ (ProtocolMessage::HelloAck { .. }
+                    | ProtocolMessage::Reject { .. }
+                    | ProtocolMessage::Busy { .. }) => {
+                        info!(event = "stale_offer_answer_ignored", peer.id = %peer, offer.id = message.answered_offer());
+                        return Ok(SessionStep::Continue);
+                    }
+                    message => {
+                        if io.state.unexpected_messages.may_log() {
+                            warn!(event = "session_message_unexpected", ?message);
+                        }
+                        return Ok(SessionStep::Continue);
+                    }
+                }
+
+                let room = if peer_room_hash.is_some() {
+                    self.rooms.incoming_for(&contact.peer_id).await?
+                } else {
+                    None
+                };
+                if let Some(room) = room {
+                    Span::current().record("room.hash", room.hash);
+                    Span::current().record("room.generation", room.generation);
+                }
+                let outcome = self
+                    .negotiate_incoming_call(
+                        io,
+                        IncomingCallArgs {
+                            contact,
+                            remote_audio_header,
+                            peer_room_hash,
+                            other_ringtone,
+                            room,
+                            offer_id,
+                            offer_deadline,
+                        },
+                    )
+                    .await?;
+                Ok(outcome.to_step())
+            }
+            // The user hung up on an offer that another session sent, which this one replaced
+            // or is about to replace. The call is over, so nothing else brings it up here.
+            withdrawn = io.directory.withdrawn().next_unsent(contact.peer_id, io.state.id) => {
+                for offer_id in withdrawn {
+                    send_withdrawal(io.send, contact.peer_id, io.state, offer_id);
+                }
+                Ok(SessionStep::Continue)
+            }
+            call = io.state.start_call_requested(&self.call_slot) => {
+                let outcome = self
+                    .negotiate_outgoing_call(
+                        io,
+                        OutgoingCallArgs {
+                            contact: &self.current_contact(contact),
+                            leg: OutgoingLeg::Direct(call),
+                        },
+                    )
+                    .await?;
+                Ok(outcome.to_step())
+            }
+            _ = io.state.reconcile_room_call.notified() => {
+                let Some(expected_generation) = io.state.take_room_reconcile_generation() else {
+                    debug!(event = "room_reconcile_call_discarded_missing_generation");
+                    return Ok(SessionStep::Continue);
+                };
+                let Some(room) = self.rooms.active_for(&contact.peer_id).await
+                    .filter(|room| room.generation == expected_generation)
+                else {
+                    debug!(event = "room_reconcile_call_discarded_stale_generation",
+                        expected_room_generation = expected_generation);
+                    return Ok(SessionStep::Continue);
+                };
+                Span::current().record("room.hash", room.hash);
+                Span::current().record("room.generation", room.generation);
+                let outcome = self
+                    .negotiate_outgoing_call(
+                        io,
+                        OutgoingCallArgs {
+                            contact,
+                            leg: OutgoingLeg::Room(room),
+                        },
+                    )
+                    .await?;
+                Ok(outcome.to_step())
+            }
+            _ = io.keep_alive.tick() => {
+                debug!(event = "session_keep_alive_sent");
+                io.send.enqueue(&ProtocolMessage::KeepAlive)?;
+                Ok(SessionStep::Continue)
+            },
+        }
+    }
+}
+
+/// What one step of the idle loop did, which decides whether the session waits for
+/// another event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SessionStep {
+    /// Routine traffic that neither started nor ended a call.
+    Continue,
+    /// A negotiation ran to its end, with or without a call or a room leg, or the room of
+    /// a member is over.
+    LegFinished,
+    /// The session was stopped, or its peer sent an offer no app sends.
+    Stop,
+}
+
+impl SessionStep {
+    /// A contact's session outlives its calls. One that exists only for a room member
+    /// carries one leg and ends with it.
+    fn keeps_session(self, room_only: bool) -> bool {
+        match self {
+            Self::Continue => true,
+            Self::LegFinished => !room_only,
+            Self::Stop => false,
+        }
+    }
+}
+
+/// Shared session transport and control handles passed through negotiation and handshake.
+pub(crate) struct SessionIo<'a> {
+    pub(crate) send: &'a mut ControlWriter,
+    pub(crate) recv: &'a mut ControlReader,
+    pub(crate) connection: &'a Connection,
+    pub(crate) state: &'a Arc<SessionState>,
+    pub(crate) keep_alive: &'a mut Interval,
+    /// The arrival deadline of the offer a deferred candidate read ahead, if any.
+    pub(super) buffered_offer_deadline: Option<(u64, Instant)>,
+    /// Offers of this side whose acceptance is answered with a goodbye.
+    pub(super) void_offers: VoidOffers,
+    /// The directory of the iteration this session belongs to.
+    pub(crate) directory: &'a DirectoryHandle,
+}
+
+impl SessionIo<'_> {
+    /// Whether this session has stopped or was replaced while `call` goes on, so that the
+    /// peer may wait for another session to carry it. The session is looked at first,
+    /// because a block or a removed contact ends the call before it stops the session.
+    pub(crate) async fn leaves_call_to_another_session(
+        &self,
+        call_slot: &CallSlot,
+        peer: PublicKey,
+        call: CallId,
+    ) -> bool {
+        let stopped = self.state.stop_session.is_cancelled()
+            || !self.directory.is_current(peer, self.state.id).await;
+        stopped && call_slot.is_current(call)
+    }
+}
+
+/// Tells the peer about every offer the user hung up on that this session has not mentioned.
+pub(super) fn send_withdrawals(
+    send: &mut ControlWriter,
+    directory: &DirectoryHandle,
+    peer: PublicKey,
+    state: &SessionState,
+) {
+    for offer_id in directory.withdrawn().take_unsent(peer, state.id) {
+        send_withdrawal(send, peer, state, offer_id);
+    }
+}
+
+fn send_withdrawal(send: &mut ControlWriter, peer: PublicKey, state: &SessionState, offer_id: u64) {
+    info!(event = "withdrawn_offer_sent", peer.id = %peer, session.id = %state.id, offer.id = offer_id);
+    if let Err(error) = send.enqueue(&ProtocolMessage::Withdraw { offer_id }) {
+        warn!(event = "withdrawn_offer_send_failed", ?error, peer.id = %peer);
+    }
+}
+
+pub(in crate::engine::session) fn ringtone_is_within_limit(ringtone: &Option<Vec<u8>>) -> bool {
+    ringtone
+        .as_ref()
+        .is_none_or(|ringtone| ringtone.len() <= MAX_RINGTONE_LENGTH)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::messages::AudioHeader;
+    use speedy::{Readable, Writable};
+
+    #[test]
+    fn oversized_hello_ringtone_is_rejected_before_prompting() {
+        let message = ProtocolMessage::Hello {
+            ringtone: Some(vec![0; MAX_RINGTONE_LENGTH + 1]),
+            audio_header: AudioHeader {
+                sample_rate: 48_000,
+                codec_enabled: true,
+                vbr: false,
+                residual_bits: 4.0,
+            },
+            room_hash: None,
+            offer_id: 0x5f3a_9c1e_d2b4_8e07,
+        };
+        let encoded = message.write_to_vec().unwrap();
+        let ProtocolMessage::Hello { ringtone, .. } =
+            ProtocolMessage::read_from_buffer(&encoded).unwrap()
+        else {
+            panic!("expected Hello message");
+        };
+
+        assert!(!ringtone_is_within_limit(&ringtone));
+    }
+
+    /// Only a stop ends a contact's session. A session that exists for a room member
+    /// also ends with its one leg, and never on routine traffic.
+    #[test]
+    fn routine_traffic_never_ends_a_session() {
+        let cases = [
+            // (step, a contact's session waits on, a room member's session waits on)
+            (SessionStep::Continue, true, true),
+            (SessionStep::LegFinished, true, false),
+            (SessionStep::Stop, false, false),
+        ];
+        for (step, contact, room_member) in cases {
+            assert_eq!(step.keeps_session(false), contact, "{step:?} for a contact");
+            assert_eq!(
+                step.keeps_session(true),
+                room_member,
+                "{step:?} for a room member"
+            );
+        }
+    }
+}

@@ -8,6 +8,7 @@ resolver = "2"
 
 [workspace.lints.clippy]
 arbitrary_source_item_ordering = "warn"
+self_named_module_files = "warn"
 
 [profile.release]
 opt-level = 3

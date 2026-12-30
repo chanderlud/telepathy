@@ -3,7 +3,7 @@
 use std::f32::consts::PI;
 use std::time::Instant;
 use telepathy_audio::Error;
-use telepathy_audio::internal::traits::{AudioInput, AudioOutput};
+use telepathy_audio::processor::{AudioInput, AudioOutput};
 
 /// A sine wave source.
 pub struct MockAudioInput {

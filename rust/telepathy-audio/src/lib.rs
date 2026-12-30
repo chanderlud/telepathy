@@ -12,7 +12,9 @@ pub mod player;
 #[doc(hidden)]
 pub mod constants;
 #[doc(hidden)]
-pub mod internal;
+pub mod dsp;
+#[doc(hidden)]
+pub mod processor;
 #[doc(hidden)]
 pub mod sea;
 

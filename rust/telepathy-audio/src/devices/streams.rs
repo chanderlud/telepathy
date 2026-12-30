@@ -2,7 +2,7 @@
 
 use super::{DeviceDirection, DeviceError};
 use crate::constants::TRANSITION_LENGTH;
-use crate::internal::utils::{hann_fade_in, hann_fade_out};
+use crate::dsp::{hann_fade_in, hann_fade_out};
 use crate::io::StreamErrorCallback;
 #[cfg(not(target_family = "wasm"))]
 use crate::io::input::RingBufferSender;

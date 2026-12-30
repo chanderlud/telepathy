@@ -24,7 +24,7 @@ mod wasm_benches {
     use rubato::{FixedSync, Resampler};
     use wasm_bindgen_test::{Criterion, wasm_bindgen_bench};
 
-    use telepathy_audio::internal::utils::resampler_factory;
+    use telepathy_audio::dsp::resampler_factory;
     use telepathy_audio::sea::codec::file::SeaFileHeader;
     use telepathy_audio::sea::decoder::SeaDecoder;
     use telepathy_audio::sea::encoder::{EncoderSettings, SeaEncoder};
