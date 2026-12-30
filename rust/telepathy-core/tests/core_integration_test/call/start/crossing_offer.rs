@@ -4,8 +4,9 @@
 use crate::harness::{
     CallbackCapturingAudioHost, DEFAULT_SAMPLE_RATE, DeviceSelectionOperation,
     DeviceSelectionProbe, InputSampleRateGate, MOCK_DEVICE_ID, PendingAcceptProbe,
-    StreamErrorProbe, build_client_with_accept_probe, call_state_snapshot, init_test_tracing,
-    shared_relay_map, wait_for_connected, wait_for_sessions,
+    StreamErrorProbe, assert_no_busy_end, assert_no_call_ended_before_connected, build_client,
+    build_client_with_accept_probe, call_state_snapshot, init_test_tracing, shared_relay_map,
+    wait_for_connected, wait_for_sessions,
 };
 use iroh::SecretKey;
 use std::future::Future;
@@ -440,4 +441,89 @@ async fn race_audit_directory_start_matching_an_answered_prompt_places_no_call_a
         "C7: a start that matched an offer the user already answered must not place a call \
          after that call ends: {evidence}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn call_simultaneous_dial_matches_pending_incoming_and_connects() {
+    init_test_tracing();
+    let relay_map = shared_relay_map();
+
+    let codec_config = CodecConfig::new(true, true, 5.0);
+
+    let key_a = SecretKey::generate();
+    let key_b = SecretKey::generate();
+    let contact_a = Contact::new("client-a".to_string(), key_a.public().to_string())
+        .expect("contact a invalid");
+    let contact_b = Contact::new("client-b".to_string(), key_b.public().to_string())
+        .expect("contact b invalid");
+
+    let call_states_a = Arc::new(Mutex::new(Vec::new()));
+    let call_states_b = Arc::new(Mutex::new(Vec::new()));
+    let accept_probe_b = PendingAcceptProbe::default();
+
+    let client_a = build_client(
+        relay_map,
+        key_a,
+        vec![contact_b.clone()],
+        &codec_config,
+        MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        ),
+        call_states_a.clone(),
+    )
+    .await;
+
+    let client_b = build_client_with_accept_probe(
+        relay_map,
+        key_b,
+        vec![contact_a.clone()],
+        &codec_config,
+        MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        ),
+        call_states_b.clone(),
+        accept_probe_b.clone(),
+    )
+    .await;
+
+    client_a.telepathy.start_session(&contact_b).await;
+    client_b.telepathy.start_session(&contact_a).await;
+
+    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+
+    client_a
+        .telepathy
+        .start_call(&contact_b)
+        .await
+        .expect("alice should start the outgoing call");
+    accept_probe_b.wait_opened().await;
+
+    client_b
+        .telepathy
+        .start_call(&contact_a)
+        .await
+        .expect("bob should match the pending incoming call");
+
+    wait_for_connected(&call_states_a, "alice").await;
+    wait_for_connected(&call_states_b, "bob").await;
+    accept_probe_b.wait_cancelled().await;
+
+    let states_a = call_state_snapshot(&call_states_a);
+    let states_b = call_state_snapshot(&call_states_b);
+    assert_no_busy_end(&states_a, "alice");
+    assert_no_busy_end(&states_b, "bob");
+    assert_no_call_ended_before_connected(&states_a, "alice");
+    assert_no_call_ended_before_connected(&states_b, "bob");
+    assert_eq!(accept_probe_b.opened.load(Relaxed), 1);
+    assert_eq!(accept_probe_b.cancelled.load(Relaxed), 1);
+
+    client_a.telepathy.end_call().await;
+    client_a.telepathy.shutdown().await;
+    client_b.telepathy.shutdown().await;
 }
