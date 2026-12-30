@@ -5,7 +5,9 @@ use crate::types::DartError;
 use std::path::Path;
 use std::sync::Arc;
 use telepathy_audio::Host;
-use telepathy_audio::player::{AudioPlayer, SoundHandle, wav_to_sea};
+#[cfg(not(target_family = "wasm"))]
+use telepathy_audio::player::wav_to_sea;
+use telepathy_audio::player::{AudioPlayer, SoundHandle};
 #[cfg(not(target_family = "wasm"))]
 use tokio::fs::File;
 #[cfg(not(target_family = "wasm"))]
