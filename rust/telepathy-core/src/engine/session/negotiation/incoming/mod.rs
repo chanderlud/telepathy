@@ -1,245 +1,35 @@
 //! Negotiates an offer the peer sent: the claim on the call slot, the wait for the user's
 //! answer and the answer to the caller.
 
-use super::{CallKind, HandshakeDispatch, refusal_for, session_stopped_goodbye};
+mod claim;
+mod ringing;
+
 use crate::engine::call::session_stopped_notice;
-use crate::engine::call::slot::{
-    CallId, CallSlotState, IncomingClaim, PendingAnswer, PromptOffer, PromptOutcome,
-};
-use crate::engine::directory::{IncomingReservation, OfferOver};
+use crate::engine::call::slot::CallId;
 use crate::engine::error::{CALL_END_TIMEOUT, CallEndMessage};
 use crate::engine::media::EarlyCallState;
 use crate::engine::messages::{AudioHeader, GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::engine::room::RoomIdentity;
 use crate::engine::session::Sessions;
 use crate::engine::session::idle::{SessionIo, SessionStep};
+use crate::engine::session::negotiation::{HandshakeDispatch, session_stopped_goodbye};
 use crate::engine::{HELLO_TIMEOUT, Result};
 use crate::types::Contact;
-use iroh::endpoint::VarInt;
-use std::time::Duration;
+use claim::ClaimedOffer;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
 #[cfg(not(target_family = "wasm"))]
-use tokio::time::{Instant, sleep_until, timeout};
-use tracing::{error, info, warn};
+use tokio::time::{Instant, sleep_until};
+use tracing::{error, info};
 #[cfg(target_family = "wasm")]
 use wasmtimer::std::Instant;
 #[cfg(target_family = "wasm")]
-use wasmtimer::tokio::{sleep_until, timeout};
-
-/// How long a call offer waits for the active call with the same peer on a replaced
-/// session to end before answering Busy.
-const SUPERSEDED_CALL_RELEASE_TIMEOUT: Duration = Duration::from_secs(2);
+use wasmtimer::tokio::sleep_until;
 
 impl<H> Sessions<H>
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    /// Claims what a validated `Hello` asks for, or answers it if that is not to be had.
-    async fn claim_offer(
-        &self,
-        io: &mut SessionIo<'_>,
-        args: &IncomingCallArgs<'_>,
-        mut ringtone: Option<Vec<u8>>,
-    ) -> Result<ClaimedOffer> {
-        let peer = args.contact.peer_id;
-        let offer_id = args.offer_id;
-        let declined = ProtocolMessage::Reject {
-            offer_id,
-            reason: RejectReason::Declined,
-        };
-        if args.peer_room_hash.is_some() {
-            let offer = io.directory.incoming_offers().receive(peer, offer_id);
-            if let Some(over) = offer.over(args.offer_deadline) {
-                return refuse_over(io, args, over);
-            }
-            // A direct offer is left to the slot, which answers Busy for a room as for
-            // any other call, once the directory has checked this session.
-            let own = args.room.map(|room| CallKind::Room { hash: room.hash });
-            let Some(refusal) = refusal_for(own, CallKind::of_offer(args.peer_room_hash)) else {
-                return Ok(ClaimedOffer::Room);
-            };
-            info!(event = "room_call_rejected_not_in_room");
-            io.send.enqueue(&refusal.answer(offer_id))?;
-            return Ok(ClaimedOffer::Refused);
-        }
-        let offer = PromptOffer {
-            offer_id,
-            deadline: args.offer_deadline,
-        };
-        let mut waited = false;
-        loop {
-            // The directory checks that this session is current and claims the slot in one
-            // turn, so a replacement cannot become current between the two.
-            let claim = match io
-                .directory
-                .reserve_incoming(peer, io.state.id, offer, ringtone)
-                .await
-            {
-                IncomingReservation::Claimed(claim) => claim,
-                // A session that was replaced or drained must not act on anything it
-                // reads. A replacement closes this connection. Without one nothing else
-                // would.
-                IncomingReservation::Stale { absent } => {
-                    info!(event = "incoming_call_skipped_stale_session", peer.id = %peer);
-                    if absent {
-                        io.connection.close(VarInt::from_u32(0), &[]);
-                    }
-                    return Ok(ClaimedOffer::StaleSession);
-                }
-            };
-            match claim {
-                IncomingClaim::Prompting {
-                    call,
-                    outcome,
-                    transferred,
-                } => {
-                    if transferred {
-                        info!(event = "accept_prompt_transferred", peer.id = %peer);
-                    }
-                    return Ok(ClaimedOffer::Prompting(call, outcome));
-                }
-                // The user accepted this same offer on a session that a dial collision
-                // replaced.
-                IncomingClaim::Accepted(call) => {
-                    info!(event = "accepted_answer_transferred", peer.id = %peer);
-                    return Ok(ClaimedOffer::Accepted(call.take()));
-                }
-                IncomingClaim::Crossed(call) => {
-                    info!(event = "incoming_offer_crossed_own_call", peer.id = %peer);
-                    return Ok(ClaimedOffer::Crossed(call));
-                }
-                IncomingClaim::Paused => {
-                    info!(event = "accept_prompt_paused_for_peer", peer.id = %peer);
-                    io.send.enqueue(&declined)?;
-                    return Ok(ClaimedOffer::Refused);
-                }
-                IncomingClaim::Over(over) => return refuse_over(io, args, over),
-                // An active call with this same peer runs on a session that this one
-                // replaced, and ends with it. Wait for that instead of answering the
-                // re-driven offer with Busy.
-                IncomingClaim::Busy {
-                    owner,
-                    ringtone: unused,
-                } if !waited
-                    && owner.state == CallSlotState::ActiveDirect
-                    && owner.direct_peer == Some(peer) =>
-                {
-                    info!(event = "incoming_call_waiting_for_superseded_call", peer.id = %peer);
-                    let changed = self.call_slot.wait_for_change(owner);
-                    _ = timeout(SUPERSEDED_CALL_RELEASE_TIMEOUT, changed).await;
-                    waited = true;
-                    ringtone = unused;
-                }
-                IncomingClaim::Busy { .. } => {
-                    info!(event = "call_busy_sent_call_already_active");
-                    io.send.enqueue(&ProtocolMessage::Busy { offer_id })?;
-                    return Ok(ClaimedOffer::Refused);
-                }
-            }
-        }
-    }
-
-    /// Waits until the open prompt of `call` is settled and answers the caller unless the user
-    /// accepted. Returns how the negotiation goes on in that case.
-    async fn await_answer(
-        &self,
-        io: &mut SessionIo<'_>,
-        args: &IncomingCallArgs<'_>,
-        call: CallId,
-        mut outcome: PendingAnswer,
-    ) -> Result<Option<IncomingNegotiationOutcome>> {
-        let peer = args.contact.peer_id;
-        let offer_id = args.offer_id;
-        let reject = |reason| ProtocolMessage::Reject { offer_id, reason };
-        // The select runs again after every message, so that a caller that keeps writing
-        // does not keep the user's answer or a stop from being seen.
-        let settled = loop {
-            select! {
-                biased;
-                settled = &mut outcome => break settled,
-                _ = io.state.stop_session.cancelled() => {
-                    info!(event = "session_stopped_during_accept_prompt");
-                    // The prompt stays open for a replacement session. It has to be free for that
-                    // before the caller hears of the replacement and sends its offer there.
-                    outcome.leave(true);
-                    _ = io.send.enqueue(&session_stopped_goodbye(io.state));
-                    return Ok(Some(IncomingNegotiationOutcome::SessionStopped));
-                }
-                message = io.recv.next() => {
-                    if let Ok(message) = &message && names_another_offer(message, offer_id) {
-                        continue;
-                    }
-                    match &message {
-                        // The caller's session was replaced by its own collision winner, on which
-                        // it sends this offer again. The prompt waits for that.
-                        Ok(ProtocolMessage::Goodbye {
-                            reason: GoodbyeReason::SessionStopped | GoodbyeReason::SessionReplaced,
-                        }) => {
-                            info!(event = "accept_prompt_parked_for_caller_replacement", peer.id = %peer);
-                        }
-                        Ok(ProtocolMessage::Withdraw { .. }) => {
-                            info!(event = "accept_prompt_offer_withdrawn", peer.id = %peer, offer.id = offer_id);
-                            io.directory.withdraw_incoming(peer, offer_id);
-                        }
-                        // The caller hung up, also if this session has been replaced meanwhile.
-                        Ok(ProtocolMessage::Goodbye { reason: GoodbyeReason::None }) => {
-                            self.call_slot.caller_left(peer, offer_id);
-                        }
-                        // Anything else is out of protocol or a transport that failed.
-                        _ => io.directory.end_ringing(peer, io.state.id, call).await,
-                    }
-                    let session_lost = match &message {
-                        Ok(message) => matches!(message, ProtocolMessage::Goodbye { .. }),
-                        Err(error) => error.is_session_critical(),
-                    };
-                    outcome.leave(session_lost);
-                    // The caller still waits for its answer, unless it left or moved on.
-                    let caller_moved_on = matches!(
-                        &message,
-                        Ok(ProtocolMessage::Withdraw { .. } | ProtocolMessage::Hello { .. })
-                    );
-                    if !session_lost && !caller_moved_on {
-                        _ = io.send.enqueue(&reject(RejectReason::Declined));
-                    }
-                    let message = message?;
-                    // The caller moved on to another offer without withdrawing this one. The
-                    // session negotiates that offer next.
-                    if matches!(message, ProtocolMessage::Hello { .. }) {
-                        io.recv.put_back(message);
-                        return Ok(Some(IncomingNegotiationOutcome::ContinueSession));
-                    }
-                    if !matches!(message, ProtocolMessage::Withdraw { .. })
-                        && io.state.unexpected_messages.may_log()
-                    {
-                        warn!(event = "accept_prompt_interrupted_by_message", ?message);
-                    }
-                    return Ok(Some(IncomingNegotiationOutcome::ContinueSession));
-                }
-            }
-        };
-        match settled {
-            Ok(PromptOutcome::Accepted) => return Ok(None),
-            Ok(PromptOutcome::Declined) => {
-                info!(event = "accept_prompt_declined", peer.id = %peer);
-                io.send.enqueue(&reject(RejectReason::Declined))?;
-            }
-            // The callee decides expiry and tells the caller, whose own window is longer.
-            Ok(PromptOutcome::Unanswered) => {
-                info!(event = "accept_prompt_offer_expired", peer.id = %peer, offer.id = offer_id);
-                _ = io.send.enqueue(&reject(RejectReason::Unanswered));
-            }
-            Ok(PromptOutcome::NotShown) => {
-                warn!(event = "accept_prompt_not_shown", peer.id = %peer);
-                _ = io.send.enqueue(&reject(RejectReason::Declined));
-            }
-            // The offer went on to another session, or the call is over and the caller knows
-            // or will hear it from the end of this session.
-            Err(_) => {}
-        }
-        Ok(Some(IncomingNegotiationOutcome::ContinueSession))
-    }
-
     /// Negotiates an offer from a peer's validated `Hello`.
     pub(in crate::engine::session) async fn negotiate_incoming_call(
         &self,
@@ -434,23 +224,6 @@ pub(in crate::engine::session) struct IncomingCallArgs<'a> {
     pub(in crate::engine::session) offer_deadline: Instant,
 }
 
-/// What a peer's `Hello` got.
-enum ClaimedOffer {
-    /// The peer offers the room the user is in, which needs no answer from the user.
-    Room,
-    Prompting(CallId, PendingAnswer),
-    /// The user already accepted this offer on another session.
-    Accepted(CallId),
-    /// The user called this peer, which accepts its offer.
-    Crossed(CallId),
-    /// The caller has its answer.
-    Refused,
-    /// The offer was over before this session read it, so there was nothing to negotiate.
-    Over,
-    /// This session is no longer the current one for the peer.
-    StaleSession,
-}
-
 /// Outcome of [`Sessions::negotiate_incoming_call`], mapped by [`Sessions::session_inner`].
 pub(in crate::engine::session) enum IncomingNegotiationOutcome {
     HandshakeComplete,
@@ -472,57 +245,6 @@ impl IncomingNegotiationOutcome {
             Self::OfferOver => SessionStep::Continue,
             _ => SessionStep::LegFinished,
         }
-    }
-}
-
-/// Answers an offer that is over already, unless the caller itself withdrew it.
-fn refuse_over(
-    io: &mut SessionIo<'_>,
-    args: &IncomingCallArgs<'_>,
-    over: OfferOver,
-) -> Result<ClaimedOffer> {
-    let peer = args.contact.peer_id;
-    let offer_id = args.offer_id;
-    let reason = match over {
-        OfferOver::Withdrawn => {
-            info!(event = "incoming_offer_withdrawn_discarded", peer.id = %peer, offer.id = offer_id);
-            return Ok(ClaimedOffer::Over);
-        }
-        OfferOver::Declined => {
-            info!(event = "incoming_offer_already_declined", peer.id = %peer, offer.id = offer_id);
-            RejectReason::Declined
-        }
-        OfferOver::Expired => {
-            info!(event = "incoming_offer_expired_discarded", peer.id = %peer, offer.id = offer_id);
-            RejectReason::Unanswered
-        }
-    };
-    io.send
-        .enqueue(&ProtocolMessage::Reject { offer_id, reason })?;
-    Ok(ClaimedOffer::Over)
-}
-
-/// Whether `message` is a withdrawal or an answer that names another offer than the one
-/// that rings, which leaves the prompt open.
-fn names_another_offer(message: &ProtocolMessage, offer_id: u64) -> bool {
-    match message {
-        ProtocolMessage::Withdraw {
-            offer_id: withdrawn,
-        } if *withdrawn != offer_id => {
-            info!(
-                event = "stale_offer_withdrawal_ignored",
-                offer.id = withdrawn
-            );
-            true
-        }
-        message if message.answered_offer().is_some() => {
-            info!(
-                event = "stale_offer_answer_ignored",
-                offer.id = message.answered_offer()
-            );
-            true
-        }
-        _ => false,
     }
 }
 

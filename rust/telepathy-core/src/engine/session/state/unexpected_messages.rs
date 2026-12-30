@@ -21,7 +21,7 @@ impl UnexpectedMessages {
 
     /// Logs how many there were if some were not logged. The session calls this once, when
     /// it ends.
-    pub(super) fn log_total(&self) {
+    pub(in crate::engine::session) fn log_total(&self) {
         let count = self.count.load(Relaxed);
         if count > MAX_RECORDS {
             warn!(event = "session_unexpected_messages", count);

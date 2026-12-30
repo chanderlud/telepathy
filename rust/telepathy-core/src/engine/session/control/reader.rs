@@ -35,12 +35,12 @@ impl ControlReader {
 
     /// Reads the message after the ones held, for a deferred candidate that must not
     /// negotiate yet. The caller holds it or answers it.
-    pub(super) async fn read_ahead(&mut self) -> Result<ProtocolMessage> {
+    pub(in crate::engine::session) async fn read_ahead(&mut self) -> Result<ProtocolMessage> {
         read_message(&mut self.frames).await
     }
 
     /// Keeps a message read ahead for the reader that follows promotion.
-    pub(super) fn hold(&mut self, message: ProtocolMessage) {
+    pub(in crate::engine::session) fn hold(&mut self, message: ProtocolMessage) {
         self.held.push_back(message);
     }
 
@@ -50,7 +50,7 @@ impl ControlReader {
     }
 
     /// The offer held first, if a message is held and it is an offer.
-    pub(super) fn held_offer(&self) -> Option<u64> {
+    pub(in crate::engine::session) fn held_offer(&self) -> Option<u64> {
         match self.held.front() {
             Some(ProtocolMessage::Hello { offer_id, .. }) => Some(*offer_id),
             _ => None,
@@ -58,7 +58,7 @@ impl ControlReader {
     }
 
     /// Forgets what is held, when the caller withdrew the offer held.
-    pub(super) fn forget_held(&mut self) {
+    pub(in crate::engine::session) fn forget_held(&mut self) {
         self.held.clear();
     }
 }
