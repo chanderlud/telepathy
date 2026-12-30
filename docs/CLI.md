@@ -17,6 +17,8 @@ Startup networking configuration can be provided in two ways:
 
 `--relay-url` / `TELEPATHY_RELAY_URL` sets the iroh relay URL. The relay must run iroh-relay 1.6.0 or later and list that URL in its `relay_urls`. `--pkarr-relay` / `TELEPATHY_PKARR_RELAY` sets the PKARR server used to publish and look up peer addresses. Omit either setting to use its default.
 
+The CLI looks up no peers over DNS. The removed flags `--dns-endpoint` and `--dns-origin-domain` fail at startup with `unknown argument`. `TELEPATHY_DNS_ENDPOINT` and `TELEPATHY_DNS_ORIGIN_DOMAIN` are ignored without a message.
+
 Both URLs require HTTPS. HTTP is allowed only for `localhost`, loopback IP addresses, private IPv4 addresses (RFC 1918) and unique local IPv6 addresses. For example, a local test can use `http://10.0.10.1:3340` and `http://10.0.10.1:8080/pkarr`.
 
 `--worker-threads <n>` / `TELEPATHY_CLI_WORKER_THREADS` sets the number of tokio runtime worker threads. It must be a positive integer and defaults to `2`; invalid values are startup failures. The runtime's blocking pool is capped at 16 threads on top of the workers. System tests run dozens of CLIs in one container, so the CLI keeps a small fixed set of threads instead of a worker per core: an idle CLI runs 4 to 5 threads (main, the stdin reader, two workers and a transient blocking thread). The core opens and closes audio devices on one more thread, which lives while such a call runs. A stalled audio host call (`audio_input_sample_rate`, `audio_input_open`) parks that thread and no worker, so the runtime keeps running commands even with one worker.

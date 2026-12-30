@@ -23,6 +23,20 @@ Use the same PKARR server for publication and resolution. Older clients already
 publish signed packets there, so they remain discoverable without a DNS fallback.
 A self-hosted server must handle both PUT and GET at the configured path.
 
+## Upgrades
+
+An app that had a custom DNS server, or custom servers at public `http://` addresses, no
+longer uses them from its first start on. For each kind of server it uses the saved
+addresses that are still allowed, and n0's servers if none is left. So n0 can see the
+Peer IDs that such a user looks up until they enter an `https://` address. A contact
+whose record is only on a private server is not found until the app uses the PKARR
+address of that server. The notice at the start names the change and opens the network
+settings. It returns at each start while a saved address is not allowed. A removed DNS
+server alone is named once.
+
+The CLI has no such notice. It fails at startup on a public `http://` address and on the
+removed DNS flags, and ignores the removed DNS environment variables.
+
 ## Verification
 
 - Run the [endpoint tests](../../../rust/telepathy-core/src/internal/runtime/endpoint/tests.rs)
