@@ -416,3 +416,11 @@ class TopologyManager:
         self._client_ifaces.clear()
         self._root_ifaces.clear()
         self.client_namespaces = []
+
+
+async def command_output(*command: str) -> str:
+    process = await asyncio.create_subprocess_exec(
+        *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
+    )
+    output, _ = await process.communicate()
+    return output.decode(errors="replace")

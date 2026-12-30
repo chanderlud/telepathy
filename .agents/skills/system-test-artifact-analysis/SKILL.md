@@ -15,7 +15,7 @@ gh run view <run-id> --json jobs --jq '.jobs[] | select(.conclusion=="failure") 
 gh run download <run-id> --dir ~/.cache/telepathy-ci-artifacts -p "system-tests-artifacts-*"
 ```
 
-There is one directory per failed attempt, named `tests_test_scenarios.py__<test>_<iter>-<profile>___<timestamp>`. Sweeps differ only by seed, `<run-id>-<sweep-index>`. The same test failing in several sweeps is close to deterministic under CI timing. A failure that follows one sweep across runs depends on test order.
+There is one directory per failed attempt, named `tests_<folder>_<file>.py__<test>_<iter>-<profile>___<timestamp>`, for example `tests_rooms_test_membership.py__...`. Sweeps differ only by seed, `<run-id>-<sweep-index>`. The same test failing in several sweeps is close to deterministic under CI timing. A failure that follows one sweep across runs depends on test order.
 
 ## Read debug.json
 

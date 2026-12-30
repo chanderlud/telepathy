@@ -15,9 +15,20 @@ Both paths preserve nested client namespaces, veth pairs, forwarding rules,
 reachability probes, and `tc netem`. Both generate per-run relay certificates
 outside the checkout, capture Compose logs, and tear Compose down.
 
-`test_peer_lookup.py` records every packet of a client while it looks up a contact. It
+`tests/sessions/test_peer_lookup.py` records every packet of a client while it looks up a contact. It
 fails if the client asks a DNS server, or if a packet to anything but the relay and the
 PKARR server contains a Peer ID.
+
+## Where the Tests Are
+
+| Folder in `system-tests/` | Contents |
+| --- | --- |
+| `tests/calls`, `tests/rooms`, `tests/sessions` | Tests of the product with real CLIs, by subject |
+| `tests/harness`, `tests/launchers`, `tests/pytest_hooks` | Tests of the harness, of the scripts that start the suite, and of `conftest.py` |
+| `tests/conftest.py` | The fixtures: the network, a pair of CLIs and rooms of three, four and twenty |
+| `scenarios` | The YAML scenarios that some of these tests run |
+| `harness` | The network, the CLI process, the scenario runner and the namespace runner |
+| `harness/clients` | What a test does with running CLIs: identities, sessions, calls, rooms and parked callbacks |
 
 Browser end-to-end tests share this Compose stack; see
 [BROWSER-TESTS.md](BROWSER-TESTS.md).
@@ -130,9 +141,9 @@ started get 30 seconds to stop the CLIs and remove their network. What still run
 killed, also a process whose parent has ended. A killed pytest can leave `ns-*`
 namespaces and their forwarding rules behind. The next run removes those it needs.
 
-`test_network.py` creates network namespaces of its own, so it needs root and is skipped
+`tests/harness/test_network.py` creates network namespaces of its own, so it needs root and is skipped
 without it. Under the user-namespace launcher it runs as the root of that namespace.
-`test_user_namespace.py` starts the user-namespace launcher itself, always as the user.
+`tests/launchers/test_user_namespace.py` starts the user-namespace launcher itself, always as the user.
 Under the privileged wrapper pytest is root and hands the launcher to the user with
 `setpriv`. Without root the test runs on a host that lets its users make namespaces.
 
@@ -212,8 +223,8 @@ On this branch, the real local unprivileged path completed:
 - full suite, one iteration with 8 workers: `316 passed, 51 skipped in 98.25s`
 
 The skips are the tests of the two launchers, which refuse to start as root. The suite
-itself runs as mapped root inside the local user namespace. Run `test_namespace_runner.py`
-and `test_user_namespace.py` without the launcher to include them.
+itself runs as mapped root inside the local user namespace. Run `tests/launchers` without
+the launcher to include them.
 Compose teardown was verified after the run. GitHub Actions then validated the
 privileged entrypoint: all three PR sweeps passed, and full CI and Smoke reached
 success.

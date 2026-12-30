@@ -21,7 +21,7 @@ from harness.process import (
 )
 from harness.scenario import ScenarioRunner
 
-SYSTEM_TEST_ROOT = Path(__file__).resolve().parents[1]
+SYSTEM_TEST_ROOT = Path(__file__).resolve().parents[2]
 # A live contact peer id cannot be predicted, so the failing setup step uses a
 # malformed one, which the CLI rejects with "Invalid contact format".
 MALFORMED_PEER_ID = "zz-not-hex-🎧"

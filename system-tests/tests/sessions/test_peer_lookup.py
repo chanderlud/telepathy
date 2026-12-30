@@ -9,25 +9,23 @@ from urllib.parse import urlsplit
 import pytest
 
 from harness.capture import Packet, PacketCapture
-from harness.process import CliProcess, terminate_all
-from harness.topology import NetworkProfile, TopologyManager
-
-from .test_scenarios import (
-    NETWORK_PROFILES,
-    _add_contact,
-    _command_output,
-    _generate_identity,
-    _is_session_status,
-    _peer_id_to_z32,
-    _send_ok,
-    _set_identity_on_actor,
-    _wait_for_message_since,
-    topology,
+from harness.clients.identity import (
+    generate_identity,
+    peer_id_to_z32,
+    set_identity_on_actor,
     wait_for_pkarr_published,
+)
+from harness.clients.messages import (
+    is_session_status,
+    send_ok,
+    wait_for_message_since,
     wait_for_relay_ready,
 )
+from harness.clients.sessions import add_contact
+from harness.network_profiles import NETWORK_PROFILES
+from harness.process import CliProcess, terminate_all
+from harness.topology import NetworkProfile, TopologyManager, command_output
 
-__all__ = ["test_a_contact_is_looked_up_on_the_pkarr_server_alone", "topology"]
 
 # Nothing listens on the discard port of the host that runs the services.
 CLOSED_PORT = 9
@@ -45,8 +43,8 @@ socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(query, (sys.argv[1], 53)
 
 async def _started(cli: CliProcess) -> str:
     await cli.start()
-    peer_id = await _set_identity_on_actor(cli, _generate_identity())
-    await _send_ok(cli, "cli", {"cmd": "start_manager", "args": {}})
+    peer_id = await set_identity_on_actor(cli, generate_identity())
+    await send_ok(cli, "cli", {"cmd": "start_manager", "args": {}})
     await wait_for_relay_ready(cli)
     return peer_id
 
@@ -85,29 +83,29 @@ async def test_a_contact_is_looked_up_on_the_pkarr_server_alone(
     amara = cli(amara_namespace, pkarr.geturl())
     birgit = cli(birgit_namespace, topology.pkarr_relay)
     try:
-        contact = _generate_identity().peer_id_hex
+        contact = generate_identity().peer_id_hex
         if lookup != "never published":
             contact = await _started(birgit)
             await wait_for_pkarr_published([(birgit, birgit_namespace)], topology)
         async with PacketCapture(amara_namespace, tmp_path / "packets") as capture:
             amara_peer_id = await _started(amara)
-            await _add_contact(amara, "birgit", contact)
+            await add_contact(amara, "birgit", contact)
             if lookup == "found":
-                await _add_contact(birgit, "amara", amara_peer_id)
+                await add_contact(birgit, "amara", amara_peer_id)
             index = len(amara.stdout_lines())
-            await _send_ok(amara, "amara", {"cmd": "start_session", "args": {"contact_id": "birgit"}})
+            await send_ok(amara, "amara", {"cmd": "start_session", "args": {"contact_id": "birgit"}})
             outcome = "Connected" if lookup == "found" else "Inactive"
-            await _wait_for_message_since(
+            await wait_for_message_since(
                 amara,
                 index,
-                lambda message: _is_session_status(message, contact, outcome),
+                lambda message: is_session_status(message, contact, outcome),
                 timeout=60.0,
                 description=f"the session with a contact that is {lookup}",
             )
             # Proves that the capture sees a lookup over DNS.
-            await _command_output(
+            await command_output(
                 "ip", "netns", "exec", amara_namespace, sys.executable, "-c", SEND_DNS_QUERY,
-                NO_DNS_SERVER, f"_iroh.{_peer_id_to_z32(contact)}.dns.iroh.example",
+                NO_DNS_SERVER, f"_iroh.{peer_id_to_z32(contact)}.dns.iroh.example",
             )  # fmt: skip
             packets = await capture.finish()
     finally:
@@ -119,7 +117,7 @@ async def test_a_contact_is_looked_up_on_the_pkarr_server_alone(
     to_pkarr = [packet for packet in packets if packet.is_with(pkarr.hostname, pkarr.port)]
     assert to_pkarr, "the PKARR server was not asked"
     if lookup != "server unavailable":
-        request = f"GET {pkarr.path}/{_peer_id_to_z32(contact)} ".encode()
+        request = f"GET {pkarr.path}/{peer_id_to_z32(contact)} ".encode()
         assert any(request in packet.frame for packet in to_pkarr)
 
     elsewhere = [

@@ -118,6 +118,6 @@ SYSTEM_TEST_ARTIFACTS_DIR="$HOME/.cache/telepathy-system-validation/replay-nodei
 
 - [Hybrid Compose and User Namespace System Test Workflow](../conventions/unprivileged-user-namespace-system-tests-2026-08-06.md) covers environment topology and runner modes.
 - [Issue #91](https://github.com/chanderlud/telepathy/issues/91) and [issue #92](https://github.com/chanderlud/telepathy/issues/92) track follow-up product failures from this validation.
-- `system-tests/conftest.py:138-174` records each failed nodeid and its order seed.
-- `system-tests/harness/namespace_runner.py:427-463` records manifest evidence and classifies SIGINT as runner interruption.
+- `system-tests/conftest.py` records each failed nodeid and its order seed.
+- `system-tests/harness/namespace_runner.py` records manifest evidence and classifies SIGINT as runner interruption.
 - `rust/telepathy-core/tests/core_integration_test/call/lifecycle.rs:2691-2747` and `rust/telepathy-core/tests/core_integration_test/session/lifecycle.rs:271-277` contain ignored real-path reproductions.

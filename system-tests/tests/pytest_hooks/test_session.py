@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-SYSTEM_TEST_ROOT = Path(__file__).resolve().parents[1]
+SYSTEM_TEST_ROOT = Path(__file__).resolve().parents[2]
 
 FAKE_CLI = """#!/usr/bin/env bash
 printf '{"kind":"event","type":"ready","version":"zoë"}\\n'
@@ -359,10 +359,11 @@ import asyncio
 import pytest
 
 from harness.topology import TopologyManager
-from tests import test_scenarios
-from tests.test_scenarios import topology
+from harness.network_profiles import NETWORK_PROFILES
+from tests import conftest as fixtures
+from tests.conftest import topology
 
-PROFILE = test_scenarios.NETWORK_PROFILES[0]
+PROFILE = NETWORK_PROFILES[0]
 
 
 class HangingTopology(TopologyManager):
@@ -376,7 +377,7 @@ class HangingTopology(TopologyManager):
 
 @pytest.fixture(autouse=True)
 def hanging(monkeypatch):
-    monkeypatch.setattr(test_scenarios, "TopologyManager", HangingTopology)
+    monkeypatch.setattr(fixtures, "TopologyManager", HangingTopology)
 
 
 @pytest.mark.timeout(1)

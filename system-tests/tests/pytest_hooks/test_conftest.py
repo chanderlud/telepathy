@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 import conftest as system_conftest
+from harness.evidence import sanitize_nodeid
 from harness.topology import NetworkProfile, TopologyManager
 
 
@@ -182,7 +183,7 @@ def test_worker_count_that_is_not_a_count_is_refused(raw: str) -> None:
 
 def test_artifact_folder_name_keeps_only_safe_characters() -> None:
     assert (
-        system_conftest._sanitize_nodeid("tests/test_rooms.py::test_zoë joins[iter-0-wan]")
+        sanitize_nodeid("tests/test_rooms.py::test_zoë joins[iter-0-wan]")
         == "tests_test_rooms.py__test_zoë_joins_iter-0-wan_"
     )
 

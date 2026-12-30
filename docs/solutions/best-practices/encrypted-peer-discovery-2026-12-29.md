@@ -45,7 +45,7 @@ removed DNS flags, and ignores the removed DNS environment variables.
 
 - Run the [endpoint tests](../../../rust/telepathy-core/src/internal/runtime/endpoint/tests.rs)
   with `rtk cargo nextest run --manifest-path rust/Cargo.toml -p telepathy_core -E 'test(runtime::endpoint::tests)'`.
-- Run `system-tests/tests/test_peer_lookup.py` with the
+- Run `system-tests/tests/sessions/test_peer_lookup.py` with the
   [local system tests](../../SYSTEM-TESTS.md). It captures the packets of a CLI that looks
   up a contact, also with the PKARR server unavailable.
 - For a device capture, use fresh test profiles. Start capturing before launch,

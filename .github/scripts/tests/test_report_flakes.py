@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).with_name("report_flakes.py")
+SCRIPT = Path(__file__).resolve().parents[1] / "report_flakes.py"
 
 PANIC = """
 thread 'call::offer_protocol::rings_once' (4127) panicked at telepathy-core/tests/call.rs:48:9:
@@ -272,7 +272,7 @@ class ReportFlakesTest(unittest.TestCase):
         )
 
     def test_system_test_iterations_count_as_runs_of_one_test(self) -> None:
-        scenario = "tests/test_scenarios.py::test_call_simultaneous_dial"
+        scenario = "tests/calls/test_simultaneous_dials.py::test_call_simultaneous_dial"
         self.write(
             "sweep-0/run-a1/test-outcomes.json",
             json.dumps(

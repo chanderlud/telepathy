@@ -13,7 +13,7 @@ import pytest
 
 from harness.topology import CLIENT_NETWORK, NetworkProfile, TopologyManager
 
-SYSTEM_TEST_ROOT = Path(__file__).resolve().parents[1]
+SYSTEM_TEST_ROOT = Path(__file__).resolve().parents[2]
 
 # DHCP host routes on GitHub-hosted runners: the AWS VPC resolver, then the Azure wire
 # server and instance metadata service.

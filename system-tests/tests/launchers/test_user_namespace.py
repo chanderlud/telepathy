@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-SYSTEM_TEST_ROOT = Path(__file__).resolve().parents[1]
+SYSTEM_TEST_ROOT = Path(__file__).resolve().parents[2]
 LAUNCHER = SYSTEM_TEST_ROOT / "run-in-user-namespace.sh"
 TOPOLOGY_SNAPSHOTS = (
     "namespaces.txt", "links.txt", "addresses.txt", "routes.txt", "forwarding.txt", "qdiscs.txt",
