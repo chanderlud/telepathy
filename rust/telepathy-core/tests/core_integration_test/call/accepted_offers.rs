@@ -2933,9 +2933,10 @@ async fn a_hang_up_on_a_waiting_connection_ends_an_answered_call() {
         }
 
         call.withdraw_on_a_waiting_connection().await;
-        gate.release();
 
+        // The call ends while its speaker still opens.
         call.hears_one_end().await;
+        gate.release();
         call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
         assert_eq!(connected(&call), usize::from(running));
         if !running {

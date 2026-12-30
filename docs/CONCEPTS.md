@@ -60,6 +60,9 @@ The `CallId`: a monotonic token given to each call that takes the slot and kept 
 ### Hang-Up
 The user's end of a direct call, applied to the call slot for the generation it was meant for. An active call ends once its controller has stopped its audio and video. Any other call is over at once, and the negotiation that worked on it finds it gone and withdraws or declines the offer. The call ends without an event, because the frontend already knows. Any other end is reported once.
 
+### Device Thread
+The one thread that makes the calls into the audio driver for direct calls, rooms and audio tests, in the order they were asked for: the query for the microphone's rate, the change of the iOS audio session, and the open and the close of every stream. The call that asked waits without blocking, so a hang-up or the end of its session ends it while a device still opens. A stream that opens after that is closed on the thread and is never heard. A device that has not answered after twelve seconds ends its call with "The microphone did not respond" or "The speaker did not respond", and while the driver still hangs, later calls are refused with the same message. macOS sets no limit for the microphone, because it holds the open while it asks the user. The browser has no such thread.
+
 ### Start Permit
 The signal a public call start leaves on the peer's session inside the same directory turn that took the call slot. It names the call-slot generation it was issued for, and the session honours it only while that call is still dialing. A start that finds the peer's offer ringing accepts it in the same turn and leaves no permit. A start cancelled before its turn changes nothing; after the turn the user ends the call with `end_call`.
 

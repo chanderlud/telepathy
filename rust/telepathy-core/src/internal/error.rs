@@ -17,6 +17,8 @@ pub const CALL_END_ALREADY_ACTIVE: &str = "A call is already active";
 pub const CALL_END_AUDIO_DEVICE_FAILURE: &str = "Audio device error";
 pub const CALL_END_AUDIO_INPUT_FAILURE: &str = "Microphone error";
 pub const CALL_END_AUDIO_OUTPUT_FAILURE: &str = "Speaker error";
+pub const CALL_END_MICROPHONE_UNRESPONSIVE: &str = "The microphone did not respond";
+pub const CALL_END_SPEAKER_UNRESPONSIVE: &str = "The speaker did not respond";
 pub const CALL_END_GENERIC: &str = "The call ended unexpectedly";
 pub const CALL_END_SESSION_STOPPED: &str = "The session was stopped";
 pub const CALL_END_TIMEOUT: &str = "The connection timed out";
@@ -152,6 +154,8 @@ impl Display for Error {
                 ErrorKind::MicrophoneRefused => MICROPHONE_REFUSED.to_string(),
                 ErrorKind::AudioInputStream(ref err) => format!("Input stream error: {err}"),
                 ErrorKind::AudioOutputStream(ref err) => format!("Output stream error: {err}"),
+                ErrorKind::MicrophoneUnresponsive => CALL_END_MICROPHONE_UNRESPONSIVE.to_string(),
+                ErrorKind::SpeakerUnresponsive => CALL_END_SPEAKER_UNRESPONSIVE.to_string(),
                 #[cfg(target_family = "wasm")]
                 ErrorKind::Canceled(ref err) => format!("Canceled: {}", err),
                 ErrorKind::DeviceError(ref err) => format!("Device error: {}", err),
@@ -223,6 +227,8 @@ impl Error {
             ErrorKind::AudioError(_)
             | ErrorKind::AudioInputStream(_)
             | ErrorKind::AudioOutputStream(_)
+            | ErrorKind::MicrophoneUnresponsive
+            | ErrorKind::SpeakerUnresponsive
             | ErrorKind::DeviceError(_) => true,
             #[cfg(target_family = "wasm")]
             ErrorKind::MicrophoneRefused => true,
@@ -245,6 +251,10 @@ pub enum ErrorKind {
     MicrophoneRefused,
     AudioInputStream(String),
     AudioOutputStream(String),
+    /// The driver did not open the microphone in time.
+    MicrophoneUnresponsive,
+    /// The driver did not open the speaker in time.
+    SpeakerUnresponsive,
     #[cfg(target_family = "wasm")]
     Canceled(Canceled),
     DeviceError(DeviceError),
@@ -354,6 +364,8 @@ impl CallEndMessage {
             | ErrorKind::AudioInputStream(_)
             | ErrorKind::AudioOutputStream(_)
             | ErrorKind::DeviceError(_) => CALL_END_AUDIO_DEVICE_FAILURE.to_string(),
+            ErrorKind::MicrophoneUnresponsive => CALL_END_MICROPHONE_UNRESPONSIVE.to_string(),
+            ErrorKind::SpeakerUnresponsive => CALL_END_SPEAKER_UNRESPONSIVE.to_string(),
             #[cfg(target_family = "wasm")]
             ErrorKind::MicrophoneRefused => MICROPHONE_REFUSED.to_string(),
             ErrorKind::Timeout(_) => CALL_END_TIMEOUT.to_string(),

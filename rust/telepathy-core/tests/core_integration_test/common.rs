@@ -427,9 +427,7 @@ impl OutputOpenGate {
         wake.notify_all();
     }
 
-    /// Call this off the async workers (`spawn_blocking`). The parked `open_output` holds a
-    /// worker, and a task it wakes lands in that worker's LIFO slot, which no other
-    /// worker can steal.
+    /// Blocks, so call it off the async workers (`spawn_blocking`).
     pub(super) fn wait_until_entered(&self) {
         let (state, wake) = &*self.state;
         let (state, timeout) = wake
@@ -488,7 +486,10 @@ pub(super) struct CallbackCapturingAudioHost {
     pub(super) panic_input: Arc<AtomicBool>,
     /// The next `open_output` panics.
     pub(super) panic_output_open: Arc<AtomicBool>,
+    /// The microphones that are open.
+    pub(super) open_inputs: Arc<AtomicUsize>,
     input_sample_rate_gate: Option<InputSampleRateGate>,
+    input_open_gate: Option<OutputOpenGate>,
     output_open_gate: Option<OutputOpenGate>,
     input_close_gate: Option<OutputOpenGate>,
 }
@@ -507,7 +508,9 @@ impl CallbackCapturingAudioHost {
             fail_input_immediately: Arc::new(AtomicBool::new(false)),
             panic_input: Arc::new(AtomicBool::new(false)),
             panic_output_open: Arc::new(AtomicBool::new(false)),
+            open_inputs: Arc::default(),
             input_sample_rate_gate: None,
+            input_open_gate: None,
             output_open_gate: None,
             input_close_gate: None,
         }
@@ -523,13 +526,18 @@ impl CallbackCapturingAudioHost {
         self
     }
 
+    pub(super) fn with_input_open_gate(mut self, gate: OutputOpenGate) -> Self {
+        self.input_open_gate = Some(gate);
+        self
+    }
+
     pub(super) fn with_output_open_gate(mut self, gate: OutputOpenGate) -> Self {
         self.output_open_gate = Some(gate);
         self
     }
 
-    /// A call drops its streams after the controller has exited and before it releases the
-    /// call slot, so this holds that window open.
+    /// A call closes its streams after the controller has exited and before it releases the
+    /// call slot, and waits three seconds for them. This holds that window open for as long.
     pub(super) fn with_input_close_gate(mut self, gate: OutputOpenGate) -> Self {
         self.input_close_gate = Some(gate);
         self
@@ -586,6 +594,9 @@ impl AudioHost for CallbackCapturingAudioHost {
     > {
         self.device_selection_probe
             .record(DeviceSelectionOperation::OpenInput, device_id);
+        if let Some(gate) = &self.input_open_gate {
+            gate.wait();
+        }
         if self.fail_input_synchronously.load(Relaxed) {
             self.input_error_probe.signal_setup_attempt();
             return Err(telepathy_audio::devices::DeviceError::NoOutputDevice);
@@ -596,6 +607,7 @@ impl AudioHost for CallbackCapturingAudioHost {
         } else {
             self.input_error_probe.capture(error_callback);
         }
+        self.open_inputs.fetch_add(1, Relaxed);
         Ok((
             ControlledInput {
                 inner: MockAudioInput::default(),
@@ -604,6 +616,7 @@ impl AudioHost for CallbackCapturingAudioHost {
             DEFAULT_SAMPLE_RATE,
             GatedInputStream {
                 close_gate: self.input_close_gate.clone(),
+                open: Arc::clone(&self.open_inputs),
             },
         ))
     }
@@ -643,6 +656,7 @@ impl AudioHost for CallbackCapturingAudioHost {
 
 pub(super) struct GatedInputStream {
     close_gate: Option<OutputOpenGate>,
+    open: Arc<AtomicUsize>,
 }
 
 impl Drop for GatedInputStream {
@@ -650,6 +664,7 @@ impl Drop for GatedInputStream {
         if let Some(gate) = &self.close_gate {
             gate.wait();
         }
+        self.open.fetch_sub(1, Relaxed);
     }
 }
 

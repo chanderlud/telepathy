@@ -449,8 +449,8 @@ where
         return CommandOutcome::AckOk;
     }
     if let Command::CancelJoin { request_id } = envelope.cmd {
-        // A join parked in a synchronous audio call is dropped at its next yield, after
-        // that call returns.
+        // A join that waits for a parked audio call is dropped at once. The call returns
+        // later, on the core's device thread.
         let cancelled: Vec<_> = {
             let mut joins = hub
                 .detached_joins

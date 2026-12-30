@@ -2,6 +2,7 @@ pub(crate) mod audio;
 mod call_audio;
 pub(crate) mod connections;
 mod controls;
+mod device_thread;
 pub(crate) mod statistics;
 
 use crate::internal::messages::{AudioHeader, ProtocolMessage};

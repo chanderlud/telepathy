@@ -10,7 +10,7 @@ fn spawn(extra_args: &[&str]) -> Cli {
     Cli::from_command(command)
 }
 
-/// The stall blocks the worker that called the audio host, here the only one.
+/// The stall parks the core's device thread, and the only worker goes on with commands.
 #[test]
 fn parked_audio_input_does_not_starve_a_one_worker_runtime() {
     let mut cli = spawn(&["--worker-threads", "1"]);

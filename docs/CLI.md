@@ -17,7 +17,7 @@ Startup networking configuration can be provided in two ways:
 
 Discovery flags configure the iroh relay, DNS address lookup, and pkarr publisher used for endpoint discovery. `--relay-url` / `TELEPATHY_RELAY_URL` is an HTTP relay URL (for example `http://10.0.10.1:3340`). The relay must run iroh-relay 1.6.0 or later and list that URL in its `relay_urls`. `--dns-endpoint` / `TELEPATHY_DNS_ENDPOINT` is a host:port DNS resolver address (for example `10.0.10.1:5300`). `--pkarr-relay` / `TELEPATHY_PKARR_RELAY` is an HTTP pkarr relay URL (for example `http://10.0.10.1:8080/pkarr`). Omit any discovery flag to leave that setting unset.
 
-`--worker-threads <n>` / `TELEPATHY_CLI_WORKER_THREADS` sets the number of tokio runtime worker threads. It must be a positive integer and defaults to `2`; invalid values are startup failures. The runtime's blocking pool is capped at 16 threads on top of the workers. System tests run dozens of CLIs in one container, so the CLI keeps a small fixed set of threads instead of a worker per core: an idle CLI runs 4 to 5 threads (main, the stdin reader, two workers and a transient blocking thread). A stalled audio host call (`audio_input_sample_rate`, `audio_input_open`) hands its worker to a blocking-pool thread while it is parked, so the runtime keeps running commands even with one worker.
+`--worker-threads <n>` / `TELEPATHY_CLI_WORKER_THREADS` sets the number of tokio runtime worker threads. It must be a positive integer and defaults to `2`; invalid values are startup failures. The runtime's blocking pool is capped at 16 threads on top of the workers. System tests run dozens of CLIs in one container, so the CLI keeps a small fixed set of threads instead of a worker per core: an idle CLI runs 4 to 5 threads (main, the stdin reader, two workers and a transient blocking thread). The core opens and closes audio devices on one more thread, which lives while such a call runs. A stalled audio host call (`audio_input_sample_rate`, `audio_input_open`) parks that thread and no worker, so the runtime keeps running commands even with one worker.
 
 Ordinary startup uses the Cpal audio host. `--system-test-audio` is a test-only option for the
 system-test harness; it substitutes the basic mock input and output for physical audio.
@@ -119,8 +119,9 @@ for its deadline. Declining through `accept_call` is different: the core
 treats that as a normal decline.
 
 `cancel_join` drops the join future the way a cancelled or timed-out caller
-would. A join parked in a synchronous audio host call is dropped at its next
-yield, after that call returns; no `join_room_result` is emitted for it.
+would. A join that waits for a parked audio host call is dropped at once. The
+call goes on until it is released, and what it opened is closed again. No
+`join_room_result` is emitted for the join.
 
 ## Output Format
 

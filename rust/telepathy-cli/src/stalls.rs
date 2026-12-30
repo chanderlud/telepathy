@@ -153,21 +153,11 @@ impl Stalls {
         }
     }
 
-    /// Parks a synchronous audio host call while kind is armed.
-    ///
-    /// The audio host is called on a runtime worker. The wait hands that worker off first,
-    /// because no other worker can steal the task in its LIFO slot, and a one-worker
-    /// runtime would stop altogether.
+    /// Parks a synchronous audio host call while kind is armed. The core makes these calls
+    /// on its device thread, so no runtime worker waits here.
     pub fn hold_blocking(&self, kind: StallKind) {
         if let Some(gate) = self.parked_gate(kind, &StallTarget::Any) {
-            match tokio::runtime::Handle::try_current() {
-                Ok(handle)
-                    if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread =>
-                {
-                    tokio::task::block_in_place(|| gate.wait_blocking());
-                }
-                _ => gate.wait_blocking(),
-            }
+            gate.wait_blocking();
         }
     }
 
@@ -336,7 +326,6 @@ mod tests {
         assert!(stalls.release(StallKind::AudioInputOpen));
     }
 
-    /// block_in_place panics on a runtime with one thread, so the wait must not use it there.
     #[tokio::test]
     async fn blocking_stall_parks_a_current_thread_runtime_until_released() {
         let (stalls, mut events) = stalls();

@@ -29,8 +29,7 @@ use tokio_util::sync::CancellationToken;
 /// assertion before nextest's 60 s slow timeout.
 const ORPHAN_STEP_BOUND: Duration = Duration::from_secs(8);
 
-/// Parks the room controller's `open_input`. `AudioHost` is synchronous, so this blocks
-/// the worker thread that polls the controller.
+/// Parks the `open_input` that the room controller waits for.
 #[derive(Clone, Default)]
 struct InputOpenGate {
     entered: Arc<AtomicBool>,
@@ -557,7 +556,8 @@ async fn a_room_published_between_two_manager_lifetimes_ends_at_shutdown() {
     assert_eq!(slot.state, CallSlotState::Idle);
 }
 
-/// Whoever cancels a join can start the next call as soon as the join has returned.
+/// Whoever cancels a join can start the next call as soon as the join has returned, also
+/// while the room's microphone still opens.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancelled_join_returns_once_its_room_has_released_the_slot() {
     init_test_tracing();
@@ -578,7 +578,7 @@ async fn a_cancelled_join_returns_once_its_room_has_released_the_slot() {
         .await,
     );
     let operation = CancellationToken::new();
-    let mut join_task = tokio::spawn({
+    let join_task = tokio::spawn({
         let (client, operation) = (Arc::clone(&client), operation.clone());
         async move {
             client
@@ -592,13 +592,13 @@ async fn a_cancelled_join_returns_once_its_room_has_released_the_slot() {
         .expect("the room controller opens the microphone");
 
     operation.cancel();
-    let early = timeout(Duration::from_millis(200), &mut join_task).await;
+    let joined = timeout(ORPHAN_STEP_BOUND, join_task).await;
+    let slot = call_slot(&client);
     input_open_gate.release();
-    assert!(early.is_err(), "the room still opened its microphone");
-    let joined = timeout(ORPHAN_STEP_BOUND, join_task).await.unwrap();
 
+    let joined = joined.expect("the join waits for the microphone to open");
     assert!(joined.unwrap().unwrap().is_none());
-    assert_slot_idle_after(&call_slot(&client));
+    assert_slot_idle_after(&slot);
     client.telepathy.shutdown().await;
 }
 
@@ -793,20 +793,20 @@ async fn manager_iteration_change_during_input_setup_preserves_hangup() {
         client.telepathy.join_room(vec![]).await
     })
     .await;
-    let mut hangup = std::pin::pin!(client.telepathy.end_call());
-    let waiting_for_controller = futures_util::poll!(&mut hangup).is_pending();
+    let room_before_the_hangup = call_slot(&client).state;
+    let hung_up = async { tokio::join!(join, client.telepathy.end_call()) };
+    let hung_up = timeout(ORPHAN_STEP_BOUND, hung_up).await;
     gate.release();
     assert_eq!(
         replacement.unwrap().unwrap_err().to_string(),
         Error::from(ErrorKind::CallAlreadyActive).to_string()
     );
-    assert!(
-        waiting_for_controller,
+    assert_eq!(
+        room_before_the_hangup,
+        CallSlotState::RoomCall,
         "iteration teardown lost the unpublished join"
     );
-    let (result, ()) = timeout(ORPHAN_STEP_BOUND, async { tokio::join!(join, hangup) })
-        .await
-        .unwrap();
+    let (result, ()) = hung_up.expect("the hang-up waited for the microphone");
     result.unwrap();
     assert_slot_idle_after(&call_slot(&client));
     assert!(client.telepathy.current_room_generation().await.is_none());
