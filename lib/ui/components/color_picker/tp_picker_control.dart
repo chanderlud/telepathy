@@ -2,8 +2,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/ui/foundation/tp_focus_ring.dart';
 
-class SemanticValues {
-  const SemanticValues(this.current, this.increased, this.decreased);
+class TpPickerValues {
+  const TpPickerValues(this.current, this.increased, this.decreased);
 
   final String current;
   final String increased;
@@ -30,7 +30,7 @@ class PickerControl extends StatefulWidget {
   });
 
   final String semanticLabel;
-  final SemanticValues semanticValues;
+  final TpPickerValues semanticValues;
   final void Function(Offset position, Size size) onPosition;
   final void Function(double dx, double dy) onNudge;
   final CustomPainter painter;

@@ -169,7 +169,7 @@ class _TpColorPickerState extends State<TpColorPicker> {
           SizedBox(height: gap),
           Row(
             children: <Widget>[
-              Swatch(color: _color, size: widget.enableAlpha ? 40 : 28),
+              TpSwatch(color: _color, size: widget.enableAlpha ? 40 : 28),
               SizedBox(width: gap),
               Expanded(
                 child: Column(
@@ -232,30 +232,30 @@ class _TpColorPickerState extends State<TpColorPicker> {
     );
   }
 
-  SemanticValues _areaValues() {
+  TpPickerValues _areaValues() {
     String describe(double s, double v) =>
         'saturation ${(s * 100).round()}%, brightness ${(v * 100).round()}%';
     final double s = _hsv.saturation;
     final double v = _hsv.value;
-    return SemanticValues(
+    return TpPickerValues(
       describe(s, v),
       describe((s + 0.01).clamp(0.0, 1.0), (v + 0.01).clamp(0.0, 1.0)),
       describe((s - 0.01).clamp(0.0, 1.0), (v - 0.01).clamp(0.0, 1.0)),
     );
   }
 
-  SemanticValues _hueValues() {
+  TpPickerValues _hueValues() {
     String describe(double h) => '${h.round()} degrees';
-    return SemanticValues(
+    return TpPickerValues(
       describe(_hsv.hue),
       describe((_hsv.hue + 3.6).clamp(0.0, 360.0)),
       describe((_hsv.hue - 3.6).clamp(0.0, 360.0)),
     );
   }
 
-  SemanticValues _alphaValues() {
+  TpPickerValues _alphaValues() {
     String describe(double a) => '${(a * 100).round()}%';
-    return SemanticValues(
+    return TpPickerValues(
       describe(_hsv.alpha),
       describe((_hsv.alpha + 0.01).clamp(0.0, 1.0)),
       describe((_hsv.alpha - 0.01).clamp(0.0, 1.0)),
@@ -264,7 +264,7 @@ class _TpColorPickerState extends State<TpColorPicker> {
 
   Widget _strip({
     required String label,
-    required SemanticValues values,
+    required TpPickerValues values,
     required void Function(Offset, Size) onPosition,
     required void Function(double, double) onNudge,
     required CustomPainter painter,

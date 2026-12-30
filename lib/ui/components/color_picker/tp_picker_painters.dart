@@ -145,8 +145,8 @@ class AlphaStripPainter extends CustomPainter {
   bool shouldRepaint(AlphaStripPainter old) => old.color != color;
 }
 
-class Swatch extends StatelessWidget {
-  const Swatch({super.key, required this.color, required this.size});
+class TpSwatch extends StatelessWidget {
+  const TpSwatch({super.key, required this.color, required this.size});
 
   final Color color;
   final double size;
