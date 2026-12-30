@@ -1,4 +1,5 @@
 mod audio_streams;
+mod bundled_sounds;
 mod capture_plan;
 mod device_failures;
 mod opening_devices;
