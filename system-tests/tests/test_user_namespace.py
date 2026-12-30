@@ -80,15 +80,15 @@ set -euo pipefail
 enter=(nsenter --target "${{@: -2:1}}" {namespaces})
 if [[ -n "{interface_name}" ]]; then
   "${{enter[@]}}" ip link add "{interface_name}" type dummy
-  "${{enter[@]}}" ip addr add 192.0.2.100/24 dev "{interface_name}"
-  "${{enter[@]}}" ip addr add 192.0.2.2/32 dev "{interface_name}"
+  "${{enter[@]}}" ip addr add 192.168.254.100/24 dev "{interface_name}"
+  "${{enter[@]}}" ip addr add 192.168.254.2/32 dev "{interface_name}"
   "${{enter[@]}}" ip link set "{interface_name}" up
 fi
 exec "${{enter[@]}}" {python} "{services}"
 """
 
 SERVICES = """
-import http.server, os, socket, threading
+import http.server, os, threading, time
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -102,12 +102,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 for port in (3340, 8080):
     server = http.server.ThreadingHTTPServer(("0.0.0.0", port), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-dns = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-dns.bind(("0.0.0.0", 5300))
 os.write(3, b"1")
 while True:
-    query, sender = dns.recvfrom(512)
-    dns.sendto(query[:2] + b"\\x81\\x80" + query[4:], sender)
+    time.sleep(1)
 """
 
 # Reports the bridge as ready and serves nothing behind it.
@@ -230,7 +227,7 @@ def test_launcher_runs_the_tests_in_a_network_of_their_own(folder: Path) -> None
     # The checks before the tests removed what they had created.
     assert namespaces == "netns: "
     assert links == "links: lo,tp-slirp0"
-    assert environment == f"{artifacts} {artifacts} 192.0.2.2"
+    assert environment == f"{artifacts} {artifacts} 192.168.254.2"
 
     log = (artifacts / "runner.log").read_bytes()
     assert b"\0" not in log
@@ -240,16 +237,16 @@ def test_launcher_runs_the_tests_in_a_network_of_their_own(folder: Path) -> None
     assert launcher.manifest() == {
         "system_test_order_seed": "seed-ø",
         "pytest_exit_status": 3,
-        "relay_url": "http://192.0.2.2:3340",
-        "dns_endpoint": "192.0.2.2:5300",
+        "relay_url": "http://192.168.254.2:3340",
+        "pkarr_relay": "http://192.168.254.2:8080/pkarr",
         "ip_forward": "enabled",
     }
     assert all((artifacts / name).is_file() for name in TOPOLOGY_SNAPSHOTS)
     assert "ns-left-behind" in (artifacts / "namespaces.txt").read_text()
     assert "tp-slirp0" in (artifacts / "links.txt").read_text()
-    assert "inet 192.0.2.100/24 scope global tp-slirp0" in (artifacts / "addresses.txt").read_text()
+    assert "inet 192.168.254.100/24 scope global tp-slirp0" in (artifacts / "addresses.txt").read_text()
     # The local table is part of the routes only when every table is asked for.
-    assert "local 192.0.2.2 dev tp-slirp0 table local" in (artifacts / "routes.txt").read_text()
+    assert "local 192.168.254.2 dev tp-slirp0 table local" in (artifacts / "routes.txt").read_text()
     assert (artifacts / "forwarding.txt").read_text().startswith("-P FORWARD ")
     assert "dev tp-slirp0" in (artifacts / "qdiscs.txt").read_text()
     host_namespaces = subprocess.run(["ip", "netns", "list"], capture_output=True, text=True)

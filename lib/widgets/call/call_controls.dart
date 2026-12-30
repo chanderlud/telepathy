@@ -84,28 +84,6 @@ class _CallControlsState extends State<CallControls> {
     );
   }
 
-  void _openSettings() {
-    Navigator.push(
-      context,
-      TpPageRoute<void>(
-        builder: (BuildContext context) => Padding(
-          // Keeps the page above the on-screen keyboard.
-          padding:
-              EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-          child: LayoutBuilder(
-            builder: (BuildContext context, BoxConstraints constraints) {
-              return Title(
-                title: 'Telepathy - Settings',
-                color: const Color(0xFF000000),
-                child: SettingsPage(constraints: constraints),
-              );
-            },
-          ),
-        ),
-      ),
-    );
-  }
-
   /// Starts or stops the local display share. Its state follows the backend's
   /// lifecycle events, so this only issues requests and explains failures.
   Future<void> _toggleScreenshare(Telepathy telepathy, StateController state,
@@ -379,7 +357,8 @@ class _CallControlsState extends State<CallControls> {
                                       size: 28)),
                               TpIconButton(
                                   semanticLabel: 'Settings',
-                                  onPressed: _openSettings,
+                                  onPressed: () => Navigator.push(
+                                      context, SettingsPage.route()),
                                   icon: const TpIcon(TpIcons.settings)),
                               const SizedBox(width: 1),
                               if (!kIsWeb &&

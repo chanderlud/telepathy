@@ -56,7 +56,7 @@ cleanup() {
   fi
   bash "${SCRIPT_DIR}/capture-discovery-logs.sh" "${RUN_ROOT}"
   bash "${SCRIPT_DIR}/down.sh"
-  sudo ip addr del 100.64.0.1/32 dev lo 2>/dev/null
+  sudo ip addr del 192.168.253.1/32 dev lo 2>/dev/null
   sudo sysctl -w "net.ipv4.ip_forward=${OLD_IP_FORWARD}" >/dev/null
   sudo chown -R "$(id -u):$(id -g)" "${RUN_ROOT}"
   rm -rf "${STATE_ROOT}"

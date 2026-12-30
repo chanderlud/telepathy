@@ -9,6 +9,7 @@ import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/core/terms.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/screens/home/home_page.dart';
+import 'package:telepathy/screens/settings/view.dart';
 import 'package:telepathy/screens/terms/privacy_notice.dart';
 import 'package:telepathy/ui/ui.dart';
 import 'package:window_manager/window_manager.dart';
@@ -47,6 +48,7 @@ class _TelepathyAppState extends State<TelepathyApp>
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _warnIfProfilesAreSessionOnly();
       if (mounted && widget.privacyChanged) await _showPrivacyNotice();
+      await _warnAboutNetworkSettings();
       _warnAboutSoundsLeftOut();
       await _checkForUpdates();
     });
@@ -75,6 +77,47 @@ class _TelepathyAppState extends State<TelepathyApp>
     final navigator = navigatorKey.currentState;
     if (navigator?.mounted == true) {
       await showSessionOnlyProfilesDialog(navigator!.context);
+    }
+  }
+
+  Future<void> _warnAboutNetworkSettings() async {
+    final navigator = navigatorKey.currentState;
+    if (!mounted || navigator == null || !navigator.mounted) return;
+    final network = context.read<NetworkSettingsController>();
+    if (!network.customDnsRemoved && !network.skippedServers) return;
+
+    final review = await showTpDialog<bool>(
+      context: navigator.context,
+      builder: (context) => TpDialog(
+        title: const Text('Network Settings Changed'),
+        content: Text([
+          if (network.customDnsRemoved)
+            'Telepathy no longer uses your custom DNS server. It now looks up contacts through a Pkarr relay.',
+          if (network.skippedServers)
+            'Telepathy skipped saved server addresses that need HTTPS. '
+                'It uses the default servers where no valid address remains. '
+                'In Settings → Networking, enter https:// addresses or turn off the custom servers.',
+        ].join('\n\n')),
+        actions: [
+          TpButton(
+            label: network.skippedServers ? 'Later' : 'OK',
+            variant: network.skippedServers
+                ? TpButtonVariant.ghost
+                : TpButtonVariant.primary,
+            onPressed: () => Navigator.of(context).pop(false),
+          ),
+          if (network.skippedServers)
+            TpButton(
+              label: 'Review Settings',
+              onPressed: () => Navigator.of(context).pop(true),
+            ),
+        ],
+      ),
+    );
+    await network.acknowledgeDnsRemoval();
+    if (review == true && navigator.mounted) {
+      await navigator
+          .push(SettingsPage.route(initialSection: SettingsSection.networking));
     }
   }
 

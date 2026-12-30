@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/stop-command.sh"
-DISCOVERY_HOST="192.0.2.2"
+DISCOVERY_HOST="192.168.254.2"
 SLIRP_INTERFACE="tp-slirp0"
 
 if [[ "$(uname -s)" != "Linux" ]]; then
@@ -120,7 +120,7 @@ fi
 
 slirp4netns \
   --configure \
-  --cidr=192.0.2.0/24 \
+  --cidr=192.168.254.0/24 \
   --mtu=1500 \
   --enable-sandbox \
   --enable-seccomp \

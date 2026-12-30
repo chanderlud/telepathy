@@ -20,7 +20,6 @@ if str(_SYSTEM_TEST_ROOT) not in sys.path:
     sys.path.insert(0, str(_SYSTEM_TEST_ROOT))
 
 from harness.discovery import (
-    DnsUdpReadinessProbe,
     HttpReadinessProbe,
     ReadinessTimeoutError,
     wait_for_readiness,
@@ -32,7 +31,6 @@ _NETNS_NAME: Final = "telepathy-preflight"
 _ROOT_INTERFACE: Final = "tp-preflight0"
 _PEER_INTERFACE: Final = "tp-preflight1"
 _REQUIRED_COMMANDS: Final = ("mount", "ip", "iptables", "ping", "tc")
-_RELAY_ADDRESS: Final = "100.64.0.1"
 _DISCOVERY_READY_TIMEOUT_SECONDS: Final = 30.0
 # How long an interrupted command gets to stop by itself.
 _INTERRUPT_GRACE_SECONDS: Final = 5.0
@@ -435,7 +433,7 @@ def _capture_artifacts(
                 "system_test_order_seed": os.environ.get("SYSTEM_TEST_ORDER_SEED"),
                 "pytest_exit_status": status,
                 "relay_url": f"http://{context.discovery_host}:3340",
-                "dns_endpoint": f"{context.discovery_host}:5300",
+                "pkarr_relay": f"http://{context.discovery_host}:8080/pkarr",
                 "ip_forward": "enabled",
             },
             indent=2,
@@ -499,7 +497,6 @@ def _run_system_tests(command: list[str], context: NamespaceContext) -> int:
             (
                 HttpReadinessProbe(context.discovery_host, 3340, "/"),
                 HttpReadinessProbe(context.discovery_host, 8080, "/pkarr"),
-                DnsUdpReadinessProbe(context.discovery_host, 5300),
             ),
             _DISCOVERY_READY_TIMEOUT_SECONDS,
         )

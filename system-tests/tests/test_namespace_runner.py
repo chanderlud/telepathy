@@ -51,7 +51,7 @@ def supported_context(kernel_release: str = "6.8.0-generic") -> NamespaceContext
         effective_uid=0,
         uid_map="         0       1000          1\n",
         kernel_release=kernel_release,
-        discovery_host="192.0.2.2",
+        discovery_host="192.168.254.2",
         slirp_interface="tp-slirp0",
     )
 
@@ -192,7 +192,7 @@ def test_preflight_rejects_unmapped_root_before_mount_commands() -> None:
         effective_uid=1000,
         uid_map="      1000       1000          1\n",
         kernel_release="6.8.0-generic",
-        discovery_host="192.0.2.2",
+        discovery_host="192.168.254.2",
         slirp_interface="tp-slirp0",
     )
 
@@ -209,7 +209,7 @@ def test_preflight_creates_missing_netns_mountpoint_inside_private_namespace() -
         effective_uid=0,
         uid_map="         0       1000          1\n",
         kernel_release="6.8.0-generic",
-        discovery_host="192.0.2.2",
+        discovery_host="192.168.254.2",
         slirp_interface="tp-slirp0",
     )
 
@@ -249,7 +249,7 @@ def test_discovery_bridge_validates_slirp_and_masquerades_nested_clients() -> No
 
     assert runner.commands == [
         ("ip", "link", "show", "dev", "tp-slirp0"),
-        ("ip", "route", "get", "192.0.2.2"),
+        ("ip", "route", "get", "192.168.254.2"),
         (
             "iptables",
             "-t",
@@ -417,7 +417,7 @@ def test_shell_launcher_bridges_compose_through_slirp_and_preserves_seed(
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines()[:3] == [
-        "discovery=192.0.2.2",
+        "discovery=192.168.254.2",
         "interface=tp-slirp0",
         "seed=seed-4821",
     ]
@@ -585,7 +585,7 @@ def test_given_direct_runner_execution_when_no_launcher_identity_then_imports_an
     [
         ({"TELEPATHY_HOST_UID": "zoë"}, "TELEPATHY_HOST_UID is not an integer: 'zoë'"),
         ({}, "TELEPATHY_DISCOVERY_HOST and TELEPATHY_SLIRP_INTERFACE are required"),
-        ({"TELEPATHY_DISCOVERY_HOST": "192.0.2.2"}, "TELEPATHY_SLIRP_INTERFACE are required"),
+        ({"TELEPATHY_DISCOVERY_HOST": "192.168.254.2"}, "TELEPATHY_SLIRP_INTERFACE are required"),
         ({"TELEPATHY_SLIRP_INTERFACE": "tp-slirp0"}, "TELEPATHY_DISCOVERY_HOST and"),
     ],
 )
@@ -748,7 +748,7 @@ def test_terminated_launcher_stops_its_tests_and_cleans_up(
     assert list(tmp_path.glob("telepathy-*-tests-*")) == [], "the state folder is left"
     if launcher == "run-privileged.sh":
         # The host gets back what the launcher changed.
-        assert "ip addr del 100.64.0.1/32 dev lo" in lines
+        assert "ip addr del 192.168.253.1/32 dev lo" in lines
         assert lines.index("sysctl -w net.ipv4.ip_forward=1") < lines.index(
             "sysctl -w net.ipv4.ip_forward=0"
         )
@@ -813,7 +813,7 @@ def test_second_signal_does_not_cut_the_cleanup_short(
     assert "services stopped" in lines
     assert list(tmp_path.glob("telepathy-*-tests-*")) == [], "the state folder is left"
     if launcher == "run-privileged.sh":
-        assert "ip addr del 100.64.0.1/32 dev lo" in lines
+        assert "ip addr del 192.168.253.1/32 dev lo" in lines
         assert "sysctl -w net.ipv4.ip_forward=0" in lines
 
 
@@ -1001,7 +1001,7 @@ def test_preflight_wants_root_mapped_to_the_calling_user(
         effective_uid=effective_uid,
         uid_map=uid_map,
         kernel_release="6.8.0-generic",
-        discovery_host="192.0.2.2",
+        discovery_host="192.168.254.2",
         slirp_interface="tp-slirp0",
     )
     runner = RecordingRunner()
@@ -1435,7 +1435,7 @@ def test_cleanup_goes_on_after_a_step_that_fails(tmp_path: Path, launcher: str) 
     assert "docker cannot do that" in result.stderr
     after_down = lines[lines.index(COMPOSE_DOWN) + 1 :]
     if launcher == "run-privileged.sh":
-        assert after_down[:2] == ["ip addr del 100.64.0.1/32 dev lo", "sysctl -w net.ipv4.ip_forward=0"]
+        assert after_down[:2] == ["ip addr del 192.168.253.1/32 dev lo", "sysctl -w net.ipv4.ip_forward=0"]
         assert after_down[2].startswith("chown -R ")
     _nothing_is_left(tmp_path)
     [run] = (tmp_path / "artifacts").glob("run-*")
@@ -1472,7 +1472,7 @@ def test_privileged_launcher_gives_the_tests_their_settings_and_keeps_its_record
         "RUST_LOG": "telepathy=debug",
         "TELEPATHY_CLI_WORKER_THREADS": "2",
         # Left from a run under the user-namespace launcher.
-        "TELEPATHY_DISCOVERY_HOST": "192.0.2.2",
+        "TELEPATHY_DISCOVERY_HOST": "192.168.254.2",
     }
 
     result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=60)

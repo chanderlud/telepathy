@@ -110,10 +110,8 @@ async def test_cli_gets_the_network_it_was_made_for(make_actor) -> None:
     plain = make_actor()
     await plain.start()
     full = make_actor(
-        relay_url="http://100.64.0.1:3340",
-        dns_endpoint="100.80.0.1:5300",
-        dns_origin_domain="dns.iroh.test.",
-        pkarr_relay="http://100.80.0.1:8080/pkarr",
+        relay_url="http://192.168.253.1:3340",
+        pkarr_relay="http://192.168.253.1:8080/pkarr",
         capture_audio_frame_indices=True,
     )
     full.cli.listen_port = 40142
@@ -125,9 +123,8 @@ async def test_cli_gets_the_network_it_was_made_for(make_actor) -> None:
     ]  # fmt: skip
     assert full.starts()[0]["args"] == [
         "--listen-port", "40142", "--bind-address", "100.80.0.2", "--bind-address", "::1",
-        "--relay-url", "http://100.64.0.1:3340", "--dns-endpoint", "100.80.0.1:5300",
-        "--dns-origin-domain", "dns.iroh.test.",
-        "--pkarr-relay", "http://100.80.0.1:8080/pkarr",
+        "--relay-url", "http://192.168.253.1:3340",
+        "--pkarr-relay", "http://192.168.253.1:8080/pkarr",
         "--system-test-audio", "--capture-audio-frame-indices",
     ]  # fmt: skip
 

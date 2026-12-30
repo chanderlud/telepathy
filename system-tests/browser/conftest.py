@@ -26,7 +26,7 @@ if str(SYSTEM_TEST_ROOT) not in sys.path:
     sys.path.insert(0, str(SYSTEM_TEST_ROOT))
 
 from harness.process import CliProcess, kill_leftover_cli_processes, terminate_all  # noqa: E402
-from peers import DNS_ORIGIN_DOMAIN, Discovery, NativePeer, new_identity  # noqa: E402
+from peers import Discovery, NativePeer, new_identity  # noqa: E402
 from web_app import ALL_PERMISSIONS, WebApp, network_settings  # noqa: E402
 
 CLI_STARTUP_TIMEOUT = 30.0
@@ -273,8 +273,6 @@ async def start_cli(
             listen_port=0,
             bind_addresses=["127.0.0.1"],
             relay_url=discovery.relay_url,
-            dns_endpoint=discovery.dns_endpoint,
-            dns_origin_domain=DNS_ORIGIN_DOMAIN,
             pkarr_relay=discovery.pkarr_relay,
         )
         if same_identity_as is None:

@@ -3,7 +3,7 @@
 `system-tests/browser` runs the Flutter web build in headless Chromium and
 drives it the way a user does: it copies the profile's peer ID from settings,
 adds the other side as a contact, places or answers a call, chats and hangs
-up. Every peer uses the same Compose relay and DNS server as the system tests
+up. Every peer uses the same Compose relay and PKARR server as the system tests
 (see [SYSTEM-TESTS.md](SYSTEM-TESTS.md)).
 
 | Test | Peers | Checks |
@@ -63,7 +63,7 @@ the page keeps running, so a panic can leave every assertion passing.
 The web build has no UDP: it reaches peers only through the relay's WebSocket,
 and it publishes and resolves addresses through PKARR over HTTP. Both run on
 the host network, so the tests need no namespaces and no `sudo`. The CLI runs
-on the host with the same relay, so the browser and the CLI meet there.
+on the host and uses the same relay and PKARR server.
 
 The tests point each browser profile at the test relay
 (`http://127.0.0.1:3340`) and PKARR server (`http://127.0.0.1:8080/pkarr`) by
@@ -92,7 +92,7 @@ flutter build web --debug --no-web-resources-cdn
 system-tests/browser/run.sh ~/.cache/telepathy-browser-tests-venv/bin/python -m pytest system-tests/browser
 ```
 
-`run.sh` starts Compose, waits for the relay and DNS server, runs the
+`run.sh` starts Compose, waits for the relay and PKARR server, runs the
 command, then saves `relay.log` and `dns.log` and stops Compose. It takes the
 same lock as the system tests because both use the same fixed ports.
 `--web-build` (or `BROWSER_TEST_WEB_BUILD`) points at another web build;

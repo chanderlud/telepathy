@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 
 # Shared address space (RFC 6598), because cloud runners route parts of 10.0.0.0/8
-# elsewhere. The 100.64.0.0/12 block below stays free for the relay loopback alias.
+# elsewhere.
 CLIENT_NETWORK = ipaddress.ip_network("100.80.0.0/12")
 
 
@@ -28,9 +28,7 @@ class NetworkProfile:
 
 
 class TopologyManager:
-    _CANONICAL_RELAY_IP = "100.64.0.1"
-    _RELAY_PORT = 3340
-    _DNS_ORIGIN_DOMAIN = "dns.iroh.test."
+    _HOST_ALIAS = "192.168.253.1"
     _FORWARDING_PING_RETRIES = 2
     _FORWARDING_PING_RETRY_DELAY_SECONDS = 5
 
@@ -39,12 +37,11 @@ class TopologyManager:
         self._worker_index = self._parse_worker_index(worker_id)
         self.client_namespaces: list[str] = []
         self._created_namespaces: list[str] = []
-        self._gateway_ips: dict[str, str] = {}
         self._client_ifaces: dict[str, str] = {}
         self._root_ifaces: list[str] = []
-        self._canonical_relay_url = (
-            f"http://{self._CANONICAL_RELAY_IP}:{self._RELAY_PORT}"
-        )
+        discovery_host = os.environ.get("TELEPATHY_DISCOVERY_HOST", self._HOST_ALIAS)
+        self.relay_url = f"http://{discovery_host}:3340"
+        self.pkarr_relay = f"http://{discovery_host}:8080/pkarr"
 
     @staticmethod
     def _parse_worker_index(worker_id: str) -> int:
@@ -162,18 +159,17 @@ class TopologyManager:
             f"ns-{self.worker_id}-cli-{index}" for index in range(num_clients)
         ]
         self._created_namespaces.clear()
-        self._gateway_ips.clear()
         self._client_ifaces.clear()
         self._root_ifaces.clear()
         client_routes: list[tuple[str, str]] = []
 
         try:
-            # Expose a stable outer-namespace relay identity every client can route to.
+            # Expose a stable relay and PKARR address every client can route to.
             await self._run(
                 "ip",
                 "addr",
                 "replace",
-                f"{self._CANONICAL_RELAY_IP}/32",
+                f"{self._HOST_ALIAS}/32",
                 "dev",
                 "lo",
             )
@@ -205,7 +201,6 @@ class TopologyManager:
                     index,
                 )
 
-                self._gateway_ips[client_ns] = gateway_ip
                 self._client_ifaces[client_ns] = client_iface
                 self._root_ifaces.append(gateway_iface)
                 client_routes.append((client_ip, gateway_iface))
@@ -418,30 +413,6 @@ class TopologyManager:
             await proc.wait()
 
         self._created_namespaces.clear()
-        self._gateway_ips.clear()
         self._client_ifaces.clear()
         self._root_ifaces.clear()
         self.client_namespaces = []
-
-    def relay_url(self, namespace: str) -> str:
-        discovery_host = os.environ.get("TELEPATHY_DISCOVERY_HOST")
-        if discovery_host is not None:
-            return f"http://{discovery_host}:{self._RELAY_PORT}"
-        return self._canonical_relay_url
-
-    def dns_endpoint(self, namespace: str) -> str:
-        discovery_host = os.environ.get("TELEPATHY_DISCOVERY_HOST")
-        if discovery_host is not None:
-            return f"{discovery_host}:5300"
-        gateway_ip = self._gateway_ips.get(namespace, "127.0.0.1")
-        return f"{gateway_ip}:5300"
-
-    def dns_origin_domain(self, namespace: str) -> str:
-        return self._DNS_ORIGIN_DOMAIN
-
-    def pkarr_relay(self, namespace: str) -> str:
-        discovery_host = os.environ.get("TELEPATHY_DISCOVERY_HOST")
-        if discovery_host is not None:
-            return f"http://{discovery_host}:8080/pkarr"
-        gateway_ip = self._gateway_ips.get(namespace, "127.0.0.1")
-        return f"http://{gateway_ip}:8080/pkarr"

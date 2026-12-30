@@ -235,10 +235,8 @@ def test_debug_artifact_payload_keeps_the_network_and_every_actor(
         "client_namespaces": ["ns-0-cli-0"],
         "discovery": {
             "ns-0-cli-0": {
-                "relay_url": "http://100.64.0.1:3340",
-                "dns_endpoint": "100.80.0.1:5300",
-                "dns_origin_domain": "dns.iroh.test.",
-                "pkarr_relay": "http://100.80.0.1:8080/pkarr",
+                "relay_url": "http://192.168.253.1:3340",
+                "pkarr_relay": "http://192.168.253.1:8080/pkarr",
             }
         },
     }

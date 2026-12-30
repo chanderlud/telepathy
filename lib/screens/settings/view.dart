@@ -31,8 +31,33 @@ enum SettingsSection {
 
 class SettingsPage extends StatefulWidget {
   final BoxConstraints constraints;
+  final SettingsSection initialSection;
 
-  const SettingsPage({super.key, required this.constraints});
+  const SettingsPage({
+    super.key,
+    required this.constraints,
+    this.initialSection = SettingsSection.general,
+  });
+
+  static TpPageRoute<void> route(
+          {SettingsSection initialSection = SettingsSection.general}) =>
+      TpPageRoute<void>(
+        builder: (BuildContext context) => Padding(
+          // Keeps the page above the on-screen keyboard.
+          padding:
+              EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+          child: LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints constraints) {
+              return Title(
+                title: 'Telepathy - Settings',
+                color: const Color(0xFF000000),
+                child: SettingsPage(
+                    constraints: constraints, initialSection: initialSection),
+              );
+            },
+          ),
+        ),
+      );
 
   @override
   SettingsPageState createState() => SettingsPageState();
@@ -40,7 +65,7 @@ class SettingsPage extends StatefulWidget {
 
 class SettingsPageState extends State<SettingsPage>
     with SingleTickerProviderStateMixin {
-  SettingsSection _section = SettingsSection.general;
+  late SettingsSection _section = widget.initialSection;
   bool? showMenu;
 
   final TextEditingController _searchController = TextEditingController();

@@ -43,7 +43,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -647830890;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 405398261;
 
 // Section: executor
 
@@ -4744,6 +4744,36 @@ fn wire__crate__flutter__utils__generate_keys_impl(
         },
     )
 }
+fn wire__crate__types__is_allowed_server_url_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "is_allowed_server_url",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_url = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>(crate::types::is_allowed_server_url(api_url))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__player__load_ringtone_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -5503,18 +5533,6 @@ impl SseDecode for crate::types::DartError {
     }
 }
 
-impl SseDecode for crate::types::DnsSettings {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut var_endpoint = <String>::sse_decode(deserializer);
-        let mut var_originDomain = <String>::sse_decode(deserializer);
-        return crate::types::DnsSettings {
-            endpoint: var_endpoint,
-            origin_domain: var_originDomain,
-        };
-    }
-}
-
 impl SseDecode for f32 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -5654,13 +5672,11 @@ impl SseDecode for crate::types::NetworkSettings {
         let mut var_listenPort = <u16>::sse_decode(deserializer);
         let mut var_bindAddresses = <Vec<String>>::sse_decode(deserializer);
         let mut var_relays = <Option<Vec<String>>>::sse_decode(deserializer);
-        let mut var_dns = <Option<crate::types::DnsSettings>>::sse_decode(deserializer);
         let mut var_pkarrRelay = <Option<String>>::sse_decode(deserializer);
         return crate::types::NetworkSettings {
             listen_port: var_listenPort,
             bind_addresses: var_bindAddresses,
             relays: var_relays,
-            dns: var_dns,
             pkarr_relay: var_pkarrRelay,
         };
     }
@@ -5685,8 +5701,7 @@ impl SseDecode for crate::types::NetworkSettingsField {
         return match inner {
             0 => crate::types::NetworkSettingsField::BindAddresses,
             1 => crate::types::NetworkSettingsField::Relays,
-            2 => crate::types::NetworkSettingsField::DnsEndpoint,
-            3 => crate::types::NetworkSettingsField::PkarrRelay,
+            2 => crate::types::NetworkSettingsField::PkarrRelay,
             _ => unreachable!("Invalid variant for NetworkSettingsField: {}", inner),
         };
     }
@@ -5708,17 +5723,6 @@ impl SseDecode for Option<RecordingConfig> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<RecordingConfig>::sse_decode(deserializer));
-        } else {
-            return None;
-        }
-    }
-}
-
-impl SseDecode for Option<crate::types::DnsSettings> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        if (<bool>::sse_decode(deserializer)) {
-            return Some(<crate::types::DnsSettings>::sse_decode(deserializer));
         } else {
             return None;
         }
@@ -6218,9 +6222,9 @@ fn pde_ffi_dispatcher_primary_impl(
             data_len,
         ),
         88 => wire__crate__types__codec_config_default_impl(port, ptr, rust_vec_len, data_len),
-        91 => wire__crate__player__load_ringtone_impl(port, ptr, rust_vec_len, data_len),
-        93 => wire__crate__types__network_settings_default_impl(port, ptr, rust_vec_len, data_len),
-        97 => wire__crate__types__statistics_default_impl(port, ptr, rust_vec_len, data_len),
+        92 => wire__crate__player__load_ringtone_impl(port, ptr, rust_vec_len, data_len),
+        94 => wire__crate__types__network_settings_default_impl(port, ptr, rust_vec_len, data_len),
+        98 => wire__crate__types__statistics_default_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -6297,11 +6301,12 @@ fn pde_ffi_dispatcher_sync_impl(
         87 => wire__crate__flutter__Telepathy_update_contact_impl(ptr, rust_vec_len, data_len),
         89 => wire__crate__flutter__logging__create_log_stream_impl(ptr, rust_vec_len, data_len),
         90 => wire__crate__flutter__utils__generate_keys_impl(ptr, rust_vec_len, data_len),
-        92 => wire__crate__flutter__logging__log_frontend_impl(ptr, rust_vec_len, data_len),
-        94 => wire__crate__flutter__utils__peer_id_from_key_impl(ptr, rust_vec_len, data_len),
-        95 => wire__crate__flutter__utils__room_hash_impl(ptr, rust_vec_len, data_len),
-        96 => wire__crate__flutter__logging__rust_set_up_impl(ptr, rust_vec_len, data_len),
-        98 => wire__crate__flutter__utils__validate_peer_id_impl(ptr, rust_vec_len, data_len),
+        91 => wire__crate__types__is_allowed_server_url_impl(ptr, rust_vec_len, data_len),
+        93 => wire__crate__flutter__logging__log_frontend_impl(ptr, rust_vec_len, data_len),
+        95 => wire__crate__flutter__utils__peer_id_from_key_impl(ptr, rust_vec_len, data_len),
+        96 => wire__crate__flutter__utils__room_hash_impl(ptr, rust_vec_len, data_len),
+        97 => wire__crate__flutter__logging__rust_set_up_impl(ptr, rust_vec_len, data_len),
+        99 => wire__crate__flutter__utils__validate_peer_id_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -6656,22 +6661,6 @@ impl flutter_rust_bridge::IntoIntoDart<crate::types::DartError> for crate::types
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::types::DnsSettings {
-    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
-        [
-            self.endpoint.into_into_dart().into_dart(),
-            self.origin_domain.into_into_dart().into_dart(),
-        ]
-        .into_dart()
-    }
-}
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::types::DnsSettings {}
-impl flutter_rust_bridge::IntoIntoDart<crate::types::DnsSettings> for crate::types::DnsSettings {
-    fn into_into_dart(self) -> crate::types::DnsSettings {
-        self
-    }
-}
-// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::flutter::logging::FrontendLogLevel {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
@@ -6734,7 +6723,6 @@ impl flutter_rust_bridge::IntoDart for crate::types::NetworkSettings {
             self.listen_port.into_into_dart().into_dart(),
             self.bind_addresses.into_into_dart().into_dart(),
             self.relays.into_into_dart().into_dart(),
-            self.dns.into_into_dart().into_dart(),
             self.pkarr_relay.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -6775,8 +6763,7 @@ impl flutter_rust_bridge::IntoDart for crate::types::NetworkSettingsField {
         match self {
             Self::BindAddresses => 0.into_dart(),
             Self::Relays => 1.into_dart(),
-            Self::DnsEndpoint => 2.into_dart(),
-            Self::PkarrRelay => 3.into_dart(),
+            Self::PkarrRelay => 2.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -7488,14 +7475,6 @@ impl SseEncode for crate::types::DartError {
     }
 }
 
-impl SseEncode for crate::types::DnsSettings {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <String>::sse_encode(self.endpoint, serializer);
-        <String>::sse_encode(self.origin_domain, serializer);
-    }
-}
-
 impl SseEncode for f32 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -7629,7 +7608,6 @@ impl SseEncode for crate::types::NetworkSettings {
         <u16>::sse_encode(self.listen_port, serializer);
         <Vec<String>>::sse_encode(self.bind_addresses, serializer);
         <Option<Vec<String>>>::sse_encode(self.relays, serializer);
-        <Option<crate::types::DnsSettings>>::sse_encode(self.dns, serializer);
         <Option<String>>::sse_encode(self.pkarr_relay, serializer);
     }
 }
@@ -7649,8 +7627,7 @@ impl SseEncode for crate::types::NetworkSettingsField {
             match self {
                 crate::types::NetworkSettingsField::BindAddresses => 0,
                 crate::types::NetworkSettingsField::Relays => 1,
-                crate::types::NetworkSettingsField::DnsEndpoint => 2,
-                crate::types::NetworkSettingsField::PkarrRelay => 3,
+                crate::types::NetworkSettingsField::PkarrRelay => 2,
                 _ => {
                     unimplemented!("");
                 }
@@ -7676,16 +7653,6 @@ impl SseEncode for Option<RecordingConfig> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <RecordingConfig>::sse_encode(value, serializer);
-        }
-    }
-}
-
-impl SseEncode for Option<crate::types::DnsSettings> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <bool>::sse_encode(self.is_some(), serializer);
-        if let Some(value) = self {
-            <crate::types::DnsSettings>::sse_encode(value, serializer);
         }
     }
 }

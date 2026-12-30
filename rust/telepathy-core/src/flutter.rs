@@ -405,10 +405,6 @@ mod tests {
         NetworkSettings {
             bind_addresses: vec!["127.0.0.1".into()],
             relays: Some(Vec::new()),
-            dns: Some(DnsSettings {
-                endpoint: "127.0.0.1:1".into(),
-                origin_domain: "dns.iroh.example".into(),
-            }),
             pkarr_relay: Some("http://127.0.0.1:1/".into()),
             ..Default::default()
         }

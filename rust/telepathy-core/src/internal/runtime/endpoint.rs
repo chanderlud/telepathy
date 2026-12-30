@@ -6,7 +6,7 @@ use crate::internal::runtime::RuntimeIntent;
 use crate::internal::runtime::peer_crypto;
 use crate::internal::{ALPN, Result};
 use crate::types::{ManagerState, NetworkValues};
-use iroh::address_lookup::PkarrPublisher;
+use iroh::address_lookup::{PkarrPublisher, PkarrResolver};
 use iroh::endpoint::{Builder, default_relay_mode, presets};
 use iroh::{Endpoint, RelayMode, RelayProtocolVersion, SecretKey, Watcher};
 use relay_window::RelayWindowFactory;
@@ -90,45 +90,28 @@ impl RuntimeIntent {
             .min_relay_protocol_version(RelayProtocolVersion::V3)
             .relay_mode(default_relay_mode());
 
-        if let Some(relay) = &settings.pkarr_relay {
-            endpoint_builder =
-                endpoint_builder.address_lookup(PkarrPublisher::builder(relay.clone()));
+        // Older clients publish the same signed records. Never query DNS for a peer ID.
+        if let Some(configured) = address_lookup {
+            endpoint_builder = endpoint_builder.address_lookup(configured);
+        } else if let Some(relay) = settings.pkarr_relay {
+            endpoint_builder = endpoint_builder
+                .address_lookup(PkarrPublisher::builder(relay.clone()))
+                .address_lookup(PkarrResolver::builder(relay));
         } else {
-            endpoint_builder = endpoint_builder.address_lookup(PkarrPublisher::n0_dns());
+            endpoint_builder = endpoint_builder
+                .address_lookup(PkarrPublisher::n0_dns())
+                .address_lookup(PkarrResolver::n0_dns());
         }
 
-        cfg_if::cfg_if! {
-            if #[cfg(target_family = "wasm")] {
-                use iroh::address_lookup::PkarrResolver;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            endpoint_builder = endpoint_builder
+                .hooks(peer_crypto::RequireHybridPeerKx)
+                .clear_ip_transports();
 
-                if let Some(relay) = &settings.pkarr_relay {
-                    endpoint_builder = endpoint_builder.address_lookup(PkarrResolver::builder(relay.clone()));
-                } else {
-                    endpoint_builder = endpoint_builder.address_lookup(PkarrResolver::n0_dns());
-                }
-            } else {
-                use iroh::address_lookup::DnsAddressLookup;
-                use iroh::dns::DnsResolver;
-
-                endpoint_builder = endpoint_builder
-                    .hooks(peer_crypto::RequireHybridPeerKx)
-                    .clear_ip_transports();
-
-                for ip in settings.bind_addresses {
-                    endpoint_builder = endpoint_builder
-                        .bind_addr(SocketAddr::new(ip, settings.listen_port))?;
-                }
-
-                if let Some((endpoint, origin_domain)) = settings.dns {
-                    let resolver = DnsResolver::with_nameserver(endpoint);
-                    endpoint_builder = endpoint_builder.address_lookup(
-                        DnsAddressLookup::builder(origin_domain)
-                            .dns_resolver(resolver)
-                            .build()
-                    );
-                } else {
-                    endpoint_builder = endpoint_builder.address_lookup(DnsAddressLookup::n0_dns());
-                }
+            for ip in settings.bind_addresses {
+                endpoint_builder =
+                    endpoint_builder.bind_addr(SocketAddr::new(ip, settings.listen_port))?;
             }
         }
 
@@ -136,13 +119,6 @@ impl RuntimeIntent {
             // Keep endpoint relay identity exactly aligned with NetworkConfig so PKARR
             // advertisements use one canonical relay URL per physical relay service.
             endpoint_builder = endpoint_builder.relay_mode(RelayMode::Custom(relays));
-        }
-
-        // A configured lookup replaces the PKARR / DNS discovery path entirely.
-        if let Some(configured) = address_lookup {
-            endpoint_builder = endpoint_builder
-                .clear_address_lookup()
-                .address_lookup(configured);
         }
 
         if let Some(tls_config) = tls_config {

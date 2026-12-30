@@ -16,8 +16,7 @@ use telepathy_audio::devices::{
 use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::overlay::Overlay;
 use telepathy_core::types::{
-    CodecConfig, Contact, DnsSettings, IDENTITY_KEY_LENGTH_MESSAGE, NetworkConfig, NetworkSettings,
-    PublicKey,
+    CodecConfig, Contact, IDENTITY_KEY_LENGTH_MESSAGE, NetworkConfig, NetworkSettings, PublicKey,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
@@ -34,8 +33,6 @@ pub struct RunOptions {
     pub listen_port: u16,
     pub bind_addresses: Vec<String>,
     pub relay_url: Option<String>,
-    pub dns_endpoint: Option<String>,
-    pub dns_origin_domain: Option<String>,
     pub pkarr_relay: Option<String>,
     pub system_test_audio: bool,
     pub capture_audio_frame_indices: bool,
@@ -80,15 +77,6 @@ where
         listen_port: opts.listen_port,
         bind_addresses: opts.bind_addresses.clone(),
         relays: opts.relay_url.clone().map(|url| vec![url]),
-        // Neither has an effect without the other.
-        dns: opts
-            .dns_endpoint
-            .clone()
-            .zip(opts.dns_origin_domain.clone())
-            .map(|(endpoint, origin_domain)| DnsSettings {
-                endpoint,
-                origin_domain,
-            }),
         pkarr_relay: opts.pkarr_relay.clone(),
     };
     let network_config = match NetworkConfig::new(network_settings) {

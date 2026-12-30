@@ -16,8 +16,10 @@ All diagnostics/logging are emitted to `stderr` so `stdout` stays protocol-clean
 
 Optional iroh discovery can be configured at startup:
 
-- `--relay-url` / `TELEPATHY_RELAY_URL` — HTTP relay URL (for example `http://10.0.10.1:3340`)
-- `--dns-endpoint` / `TELEPATHY_DNS_ENDPOINT` — DNS resolver host:port (for example `10.0.10.1:5300`)
-- `--pkarr-relay` / `TELEPATHY_PKARR_RELAY` — pkarr relay URL (for example `http://10.0.10.1:8080/pkarr`)
+- `--relay-url` / `TELEPATHY_RELAY_URL` — iroh relay URL (for example `http://10.0.10.1:3340`)
+- `--pkarr-relay` / `TELEPATHY_PKARR_RELAY` — PKARR URL for publishing and looking up peer addresses (for example `http://10.0.10.1:8080/pkarr`)
+
+Both URLs require HTTPS except on `localhost`, loopback IP addresses, private IPv4
+addresses (RFC 1918) and unique local IPv6 addresses.
 
 CLI flags take precedence over environment variables when both are set.

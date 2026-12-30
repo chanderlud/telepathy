@@ -16,9 +16,14 @@ import 'package:telepathy/core/rust/types.dart';
 class NetworkSettingsController with ChangeNotifier {
   final SharedPreferencesAsync options;
 
-  /// The network settings in use. Before the backend starts, these are the stored
-  /// ones.
+  /// The settings in use, including any normalization by the backend.
   late NetworkSettings networkSettings;
+
+  // Keep skipped addresses available for editing and for rollback after a refused save.
+  NetworkSettings? _needsReview;
+  NetworkSettings get savedNetworkSettings => _needsReview ?? networkSettings;
+  bool get skippedServers => _needsReview != null;
+  bool customDnsRemoved = false;
 
   late ScreenshareConfig screenshareConfig;
 
@@ -41,31 +46,59 @@ class NetworkSettingsController with ChangeNotifier {
   Future<NetworkSettings> loadNetworkSettings() async {
     final List<String>? bindAddresses =
         await options.getStringList('bindAddresses');
-    final List<String>? relays = await options.getStringList('relays');
-    final String? endpoint = await options.getString('dnsEndpoint');
-    final String? originDomain = await options.getString('dnsOriginDomain');
     final bool customRelays =
         await options.getBool('customRelaysEnabled') ?? false;
-    final bool customDns = await options.getBool('customDnsEnabled') ?? false;
     final bool customPkarr =
         await options.getBool('customPkarrEnabled') ?? false;
+    customDnsRemoved = await options.getBool('customDnsEnabled') ?? false;
+    final List<String>? relays =
+        customRelays ? await options.getStringList('relays') : null;
+    final String? pkarrRelay =
+        customPkarr ? await options.getString('pkarrRelay') : null;
 
-    return NetworkSettings(
+    final saved = NetworkSettings(
       listenPort: await options.getInt('listenPort') ?? defaultListenPort,
       bindAddresses: bindAddresses == null || bindAddresses.isEmpty
           ? defaultBindAddresses
           : bindAddresses,
-      relays:
-          customRelays && relays != null && relays.isNotEmpty ? relays : null,
-      dns: customDns &&
-              endpoint != null &&
-              endpoint.isNotEmpty &&
-              originDomain != null &&
-              originDomain.isNotEmpty
-          ? DnsSettings(endpoint: endpoint, originDomain: originDomain)
-          : null,
-      pkarrRelay: customPkarr ? await options.getString('pkarrRelay') : null,
+      relays: relays != null && relays.isNotEmpty ? relays : null,
+      pkarrRelay: pkarrRelay,
     );
+    final allowedRelays =
+        saved.relays?.where((url) => isAllowedServerUrl(url: url)).toList();
+    final allowedPkarr =
+        pkarrRelay != null && isAllowedServerUrl(url: pkarrRelay)
+            ? pkarrRelay
+            : null;
+    if (allowedRelays?.length == saved.relays?.length &&
+        allowedPkarr == pkarrRelay) {
+      _needsReview = null;
+      return saved;
+    }
+
+    _needsReview = saved;
+    return NetworkSettings(
+      listenPort: saved.listenPort,
+      bindAddresses: saved.bindAddresses,
+      relays: allowedRelays != null && allowedRelays.isNotEmpty
+          ? allowedRelays
+          : null,
+      pkarrRelay: allowedPkarr,
+    );
+  }
+
+  Future<void> acknowledgeDnsRemoval() async {
+    if (!customDnsRemoved) return;
+    try {
+      await options.clear(allowList: const {
+        'customDnsEnabled',
+        'dnsEndpoint',
+        'dnsOriginDomain',
+      });
+      customDnsRemoved = false;
+    } catch (error) {
+      DebugConsole.warn('Failed to remove obsolete DNS settings: $error');
+    }
   }
 
   /// Stores [settings] and hands them to the backend. Settings it cannot
@@ -134,10 +167,11 @@ class NetworkSettingsController with ChangeNotifier {
       final AppliedNetworkSettings applied =
           await telepathy.applyNetworkSettings(settings: settings);
       networkSettings = applied.settings;
+      _needsReview = null;
       return applied;
     } catch (_) {
       try {
-        await _storeNetworkSettings(networkSettings);
+        await _storeNetworkSettings(savedNetworkSettings);
       } catch (error) {
         DebugConsole.error('failed to restore the network settings: $error');
       }
@@ -146,7 +180,7 @@ class NetworkSettingsController with ChangeNotifier {
   }
 
   Future<void> _storeNetworkSettings(NetworkSettings settings) async {
-    final NetworkSettings(:relays, :dns, :pkarrRelay) = settings;
+    final NetworkSettings(:relays, :pkarrRelay) = settings;
     await options.setInt('listenPort', settings.listenPort);
     await options.setStringList('bindAddresses', settings.bindAddresses);
 
@@ -155,15 +189,6 @@ class NetworkSettingsController with ChangeNotifier {
       await options.setStringList('relays', relays);
     } else {
       await options.remove('relays');
-    }
-
-    await options.setBool('customDnsEnabled', dns != null);
-    if (dns != null) {
-      await options.setString('dnsEndpoint', dns.endpoint);
-      await options.setString('dnsOriginDomain', dns.originDomain);
-    } else {
-      await options.remove('dnsEndpoint');
-      await options.remove('dnsOriginDomain');
     }
 
     await options.setBool('customPkarrEnabled', pkarrRelay != null);

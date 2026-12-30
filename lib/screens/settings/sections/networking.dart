@@ -18,7 +18,7 @@ class NetworkSettingsSection extends StatefulWidget {
 }
 
 class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
-  /// The settings in use, which the form is compared with.
+  /// The saved values include any servers skipped at startup.
   late NetworkSettings _saved;
   bool unsavedChanges = false;
   bool _saveSucceeded = false;
@@ -29,10 +29,6 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
 
   bool _useCustomRelays = false;
   final TextEditingController _relaysInput = TextEditingController();
-
-  bool _useCustomDns = false;
-  final TextEditingController _dnsEndpointInput = TextEditingController();
-  final TextEditingController _dnsOriginDomainInput = TextEditingController();
 
   bool _useCustomPkarr = false;
   final TextEditingController _pkarrRelayInput = TextEditingController();
@@ -48,8 +44,9 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
     super.initState();
     final NetworkSettingsController controller =
         context.read<NetworkSettingsController>();
-    _saved = controller.networkSettings;
+    _saved = controller.savedNetworkSettings;
     _showSaved();
+    if (controller.skippedServers) _errors = _validate();
     final Future<void>? change = controller.networkChange;
     if (change != null) unawaited(_showResultOf(change, controller));
   }
@@ -63,8 +60,10 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
     if (!mounted) return;
     setState(() {
       _isSaving = false;
-      _saved = controller.networkSettings;
+      _saved = controller.savedNetworkSettings;
       _showSaved();
+      _errors =
+          controller.skippedServers ? _validate() : const _NetworkInputErrors();
     });
   }
 
@@ -72,20 +71,13 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
     _listenPortInput.text = _saved.listenPort.toString();
     _bindAddressesInput.text = _saved.bindAddresses.join(', ');
     _useCustomRelays = _saved.relays != null;
-    _useCustomDns = _saved.dns != null;
     _useCustomPkarr = _saved.pkarrRelay != null;
     _showSavedRelays();
-    _showSavedDns();
     _showSavedPkarr();
   }
 
   void _showSavedRelays() =>
       _relaysInput.text = _saved.relays?.join('\n') ?? '';
-
-  void _showSavedDns() {
-    _dnsEndpointInput.text = _saved.dns?.endpoint ?? '';
-    _dnsOriginDomainInput.text = _saved.dns?.originDomain ?? '';
-  }
 
   void _showSavedPkarr() => _pkarrRelayInput.text = _saved.pkarrRelay ?? '';
 
@@ -94,8 +86,6 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
     _listenPortInput.dispose();
     _bindAddressesInput.dispose();
     _relaysInput.dispose();
-    _dnsEndpointInput.dispose();
-    _dnsOriginDomainInput.dispose();
     _pkarrRelayInput.dispose();
     super.dispose();
   }
@@ -183,9 +173,7 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
             ],
             _buildRelaysSection(isLocked),
             const SizedBox(height: 8),
-            if (!kIsWeb) _buildDnsSection(width, isLocked),
-            if (!kIsWeb) const SizedBox(height: 8),
-            _buildPkarrSection(width, isLocked),
+            _buildPkarrSection(isLocked),
             if (unsavedChanges || _saveSucceeded) const SizedBox(height: 20),
             if (unsavedChanges)
               TpButton(
@@ -282,68 +270,7 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
     );
   }
 
-  Widget _buildDnsSection(double width, bool isLocked) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            const Text('Use Custom DNS',
-                style: TextStyle(fontWeight: FontWeight.w600)),
-            TpSwitch(
-              value: _useCustomDns,
-              semanticLabel: 'Use Custom DNS',
-              onChanged: isLocked
-                  ? null
-                  : (value) {
-                      setState(() {
-                        _useCustomDns = value;
-                        _showSavedDns();
-                        _errors = const _NetworkInputErrors();
-                      });
-                      _updateUnsavedChanges();
-                    },
-            ),
-          ],
-        ),
-        if (_useCustomDns) ...[
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 20,
-            runSpacing: 20,
-            children: [
-              SizedBox(
-                width: width,
-                child: TpTextField(
-                  label: 'DNS Endpoint',
-                  hint: '127.0.0.1:5353',
-                  controller: _dnsEndpointInput,
-                  enabled: !isLocked,
-                  onChanged: (_) => _updateUnsavedChanges(),
-                  errorText: _errors.dnsEndpoint,
-                ),
-              ),
-              SizedBox(
-                width: width,
-                child: TpTextField(
-                  label: 'DNS Origin Domain',
-                  hint: '_iroh.example.com.',
-                  controller: _dnsOriginDomainInput,
-                  enabled: !isLocked,
-                  onChanged: (_) => _updateUnsavedChanges(),
-                  errorText: _errors.dnsOriginDomain,
-                ),
-              ),
-            ],
-          ),
-        ],
-      ],
-    );
-  }
-
-  Widget _buildPkarrSection(double width, bool isLocked) {
+  Widget _buildPkarrSection(bool isLocked) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -372,7 +299,7 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
         if (_useCustomPkarr) ...[
           const SizedBox(height: 10),
           SizedBox(
-            width: width,
+            width: widget.constraints.maxWidth,
             child: TpTextField(
               label: 'Pkarr Relay',
               hint: 'https://pkarr.example.com',
@@ -406,12 +333,6 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
         listenPort: listenPort ?? _saved.listenPort,
         bindAddresses: bindAddresses,
         relays: _useCustomRelays ? _parts(_relaysInput.text, '\n') : null,
-        dns: _useCustomDns
-            ? DnsSettings(
-                endpoint: _dnsEndpointInput.text.trim(),
-                originDomain: _dnsOriginDomainInput.text.trim(),
-              )
-            : null,
         pkarrRelay: _useCustomPkarr ? _pkarrRelayInput.text.trim() : null,
       ),
     );
@@ -421,80 +342,34 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
       settings.listenPort != _saved.listenPort ||
       !listEquals(settings.bindAddresses, _saved.bindAddresses) ||
       !listEquals(settings.relays, _saved.relays) ||
-      settings.dns != _saved.dns ||
       settings.pkarrRelay != _saved.pkarrRelay;
 
+  String _serverError(String server) =>
+      '$server needs a valid https:// URL. HTTP is only allowed for localhost or a private IP address.';
+
   String? _validateRelayUrls(List<String> urls) {
-    // No relays at all would leave the app without the default ones.
     if (urls.isEmpty) return 'Enter at least one relay URL';
-    for (final String url in urls) {
-      final Uri? uri = Uri.tryParse(url);
-      if (uri == null) {
-        return 'Invalid URL: $url';
+    for (int i = 0; i < urls.length; i++) {
+      if (!isAllowedServerUrl(url: urls[i])) {
+        return _serverError('Relay ${i + 1}');
       }
-      if (uri.scheme != 'http' && uri.scheme != 'https') {
-        return 'URL must use http or https: $url';
-      }
-      if (uri.host.isEmpty) {
-        return 'URL is missing a host: $url';
-      }
-    }
-    return null;
-  }
-
-  String? _validateDnsEndpoint(String text) {
-    if (text.isEmpty) {
-      return 'DNS endpoint is required';
-    }
-    final int lastColon = text.lastIndexOf(':');
-    if (lastColon <= 0 || lastColon == text.length - 1) {
-      return 'DNS endpoint must be host:port';
-    }
-    final String host = text.substring(0, lastColon);
-    final String portText = text.substring(lastColon + 1);
-    if (host.isEmpty) {
-      return 'DNS endpoint host is required';
-    }
-    final int? port = int.tryParse(portText, radix: 10);
-    if (port == null) {
-      return 'DNS endpoint port must be a number';
-    }
-    if (port < 0 || port > 65535) {
-      return 'DNS endpoint port must be between 0 and 65535';
-    }
-    return null;
-  }
-
-  String? _validateDnsOriginDomain(String text) {
-    if (text.isEmpty) {
-      return 'DNS origin domain is required';
-    }
-    if (!text.endsWith('.')) {
-      return 'DNS origin domain must end with a dot';
     }
     return null;
   }
 
   String? _validatePkarrUrl(String text) {
-    if (text.isEmpty) {
-      return 'Pkarr relay is required';
-    }
-    final Uri? uri = Uri.tryParse(text);
-    if (uri == null) {
-      return 'Invalid URL';
-    }
-    if (uri.scheme != 'http' && uri.scheme != 'https') {
-      return 'URL must use http or https';
-    }
-    if (uri.host.isEmpty) {
-      return 'URL is missing a host';
-    }
-    return null;
+    if (text.isEmpty) return 'Pkarr relay is required';
+    return isAllowedServerUrl(url: text)
+        ? null
+        : _serverError('The Pkarr relay');
   }
 
   void _updateUnsavedChanges() {
     final entered = _entered();
     setState(() {
+      if (context.read<NetworkSettingsController>().skippedServers) {
+        _errors = _validate();
+      }
       unsavedChanges =
           entered.listenPort == null || _differsFromSaved(entered.settings);
     });
@@ -506,7 +381,6 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
     final NetworkSettings settings = entered.settings;
     final int? listenPort = entered.listenPort;
     final List<String>? relays = settings.relays;
-    final DnsSettings? dns = settings.dns;
     final String? pkarrRelay = settings.pkarrRelay;
     return _NetworkInputErrors(
       listenPort: listenPort == null
@@ -518,9 +392,6 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
           ? 'Enter at least one bind address'
           : null,
       relays: relays == null ? null : _validateRelayUrls(relays),
-      dnsEndpoint: dns == null ? null : _validateDnsEndpoint(dns.endpoint),
-      dnsOriginDomain:
-          dns == null ? null : _validateDnsOriginDomain(dns.originDomain),
       pkarrRelay: pkarrRelay == null ? null : _validatePkarrUrl(pkarrRelay),
     );
   }
@@ -600,8 +471,6 @@ class _NetworkInputErrors {
     this.listenPort,
     this.bindAddresses,
     this.relays,
-    this.dnsEndpoint,
-    this.dnsOriginDomain,
     this.pkarrRelay,
     this.backend,
   });
@@ -613,8 +482,6 @@ class _NetworkInputErrors {
           _NetworkInputErrors(bindAddresses: error.message),
         NetworkSettingsField.relays =>
           _NetworkInputErrors(relays: error.message),
-        NetworkSettingsField.dnsEndpoint =>
-          _NetworkInputErrors(dnsEndpoint: error.message),
         NetworkSettingsField.pkarrRelay =>
           _NetworkInputErrors(pkarrRelay: error.message),
         null => _NetworkInputErrors(
@@ -625,8 +492,6 @@ class _NetworkInputErrors {
   final String? listenPort;
   final String? bindAddresses;
   final String? relays;
-  final String? dnsEndpoint;
-  final String? dnsOriginDomain;
   final String? pkarrRelay;
   final String? backend;
 
@@ -634,8 +499,6 @@ class _NetworkInputErrors {
       listenPort != null ||
       bindAddresses != null ||
       relays != null ||
-      dnsEndpoint != null ||
-      dnsOriginDomain != null ||
       pkarrRelay != null ||
       backend != null;
 }

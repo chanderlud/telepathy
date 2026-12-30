@@ -81,11 +81,11 @@ async def main():
     found["clean qdisc"] = sh(
         "tc", "qdisc", "show", "dev", topology._client_ifaces[first], namespace=first
     ).stdout
-    found["relay alias"] = sh("ip", "-o", "addr", "show", "dev", "lo").stdout.count(" 100.64.0.1/32 ")
+    found["relay alias"] = sh("ip", "-o", "addr", "show", "dev", "lo").stdout.count(" 192.168.253.1/32 ")
     found["reaches"] = {
         "peer": pings(first, addresses[2][1]),
         "back": pings(third, addresses[0][1]),
-        "relay": pings(second, "100.64.0.1"),
+        "relay": pings(second, "192.168.253.1"),
         "own loopback": pings(first, "127.0.0.1"),
     }
     found["macs"] = [
@@ -131,7 +131,7 @@ async def main():
     found["reaches again"] = pings(first, addresses[2][1])
     await again.teardown()
     found["after"] = state()
-    found["forgotten"] = [again.client_namespaces, again._root_ifaces, again.dns_endpoint(first)]
+    found["forgotten"] = [again.client_namespaces, again._root_ifaces]
 
     shaped = {}
     for name, profile in {
@@ -217,7 +217,7 @@ def test_setup_replaces_what_a_killed_run_left_and_teardown_removes_all(network:
     assert sorted(network["set up again"]["rules"]) == sorted(network["created"]["rules"])
     assert network["reaches again"] == 3
     assert network["after"] == network["before"]
-    assert network["forgotten"] == [[], [], "127.0.0.1:5300"]
+    assert network["forgotten"] == [[], []]
 
 
 def test_profile_reaches_the_interface_of_the_client(network: dict) -> None:

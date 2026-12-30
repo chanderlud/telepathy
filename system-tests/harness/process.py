@@ -80,8 +80,6 @@ class CliProcess:
         listen_port: int,
         bind_addresses: list[str],
         relay_url: str | None = None,
-        dns_endpoint: str | None = None,
-        dns_origin_domain: str | None = None,
         pkarr_relay: str | None = None,
         capture_audio_frame_indices: bool = False,
     ) -> None:
@@ -90,8 +88,6 @@ class CliProcess:
         self.listen_port = listen_port
         self.bind_addresses = bind_addresses
         self.relay_url = relay_url
-        self.dns_endpoint = dns_endpoint
-        self.dns_origin_domain = dns_origin_domain
         self.pkarr_relay = pkarr_relay
         self.capture_audio_frame_indices = capture_audio_frame_indices
 
@@ -149,10 +145,6 @@ class CliProcess:
             args.extend(["--bind-address", bind_address])
         if self.relay_url is not None:
             args.extend(["--relay-url", self.relay_url])
-        if self.dns_endpoint is not None:
-            args.extend(["--dns-endpoint", self.dns_endpoint])
-        if self.dns_origin_domain is not None:
-            args.extend(["--dns-origin-domain", self.dns_origin_domain])
         if self.pkarr_relay is not None:
             args.extend(["--pkarr-relay", self.pkarr_relay])
         args.append("--system-test-audio")

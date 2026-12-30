@@ -8,7 +8,6 @@ if str(SYSTEM_TEST_ROOT) not in sys.path:
     sys.path.insert(0, str(SYSTEM_TEST_ROOT))
 
 from harness.discovery import (
-    DnsUdpReadinessProbe,
     HttpReadinessProbe,
     ReadinessTimeoutError,
     wait_for_readiness,
@@ -22,7 +21,6 @@ def main(argv: list[str]) -> int:
             (
                 HttpReadinessProbe(host, 3340, "/"),
                 HttpReadinessProbe(host, 8080, "/pkarr"),
-                DnsUdpReadinessProbe(host, 5300),
             ),
             timeout=30.0,
         )

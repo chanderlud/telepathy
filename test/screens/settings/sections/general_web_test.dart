@@ -96,7 +96,6 @@ void main() {
 
     expect(find.text('Bind Addresses'), findsNothing);
     expect(find.text('Listen Port'), findsNothing);
-    expect(find.text('Use Custom DNS'), findsNothing);
     expect(find.text('Use Custom Relays'), findsOneWidget);
     expect(find.text('Use Custom Pkarr Relay'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());

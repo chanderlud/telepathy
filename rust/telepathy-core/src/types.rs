@@ -10,14 +10,14 @@ use iroh::tls::CaTlsConfig;
 pub use iroh::{PublicKey, SecretKey};
 use serde::{Serialize, Serializer};
 use speedy::{Readable, Writable};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::ops::RangeInclusive;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 use telepathy_audio::sea::encoder::MAX_VBR_EFFORT;
 use tokio::sync::RwLock;
-use url::Url;
+use url::{Host, Url};
 use uuid::Uuid;
 
 /// Contact output gain range in decibels; keep in sync with the contact volume slider.
@@ -394,8 +394,6 @@ pub struct NetworkSettings {
     pub bind_addresses: Vec<String>,
     /// `None` uses the default relays.
     pub relays: Option<Vec<String>>,
-    /// `None` uses the default DNS address lookup.
-    pub dns: Option<DnsSettings>,
     /// `None` uses the default Pkarr relay.
     pub pkarr_relay: Option<String>,
 }
@@ -409,7 +407,6 @@ impl Default for NetworkSettings {
                 Ipv6Addr::UNSPECIFIED.to_string(),
             ],
             relays: None,
-            dns: None,
             pkarr_relay: None,
         }
     }
@@ -428,21 +425,9 @@ impl From<&ParsedNetworkSettings> for NetworkSettings {
                 let urls: Vec<RelayUrl> = relays.urls();
                 urls.iter().map(ToString::to_string).collect()
             }),
-            dns: parsed.dns.as_ref().map(|(server, domain)| DnsSettings {
-                endpoint: server.to_string(),
-                origin_domain: domain.clone(),
-            }),
             pkarr_relay: parsed.pkarr_relay.as_ref().map(ToString::to_string),
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DnsSettings {
-    /// The address and port of the DNS server.
-    pub endpoint: String,
-    /// The domain that peers are looked up under.
-    pub origin_domain: String,
 }
 
 /// Settings the session manager has taken over.
@@ -460,7 +445,6 @@ pub struct AppliedNetworkSettings {
 pub enum NetworkSettingsField {
     BindAddresses,
     Relays,
-    DnsEndpoint,
     PkarrRelay,
 }
 
@@ -495,8 +479,6 @@ pub(crate) struct ParsedNetworkSettings {
     pub(crate) listen_port: u16,
     pub(crate) bind_addresses: Vec<IpAddr>,
     pub(crate) relays: Option<RelayMap>,
-    /// The server and the domain peers are looked up under.
-    pub(crate) dns: Option<(SocketAddr, String)>,
     pub(crate) pkarr_relay: Option<Url>,
 }
 
@@ -516,33 +498,21 @@ impl TryFrom<NetworkSettings> for ParsedNetworkSettings {
             .relays
             .map(|urls| {
                 urls.iter()
-                    .map(|url| RelayUrl::from_str(url))
+                    .map(|url| {
+                        parse_server_url(url, NetworkSettingsField::Relays).map(RelayUrl::from)
+                    })
                     .collect::<Result<Vec<_>, _>>()
                     .map(RelayMap::from_iter)
             })
-            .transpose()
-            .map_err(|error| NetworkSettingsError::invalid(NetworkSettingsField::Relays, error))?;
-        let dns = settings
-            .dns
-            .map(|dns| {
-                SocketAddr::from_str(&dns.endpoint).map(|server| (server, dns.origin_domain))
-            })
-            .transpose()
-            .map_err(|error| {
-                NetworkSettingsError::invalid(NetworkSettingsField::DnsEndpoint, error)
-            })?;
+            .transpose()?;
         let pkarr_relay = settings
             .pkarr_relay
-            .map(|url| Url::parse(&url))
-            .transpose()
-            .map_err(|error| {
-                NetworkSettingsError::invalid(NetworkSettingsField::PkarrRelay, error)
-            })?;
+            .map(|url| parse_server_url(&url, NetworkSettingsField::PkarrRelay))
+            .transpose()?;
         Ok(Self {
             listen_port: settings.listen_port,
             bind_addresses,
             relays,
-            dns,
             pkarr_relay,
         })
     }
@@ -601,11 +571,19 @@ impl NetworkConfig {
     /// per-relay settings that a URL cannot, such as the QUIC address-discovery port.
     /// `None` uses the default relays.
     #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(ignore))]
-    pub fn set_relay_map(&self, relays: Option<RelayMap>) {
-        self.values().settings.relays = relays;
+    pub fn set_relay_map(&self, relays: Option<RelayMap>) -> Result<(), NetworkSettingsError> {
+        // A cloned RelayMap shares mutable entries. Keep only the snapshot we validated.
+        let relays = relays.map(|map| map.relays::<Vec<_>>());
+        if let Some(entries) = &relays {
+            for entry in entries {
+                check_server_url(&entry.url, NetworkSettingsField::Relays)?;
+            }
+        }
+        self.values().settings.relays = relays.map(RelayMap::from_iter);
+        Ok(())
     }
 
-    /// Replaces PKARR / DNS address discovery with `lookup`; `None` restores the
+    /// Replaces PKARR address discovery with `lookup`; `None` restores the
     /// production lookups. Applies to every endpoint built afterwards.
     #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(ignore))]
     pub fn set_address_lookup(&self, lookup: Option<MemoryLookup>) {
@@ -630,7 +608,7 @@ impl Default for NetworkConfig {
 pub(crate) struct NetworkValues {
     pub(crate) settings: ParsedNetworkSettings,
 
-    /// Replaces PKARR and DNS address discovery when set, so that peers in one process
+    /// Replaces PKARR address discovery when set, so that peers in one process
     /// can resolve each other.
     pub(crate) address_lookup: Option<MemoryLookup>,
 
@@ -1009,19 +987,55 @@ where
     )
 }
 
+/// Settings uses the same server policy as the endpoint.
+#[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
+pub fn is_allowed_server_url(url: String) -> bool {
+    parse_server_url(&url, NetworkSettingsField::Relays).is_ok()
+}
+
+fn parse_server_url(input: &str, field: NetworkSettingsField) -> Result<Url, NetworkSettingsError> {
+    let url = Url::parse(input).map_err(|error| NetworkSettingsError::invalid(field, error))?;
+    if !input.split_once("://").is_some_and(|(scheme, rest)| {
+        scheme.eq_ignore_ascii_case(url.scheme()) && !rest.starts_with(['/', '?', '#', '\\'])
+    }) {
+        return Err(NetworkSettingsError::invalid(
+            field,
+            "Enter a full server URL",
+        ));
+    }
+    check_server_url(&url, field)?;
+    Ok(url)
+}
+
+fn check_server_url(url: &Url, field: NetworkSettingsField) -> Result<(), NetworkSettingsError> {
+    // Never resolve a name to decide whether it is safe to use HTTP.
+    let local = match url.host() {
+        Some(Host::Domain(name)) => matches!(name, "localhost" | "localhost."),
+        Some(Host::Ipv4(ip)) => ip.is_loopback() || ip.is_private(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unique_local(),
+        None => false,
+    };
+    if url.scheme() == "https" || (url.scheme() == "http" && local) {
+        Ok(())
+    } else {
+        Err(NetworkSettingsError::invalid(
+            field,
+            "Use HTTPS unless the server is on localhost or a private IP address",
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        Contact, Device, DnsSettings, Encoder, NetworkConfig, NetworkSettings,
-        NetworkSettingsField, RecordingConfig, ScreenshareConfig, ScreenshareConfigDisk,
+        Contact, Device, Encoder, NetworkConfig, NetworkSettings, NetworkSettingsField,
+        RecordingConfig, ScreenshareConfig, ScreenshareConfigDisk,
     };
     use speedy::{Readable, Writable};
 
     const VALID_RELAY_A: &str = "https://relay-us.iroh.example/";
     const VALID_RELAY_B: &str = "https://relay-eu.iroh.example/";
     const VALID_PKARR: &str = "https://pkarr.iroh.example/";
-    const VALID_DNS_ENDPOINT: &str = "1.1.1.1:53";
-    const VALID_ORIGIN_DOMAIN: &str = "dns.iroh.example";
 
     #[test]
     fn a_contact_keeps_its_parts_and_a_volume_the_slider_can_show() {
@@ -1374,10 +1388,6 @@ mod tests {
             listen_port: 40_142,
             bind_addresses: vec!["0.0.0.0".into(), "::1".into()],
             relays: Some(vec![VALID_RELAY_A.into(), VALID_RELAY_B.into()]),
-            dns: Some(DnsSettings {
-                endpoint: VALID_DNS_ENDPOINT.into(),
-                origin_domain: VALID_ORIGIN_DOMAIN.into(),
-            }),
             pkarr_relay: Some(VALID_PKARR.into()),
         }
     }
@@ -1397,14 +1407,7 @@ mod tests {
     fn network_settings_read_back_as_they_were_given() {
         let mut full = full_settings();
         full.relays.as_mut().unwrap().sort();
-        let ipv6_dns = NetworkSettings {
-            dns: Some(DnsSettings {
-                endpoint: "[2606:4700:4700::1111]:53".into(),
-                origin_domain: VALID_ORIGIN_DOMAIN.into(),
-            }),
-            ..NetworkSettings::default()
-        };
-        for settings in [full, ipv6_dns, NetworkSettings::default()] {
+        for settings in [full, NetworkSettings::default()] {
             assert_eq!(read_back(settings.clone()), settings);
         }
         for listen_port in [0, 1, 65_535] {
@@ -1449,14 +1452,74 @@ mod tests {
     }
 
     #[test]
+    fn both_server_settings_allow_http_only_on_local_networks() {
+        for url in [
+            "https://relay.example.org",
+            "http://localhost:3340",
+            "http://LOCALHOST.:8080/pkarr",
+            "http://127.0.0.2",
+            "http://10.0.0.1",
+            "http://172.31.255.254",
+            "http://192.168.254.2:8080/pkarr",
+            "http://[::1]",
+            "http://[fd12::1]",
+        ] {
+            assert!(super::is_allowed_server_url(url.into()), "{url}");
+            let settings = NetworkSettings {
+                relays: Some(vec![url.into()]),
+                pkarr_relay: Some(url.into()),
+                ..NetworkSettings::default()
+            };
+            NetworkConfig::new(settings).unwrap();
+        }
+        for url in [
+            "http://relay.example.org",
+            "http://localhost.example.org",
+            "http://127.0.0.1@relay.example.org",
+            "http://172.32.0.1",
+            "http://192.0.2.2",
+            "http://[2606:4700:4700::1111]",
+            "http://[::ffff:8.8.8.8]",
+            "ws://localhost",
+            "file:///tmp/relay",
+            "https:relay.example.org",
+            "https:///missing-host",
+        ] {
+            assert!(!super::is_allowed_server_url(url.into()), "{url}");
+            let relays = NetworkSettings {
+                relays: Some(vec![VALID_RELAY_A.into(), url.into()]),
+                ..full_settings()
+            };
+            let pkarr = NetworkSettings {
+                pkarr_relay: Some(url.into()),
+                ..full_settings()
+            };
+            for (settings, field) in [
+                (relays, NetworkSettingsField::Relays),
+                (pkarr, NetworkSettingsField::PkarrRelay),
+            ] {
+                let error = NetworkConfig::new(settings).unwrap_err();
+                assert_eq!(error.field, Some(field), "{url}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_relay_map_cannot_introduce_a_public_http_server() {
+        let config = NetworkConfig::default();
+        let relays = iroh::RelayMap::try_from_iter([VALID_RELAY_A]).unwrap();
+        config.set_relay_map(Some(relays.clone())).unwrap();
+        let original = config.settings();
+        let url: iroh::RelayUrl = "http://public.example.org".parse().unwrap();
+        relays.insert(url.clone(), std::sync::Arc::new(url.into()));
+        assert_eq!(config.settings(), original);
+        let error = config.set_relay_map(Some(relays)).unwrap_err();
+        assert_eq!(error.field, Some(NetworkSettingsField::Relays));
+        assert_eq!(config.settings(), original);
+    }
+
+    #[test]
     fn a_setting_that_cannot_be_read_is_named() {
-        let with_dns = |endpoint: &str| NetworkSettings {
-            dns: Some(DnsSettings {
-                endpoint: endpoint.into(),
-                origin_domain: VALID_ORIGIN_DOMAIN.into(),
-            }),
-            ..full_settings()
-        };
         let with_relays = |urls: &[&str]| NetworkSettings {
             relays: Some(urls.iter().map(ToString::to_string).collect()),
             ..full_settings()
@@ -1477,9 +1540,6 @@ mod tests {
             (with_relays(&["not a url"]), Relays),
             (with_relays(&["relay.example.com"]), Relays),
             (with_relays(&[VALID_RELAY_A, "http:// bad url"]), Relays),
-            (with_dns("1.1.1.1"), DnsEndpoint),
-            (with_dns("1.1.1.1:99999"), DnsEndpoint),
-            (with_dns(""), DnsEndpoint),
             (with_pkarr("pkarr.example.com"), PkarrRelay),
             (with_pkarr("://no-scheme"), PkarrRelay),
         ] {

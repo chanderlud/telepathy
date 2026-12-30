@@ -177,7 +177,7 @@ async def wait_for_pkarr_published(
         peer_id = actor.identity_peer_id
         if not isinstance(peer_id, str):
             raise AssertionError("cli process missing identity_peer_id before pkarr wait")
-        relay_base = topology.pkarr_relay(namespace)
+        relay_base = topology.pkarr_relay
         url = _pkarr_record_url(relay_base, peer_id)
         pending[url] = (namespace, peer_id)
 
@@ -567,10 +567,8 @@ def _cli_group(
             namespace=namespace,
             listen_port=0,
             bind_addresses=["0.0.0.0"],
-            relay_url=topology.relay_url(namespace),
-            dns_endpoint=topology.dns_endpoint(namespace),
-            dns_origin_domain=topology.dns_origin_domain(namespace),
-            pkarr_relay=topology.pkarr_relay(namespace),
+            relay_url=topology.relay_url,
+            pkarr_relay=topology.pkarr_relay,
         )
         for actor_name, namespace in zip(actor_names, topology.client_namespaces)
     }
@@ -909,10 +907,8 @@ async def cli_pair(
         namespace=alice_namespace,
         listen_port=0,
         bind_addresses=["0.0.0.0"],
-        relay_url=topology.relay_url(alice_namespace),
-        dns_endpoint=topology.dns_endpoint(alice_namespace),
-        dns_origin_domain=topology.dns_origin_domain(alice_namespace),
-        pkarr_relay=topology.pkarr_relay(alice_namespace),
+        relay_url=topology.relay_url,
+        pkarr_relay=topology.pkarr_relay,
         capture_audio_frame_indices=capture_audio_frame_indices,
     )
     bob = CliProcess(
@@ -920,10 +916,8 @@ async def cli_pair(
         namespace=bob_namespace,
         listen_port=0,
         bind_addresses=["0.0.0.0"],
-        relay_url=topology.relay_url(bob_namespace),
-        dns_endpoint=topology.dns_endpoint(bob_namespace),
-        dns_origin_domain=topology.dns_origin_domain(bob_namespace),
-        pkarr_relay=topology.pkarr_relay(bob_namespace),
+        relay_url=topology.relay_url,
+        pkarr_relay=topology.pkarr_relay,
         capture_audio_frame_indices=capture_audio_frame_indices,
     )
     test_failed = False
@@ -1994,10 +1988,8 @@ async def test_start_manager_ack_precedes_active_event(
         namespace=namespace,
         listen_port=0,
         bind_addresses=["0.0.0.0"],
-        relay_url=topology.relay_url(namespace),
-        dns_endpoint=topology.dns_endpoint(namespace),
-        dns_origin_domain=topology.dns_origin_domain(namespace),
-        pkarr_relay=topology.pkarr_relay(namespace),
+        relay_url=topology.relay_url,
+        pkarr_relay=topology.pkarr_relay,
     )
 
     try:
