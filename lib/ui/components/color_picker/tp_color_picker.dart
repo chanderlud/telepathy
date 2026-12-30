@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:telepathy/ui/foundation/tp_focus_ring.dart';
+import 'package:telepathy/ui/components/color_picker/tp_picker_control.dart';
+import 'package:telepathy/ui/components/color_picker/tp_picker_painters.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
 
 /// An HSV color picker. A color from [pickerColor] or typed as hex is emitted
@@ -148,7 +149,7 @@ class _TpColorPickerState extends State<TpColorPicker> {
         children: <Widget>[
           SizedBox(
             height: widget.areaHeight,
-            child: _PickerControl(
+            child: PickerControl(
               semanticLabel: 'Saturation and brightness',
               semanticValues: _areaValues(),
               onPosition: (Offset p, Size s) => _setHsv(_hsv
@@ -157,7 +158,7 @@ class _TpColorPickerState extends State<TpColorPicker> {
               onNudge: (double dx, double dy) => _setHsv(_hsv
                   .withSaturation((_hsv.saturation + dx / 100).clamp(0.0, 1.0))
                   .withValue((_hsv.value - dy / 100).clamp(0.0, 1.0))),
-              painter: _AreaPainter(
+              painter: AreaPainter(
                 hsv: _hsv,
                 radius: theme.radii.lg,
                 outline: theme.colors.borderSubtle,
@@ -168,7 +169,7 @@ class _TpColorPickerState extends State<TpColorPicker> {
           SizedBox(height: gap),
           Row(
             children: <Widget>[
-              _Swatch(color: _color, size: widget.enableAlpha ? 40 : 28),
+              Swatch(color: _color, size: widget.enableAlpha ? 40 : 28),
               SizedBox(width: gap),
               Expanded(
                 child: Column(
@@ -179,10 +180,10 @@ class _TpColorPickerState extends State<TpColorPicker> {
                       label: 'Hue',
                       values: _hueValues(),
                       onPosition: (Offset p, Size s) => _setHsv(
-                          _hsv.withHue(_stripFraction(p.dx, s.width) * 360)),
+                          _hsv.withHue(stripFraction(p.dx, s.width) * 360)),
                       onNudge: (double dx, double dy) => _setHsv(_hsv
                           .withHue((_hsv.hue + dx * 3.6).clamp(0.0, 360.0))),
-                      painter: _HueStripPainter(hue: _hsv.hue),
+                      painter: HueStripPainter(hue: _hsv.hue),
                     ),
                     if (widget.enableAlpha) ...<Widget>[
                       SizedBox(height: theme.space.lg),
@@ -190,11 +191,11 @@ class _TpColorPickerState extends State<TpColorPicker> {
                         label: 'Opacity',
                         values: _alphaValues(),
                         onPosition: (Offset p, Size s) => _setHsv(
-                            _hsv.withAlpha(_stripFraction(p.dx, s.width))),
+                            _hsv.withAlpha(stripFraction(p.dx, s.width))),
                         onNudge: (double dx, double dy) => _setHsv(
                             _hsv.withAlpha(
                                 (_hsv.alpha + dx / 100).clamp(0.0, 1.0))),
-                        painter: _AlphaStripPainter(color: _hsv.toColor()),
+                        painter: AlphaStripPainter(color: _hsv.toColor()),
                       ),
                     ],
                   ],
@@ -231,30 +232,30 @@ class _TpColorPickerState extends State<TpColorPicker> {
     );
   }
 
-  _SemanticValues _areaValues() {
+  SemanticValues _areaValues() {
     String describe(double s, double v) =>
         'saturation ${(s * 100).round()}%, brightness ${(v * 100).round()}%';
     final double s = _hsv.saturation;
     final double v = _hsv.value;
-    return _SemanticValues(
+    return SemanticValues(
       describe(s, v),
       describe((s + 0.01).clamp(0.0, 1.0), (v + 0.01).clamp(0.0, 1.0)),
       describe((s - 0.01).clamp(0.0, 1.0), (v - 0.01).clamp(0.0, 1.0)),
     );
   }
 
-  _SemanticValues _hueValues() {
+  SemanticValues _hueValues() {
     String describe(double h) => '${h.round()} degrees';
-    return _SemanticValues(
+    return SemanticValues(
       describe(_hsv.hue),
       describe((_hsv.hue + 3.6).clamp(0.0, 360.0)),
       describe((_hsv.hue - 3.6).clamp(0.0, 360.0)),
     );
   }
 
-  _SemanticValues _alphaValues() {
+  SemanticValues _alphaValues() {
     String describe(double a) => '${(a * 100).round()}%';
-    return _SemanticValues(
+    return SemanticValues(
       describe(_hsv.alpha),
       describe((_hsv.alpha + 0.01).clamp(0.0, 1.0)),
       describe((_hsv.alpha - 0.01).clamp(0.0, 1.0)),
@@ -263,14 +264,14 @@ class _TpColorPickerState extends State<TpColorPicker> {
 
   Widget _strip({
     required String label,
-    required _SemanticValues values,
+    required SemanticValues values,
     required void Function(Offset, Size) onPosition,
     required void Function(double, double) onNudge,
     required CustomPainter painter,
   }) {
     return SizedBox(
       height: 18,
-      child: _PickerControl(
+      child: PickerControl(
         semanticLabel: label,
         semanticValues: values,
         onPosition: onPosition,
@@ -322,306 +323,4 @@ class _TpColorPickerState extends State<TpColorPicker> {
       ),
     );
   }
-}
-
-class _SemanticValues {
-  const _SemanticValues(this.current, this.increased, this.decreased);
-
-  final String current;
-  final String increased;
-  final String decreased;
-}
-
-class _NudgeIntent extends Intent {
-  const _NudgeIntent(this.dx, this.dy);
-
-  final double dx;
-  final double dy;
-}
-
-/// A focusable, draggable picker surface drawn by [painter].
-class _PickerControl extends StatefulWidget {
-  const _PickerControl({
-    required this.semanticLabel,
-    required this.semanticValues,
-    required this.onPosition,
-    required this.onNudge,
-    required this.painter,
-    required this.radius,
-  });
-
-  final String semanticLabel;
-  final _SemanticValues semanticValues;
-  final void Function(Offset position, Size size) onPosition;
-  final void Function(double dx, double dy) onNudge;
-  final CustomPainter painter;
-  final double radius;
-
-  @override
-  State<_PickerControl> createState() => _PickerControlState();
-}
-
-class _PickerControlState extends State<_PickerControl>
-    with TpFocusHighlightMixin<_PickerControl> {
-  static const Map<ShortcutActivator, Intent> _shortcuts =
-      <ShortcutActivator, Intent>{
-    SingleActivator(LogicalKeyboardKey.arrowLeft): _NudgeIntent(-1, 0),
-    SingleActivator(LogicalKeyboardKey.arrowRight): _NudgeIntent(1, 0),
-    SingleActivator(LogicalKeyboardKey.arrowUp): _NudgeIntent(0, -1),
-    SingleActivator(LogicalKeyboardKey.arrowDown): _NudgeIntent(0, 1),
-    SingleActivator(LogicalKeyboardKey.arrowLeft, shift: true):
-        _NudgeIntent(-10, 0),
-    SingleActivator(LogicalKeyboardKey.arrowRight, shift: true):
-        _NudgeIntent(10, 0),
-    SingleActivator(LogicalKeyboardKey.arrowUp, shift: true):
-        _NudgeIntent(0, -10),
-    SingleActivator(LogicalKeyboardKey.arrowDown, shift: true):
-        _NudgeIntent(0, 10),
-  };
-
-  late final Map<Type, Action<Intent>> _actions = <Type, Action<Intent>>{
-    _NudgeIntent: CallbackAction<_NudgeIntent>(
-      onInvoke: (_NudgeIntent intent) {
-        widget.onNudge(intent.dx, intent.dy);
-        return null;
-      },
-    ),
-  };
-
-  void _handle(Offset local) {
-    final RenderBox box = context.findRenderObject()! as RenderBox;
-    widget.onPosition(local, box.size);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final BorderRadius radius = BorderRadius.circular(widget.radius);
-    return Semantics(
-      slider: true,
-      label: widget.semanticLabel,
-      value: widget.semanticValues.current,
-      increasedValue: widget.semanticValues.increased,
-      decreasedValue: widget.semanticValues.decreased,
-      onIncrease: () => widget.onNudge(1, -1),
-      onDecrease: () => widget.onNudge(-1, 1),
-      child: FocusableActionDetector(
-        shortcuts: _shortcuts,
-        actions: _actions,
-        mouseCursor: SystemMouseCursors.click,
-        onFocusChange: setFocusHighlighted,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          // Semantics come from the slider annotation above; the pan
-          // gesture's implicit scroll actions would only confuse it.
-          excludeFromSemantics: true,
-          onPanDown: (DragDownDetails d) => _handle(d.localPosition),
-          onPanUpdate: (DragUpdateDetails d) => _handle(d.localPosition),
-          child: TpFocusRing(
-            visible: showFocusRing,
-            borderRadius: radius,
-            child: CustomPaint(painter: widget.painter, size: Size.infinite),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-void _paintThumb(Canvas canvas, Offset center, Color fill) {
-  canvas.drawCircle(center, 9, Paint()..color = const Color(0x66000000));
-  canvas.drawCircle(center, 8, Paint()..color = const Color(0xFFFFFFFF));
-  canvas.drawCircle(center, 6, Paint()..color = fill);
-}
-
-class _AreaPainter extends CustomPainter {
-  _AreaPainter(
-      {required this.hsv, required this.radius, required this.outline});
-
-  final HSVColor hsv;
-  final double radius;
-  final Color outline;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final Rect rect = Offset.zero & size;
-    final RRect rrect = RRect.fromRectAndRadius(rect, Radius.circular(radius));
-    canvas.save();
-    canvas.clipRRect(rrect);
-    canvas.drawRect(
-        rect, Paint()..color = HSVColor.fromAHSV(1, hsv.hue, 1, 1).toColor());
-    canvas.drawRect(
-      rect,
-      Paint()
-        ..shader = const LinearGradient(
-          colors: <Color>[Color(0xFFFFFFFF), Color(0x00FFFFFF)],
-        ).createShader(rect),
-    );
-    canvas.drawRect(
-      rect,
-      Paint()
-        ..shader = const LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: <Color>[Color(0x00000000), Color(0xFF000000)],
-        ).createShader(rect),
-    );
-    canvas.restore();
-    canvas.drawRRect(
-      rrect,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..color = outline,
-    );
-    _paintThumb(
-      canvas,
-      Offset(hsv.saturation * size.width, (1 - hsv.value) * size.height),
-      hsv.withAlpha(1).toColor(),
-    );
-  }
-
-  @override
-  bool shouldRepaint(_AreaPainter old) =>
-      old.hsv != hsv || old.radius != radius || old.outline != outline;
-}
-
-/// Horizontal inset that keeps strip thumbs inside the strip at 0 and 100%.
-const double _stripInset = 9;
-
-double _stripX(double fraction, double width) =>
-    _stripInset + fraction * (width - 2 * _stripInset);
-
-double _stripFraction(double x, double width) =>
-    ((x - _stripInset) / (width - 2 * _stripInset)).clamp(0.0, 1.0);
-
-class _HueStripPainter extends CustomPainter {
-  _HueStripPainter({required this.hue});
-
-  final double hue;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final Rect rect = Offset(0, size.height / 2 - 5) & Size(size.width, 10);
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(rect, const Radius.circular(5)),
-      Paint()
-        ..shader = LinearGradient(
-          colors: <Color>[
-            for (int h = 0; h <= 360; h += 60)
-              HSVColor.fromAHSV(1, h.toDouble(), 1, 1).toColor(),
-          ],
-        ).createShader(rect),
-    );
-    _paintThumb(
-      canvas,
-      Offset(_stripX(hue / 360, size.width), size.height / 2),
-      HSVColor.fromAHSV(1, hue, 1, 1).toColor(),
-    );
-  }
-
-  @override
-  bool shouldRepaint(_HueStripPainter old) => old.hue != hue;
-}
-
-void _paintCheckerboard(Canvas canvas, Rect rect) {
-  const double cell = 5;
-  canvas.drawRect(rect, Paint()..color = const Color(0xFFBDBDBD));
-  final Paint dark = Paint()..color = const Color(0xFF757575);
-  for (double y = rect.top; y < rect.bottom; y += cell) {
-    for (double x = rect.left; x < rect.right; x += cell) {
-      final int col = ((x - rect.left) / cell).floor();
-      final int row = ((y - rect.top) / cell).floor();
-      if ((col + row).isOdd) {
-        canvas.drawRect(
-          Rect.fromLTRB(x, y, (x + cell).clamp(x, rect.right),
-              (y + cell).clamp(y, rect.bottom)),
-          dark,
-        );
-      }
-    }
-  }
-}
-
-class _AlphaStripPainter extends CustomPainter {
-  _AlphaStripPainter({required this.color});
-
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final Rect rect = Offset(0, size.height / 2 - 5) & Size(size.width, 10);
-    final RRect rrect = RRect.fromRectAndRadius(rect, const Radius.circular(5));
-    canvas.save();
-    canvas.clipRRect(rrect);
-    _paintCheckerboard(canvas, rect);
-    canvas.drawRect(
-      rect,
-      Paint()
-        ..shader = LinearGradient(
-          colors: <Color>[color.withAlpha(0), color.withAlpha(255)],
-        ).createShader(rect),
-    );
-    canvas.restore();
-    _paintThumb(
-      canvas,
-      Offset(_stripX(color.a, size.width), size.height / 2),
-      color,
-    );
-  }
-
-  @override
-  bool shouldRepaint(_AlphaStripPainter old) => old.color != color;
-}
-
-class _Swatch extends StatelessWidget {
-  const _Swatch({required this.color, required this.size});
-
-  final Color color;
-  final double size;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = context.tp;
-    return ExcludeSemantics(
-      child: SizedBox.square(
-        dimension: size,
-        child: CustomPaint(
-          painter: _SwatchPainter(
-            color: color,
-            radius: theme.radii.lg,
-            outline: theme.colors.borderSubtle,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SwatchPainter extends CustomPainter {
-  _SwatchPainter(
-      {required this.color, required this.radius, required this.outline});
-
-  final Color color;
-  final double radius;
-  final Color outline;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final Rect rect = Offset.zero & size;
-    final RRect rrect = RRect.fromRectAndRadius(rect, Radius.circular(radius));
-    canvas.save();
-    canvas.clipRRect(rrect);
-    _paintCheckerboard(canvas, rect);
-    canvas.drawRect(rect, Paint()..color = color);
-    canvas.restore();
-    canvas.drawRRect(
-      rrect,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..color = outline,
-    );
-  }
-
-  @override
-  bool shouldRepaint(_SwatchPainter old) =>
-      old.color != color || old.radius != radius || old.outline != outline;
 }

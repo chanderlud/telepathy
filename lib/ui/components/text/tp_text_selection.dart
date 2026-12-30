@@ -2,7 +2,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
-import 'package:telepathy/ui/components/menu/tp_context_menu.dart';
+import 'package:telepathy/ui/components/menu/tp_menu_item.dart';
+import 'package:telepathy/ui/components/menu/tp_menu_panel.dart';
 import 'package:telepathy/ui/foundation/tp_platform.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
 
