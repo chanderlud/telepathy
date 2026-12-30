@@ -23,6 +23,7 @@ use crate::internal::media::AudioControls;
 use crate::internal::messages::ProtocolMessage;
 use crate::internal::room::RoomRegistry;
 use crate::internal::runtime::RuntimeIntent;
+use crate::internal::runtime::mark_relayed;
 use crate::internal::video::VideoSessions;
 use crate::internal::{Result, error::ErrorKind};
 use crate::types::{Contact, SessionStatus, VideoTerminalReason};
@@ -474,6 +475,9 @@ impl SessionState {
             );
 
             let bandwidth = stats.udp_rx.bytes + stats.udp_tx.bytes;
+            if path.is_relay() {
+                mark_relayed(connection, path.id());
+            }
             if bandwidth > max_data {
                 max_data = bandwidth;
                 primary_connection = Some(path);

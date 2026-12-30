@@ -1,5 +1,6 @@
 use crate::internal::KEEP_ALIVE;
 use crate::internal::error::Error;
+use crate::internal::runtime::SoundBacklog;
 use bytes::Bytes;
 use iroh::endpoint::Connection;
 use kanal::{AsyncReceiver, Sender};
@@ -72,8 +73,32 @@ pub(crate) trait TelepathyConnection {
     fn send(&mut self, packet: &Bytes) -> usize;
 }
 
-pub(crate) struct ConstConnection {
+/// A peer's connection and the sound that waits for it.
+struct Leg {
     connection: Connection,
+    backlog: SoundBacklog,
+}
+
+impl Leg {
+    fn new(connection: Connection) -> Self {
+        Self {
+            connection,
+            backlog: SoundBacklog::default(),
+        }
+    }
+
+    /// Returns whether the connection is still usable. A frame is left out while older ones
+    /// wait too long, and the listener hears that as loss.
+    fn send(&mut self, packet: Bytes, is_keep_alive: bool) -> bool {
+        if !is_keep_alive && self.backlog.is_full(&self.connection) {
+            return self.connection.close_reason().is_none();
+        }
+        self.connection.send_datagram(packet).is_ok()
+    }
+}
+
+pub(crate) struct ConstConnection {
+    leg: Leg,
 
     sequence_number: Arc<AtomicU32>,
 }
@@ -81,7 +106,7 @@ pub(crate) struct ConstConnection {
 impl ConstConnection {
     pub(crate) fn new(connection: Connection, sequence_number: Arc<AtomicU32>) -> Self {
         Self {
-            connection,
+            leg: Leg::new(connection),
             sequence_number,
         }
     }
@@ -96,14 +121,14 @@ impl TelepathyConnection for ConstConnection {
             self.sequence_number.fetch_add(1, Relaxed)
         };
         let packet = prepare_packet(packet, sequence_number, is_keep_alive);
-        self.connection.send_datagram(packet).is_ok() as usize
+        self.leg.send(packet, is_keep_alive) as usize
     }
 }
 
 pub(crate) struct DynamicConnection {
     new_connections: SharedConnections,
 
-    connections: Vec<Connection>,
+    legs: Vec<Leg>,
 
     /// One sequence for all room peers. A peer that joins late starts at a high number,
     /// so [`AudioJitterBuffer`] anchors playout at the first packet it sees.
@@ -114,13 +139,13 @@ impl TelepathyConnection for DynamicConnection {
     fn send(&mut self, packet: &Bytes) -> usize {
         for change in self.new_connections.take_changes() {
             match change {
-                LegChange::Added(connection) => self.connections.push(connection),
+                LegChange::Added(connection) => self.legs.push(Leg::new(connection)),
                 LegChange::Removed(removed) => self
-                    .connections
-                    .retain(|connection| connection.stable_id() != removed.stable_id()),
+                    .legs
+                    .retain(|leg| leg.connection.stable_id() != removed.stable_id()),
             }
         }
-        if self.connections.is_empty() {
+        if self.legs.is_empty() {
             return 0;
         }
 
@@ -128,17 +153,17 @@ impl TelepathyConnection for DynamicConnection {
         let sequence_number = self.sequence_number.load(Relaxed);
         // Every member gets the same packet, so it is built once and shared.
         let packet = prepare_packet(packet, sequence_number, is_keep_alive);
-        self.connections.retain(|connection| {
-            let sent = connection.send_datagram(packet.clone()).is_ok();
-            if !sent {
+        self.legs.retain_mut(|leg| {
+            let usable = leg.send(packet.clone(), is_keep_alive);
+            if !usable {
                 info!(
-                    connection.id = connection.stable_id(),
+                    connection.id = leg.connection.stable_id(),
                     "audio_input dropping socket"
                 );
             }
-            sent
+            usable
         });
-        let successful_sends = self.connections.len();
+        let successful_sends = self.legs.len();
 
         if successful_sends > 0 && !is_keep_alive {
             self.sequence_number.fetch_add(1, Relaxed);
@@ -151,7 +176,7 @@ impl DynamicConnection {
     pub(crate) fn new(new_connections: SharedConnections, sequence_number: Arc<AtomicU32>) -> Self {
         Self {
             new_connections,
-            connections: Vec::new(),
+            legs: Vec::new(),
             sequence_number,
         }
     }

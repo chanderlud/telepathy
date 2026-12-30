@@ -4583,6 +4583,7 @@ dependencies = [
  "url",
  "uuid",
  "wasmtimer",
+ "web-time",
  "widestring",
  "windows 0.101.0",
 ]

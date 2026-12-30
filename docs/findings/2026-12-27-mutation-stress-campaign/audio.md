@@ -629,6 +629,28 @@ active.
 macOS had refused the microphone to the account. The app calls nobody then, so the calls on macOS were
 placed in the core, past the app's own question, and sent silence.
 
+**On 2026-12-30 the later code ran on the same systems**, on macOS at `07641833` and in the Simulator at
+`8f998606`, which both hold `f87f5aee` and `e62a290d`. The unchanged code was built and started on macOS. The rest
+was done with a copy that can hold the open of the microphone or of the speaker. On macOS that copy also skips
+the app's own question for the microphone, so the buttons of the app could be used. The other side was a CLI
+peer, Ada, and for rooms a second one, Bob. Nothing had to be fixed.
+
+| What was done | macOS | iOS Simulator |
+|---|---|---|
+| A call in each direction, hung up by each side | The app was idle after 0.2 to 0.4 s | After 0.2 to 0.8 s |
+| Ada ends a call while the microphone takes 5 s, in each direction | The app was idle after 0.4 s and showed no message | The same |
+| The next call behind that microphone, which takes 5 s itself | It was up 7.6 s after its acceptance | 7.4 s |
+| A speaker that never answers | After 12.3 s "The speaker did not respond". Ada reads "Audio device error" | The same after 12.4 s |
+| A microphone that never answers | Not tried, it has no limit there | After 12.3 s "The microphone did not respond" |
+| Another call while the driver still hangs | It ends 0.2 s after its acceptance with the same message | The same |
+| The first call once the driver answers | Up after 0.4 s | After 0.4 and 0.6 s |
+| Bob leaves a room 2 s after he joined, while his speaker takes 5 s, six times | 0.4 s later the app showed 2/3 online | The same |
+| He joins again, three times after that speaker has opened and three times before | 3/3 online each time | The same |
+
+If Bob joined again while his first speaker still opened, his answer came after 0.2 s, and the app showed him
+after 7.4 s, when both had opened. In the Simulator each session was deactivated behind the last stream of its
+call and before the next one was activated.
+
 ### MS-AUDIO-21: a sound that starts while the iOS session changes
 
 **Mechanism.** Activating the audio session with a microphone replaces the output device, which took
@@ -987,8 +1009,7 @@ be used to compare the versions, because the load rose from 13 to 31 between the
   not list `audio` as a background mode, so an iPhone may suspend the app there.
 - The device thread of MS-AUDIO-20 ran on macOS and in the iOS Simulator, and not on an iPhone or on
   Windows.
-- The test for an audio thread that cannot start runs on Linux alone. The code of `f87f5aee`, which came
-  after the runs on Apple systems, was not run there.
+- The test for an audio thread that cannot start runs on Linux alone.
 - No generated mutant of `io/output.rs` compiles, so only its tests speak for it.
 - The order of the two reads in `RingBufferInput::read_into` has no test. The window between them
   is a few instructions.

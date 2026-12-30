@@ -44,7 +44,7 @@ Base: `origin/master` a485f97b. Branch: `codex/msc-rooms`. Scope: `internal/room
 | MS-ROOMS-25 | Bug | Medium | Fixed | So does one that panics as a direct call opens its devices |
 | MS-ROOMS-26 | Flaky test | Low | Fixed | A test of a cancelled join waits for a status that another one can overtake |
 | MS-ROOMS-27 | Bug | Medium | Fixed | A member that gives up before the answer to its offer arrives stays on the list and cannot join again |
-| MS-ROOMS-28 | Bug | Medium | Open | Over the public relay the sound of a room arrives later and later |
+| MS-ROOMS-28 | Bug | Medium | Fixed | Over a relay that limits the app, as the public ones do, the sound of a room arrives later and later |
 | MS-ROOMS-29 | Flaky test | Low | Fixed | A peer dials a port that the app had before a restart, and another test answers there |
 
 ### MS-ROOMS-01: a room published between two manager lifetimes holds shutdown forever
@@ -504,7 +504,7 @@ peer. The room never reported its departure.
 **Fix.** `a567e6cc`. The withdrawal of the accepted offer ends the member's leg, and its next offer is
 answered. That of another offer changes nothing.
 
-### MS-ROOMS-28: the sound of a room arrives later and later over the relay (open)
+### MS-ROOMS-28: the sound of a room arrives later and later over the relay
 
 **What was seen.** The macOS app was in a room with two peers, both connected through the public relay
 `usw1-1`, and sent a tone. It was muted, and the time until each peer had heard the last of the tone was
@@ -519,12 +519,120 @@ Everything the app sends to these peers waits as long. With the tone, a member t
 after 4.4, 3.4, 8.1 and 11.3 s and then not within 12 s. Muted it took 0.2 s five times out of five. The iOS
 app did the same.
 
-**Suspected cause.** The app uploads the sound once for each member, about 35 kB/s for each. Public relays
-[limit what an endpoint may send](https://docs.iroh.computer/relays/rate-limiting), and `iroh-relay` has a
-status for it, `RateLimited`. What is over the limit then queues in front of the relay. The status was not
-read, and no other relay was tried.
+**Location.** `RuntimeIntent::setup_endpoint` in `runtime/endpoint.rs`, which left QUIC's transport at its
+defaults.
 
-**Not covered.** Peers with a direct path, a relay without a limit, and more than two members.
+**Mechanism.** The app uploads the sound once for each member, about 35 kB/s for each. The public relays
+[limit what an endpoint may send](https://docs.iroh.computer/relays/rate-limiting) and do not publish the rate.
+A probe on Linux sent sound to two members over `usw1-1`. The relay reported `RateLimited` within two seconds
+and passed on about 70 of 100 frames a second to each, which is about 50 kB/s in all. A relay reads a limited
+connection more slowly and drops nothing. Cubic reacts only to loss, so its window kept growing.
+
+**Where it waits.** The probe used the room's own sending code, an `iroh-relay` in the process and endpoints
+without an address of their own. The sound waits in the TCP connection to the relay. QUIC's round trip grew
+with the age of the sound, no packet was lost, and iroh's queue in front of the relay never filled. With two
+and three members the datagram buffer was almost empty. With five it held a fifth to a quarter of the delay.
+
+| Before the fix | Limit | Age of the sound |
+|---|---|---|
+| Direct call, rooms with 2 and 5 members | None | 1 ms |
+| Direct call | 60 kB/s | 1 ms |
+| Direct call without the codec, 960-byte frames | 50 kB/s | 30 s after a minute |
+| Room with 2, 3 and 5 members | 60 kB/s | 4.3, 11.9 and 18.4 s after 30 s |
+| Room with 2 members | `usw1-1` | 9.2 s after 30 s |
+
+**Fix.** `462a8aa1`, and `8f998606` and `364d3605` after its reviews.
+[Write-up](../../solutions/runtime-errors/relay-rate-limit-delays-room-sound-2026-12-30.md). Once a relay has told
+this endpoint that it is limited, two things apply on relayed paths. Nothing changes on the wire.
+
+- **The congestion window** is kept so small that a packet waits about 150 ms. All connections of the endpoint
+  adjust it at the same time, every 200 ms, from the mean round trip since the last time.
+- **The audio sender** leaves a frame out when more sound waits in the datagram buffer than the path takes in
+  100 ms.
+
+**With the fix.** A probe sent 290-byte frames, 100 a second, to members behind one relay for 60 seconds, with the
+room's own sending code, at `8f998606`. The relay ran in the process with a limit of 50 kB/s, except for `usw1-1`.
+The figures are from the fifteenth second on.
+
+| Members, round trip without a queue | Frames a second for each | Fairness | Age of the sound, median | 95% below | Oldest |
+|---|---|---|---|---|---|
+| 2, 40 ms | 75, 73 | 1.00 | 0.20 s | 0.41 s | 0.68 s |
+| 3, 40 ms | 51, 52, 53 | 1.00 | 0.24 s | 0.45 s | 0.85 s |
+| 3, 1 ms | 53, 52, 50 | 1.00 | 0.24 s | 0.44 s | 0.74 s |
+| 5, 40 ms | 32, 32, 29, 36, 30 | 0.99 | 0.27 to 0.32 s | 0.65 s | 0.92 s |
+| 3, 40 ms, the third 15 s later | 55, 52, 47 | 1.00 | 0.24 s | 0.46 s | 0.76 s |
+| 2, 20 and 200 ms | 80, 68 | 0.99 | 0.15 and 0.31 s | 0.50 s | 0.75 s |
+| 3, 20, 100 and 250 ms | 67, 57, 27 | 0.90 | 0.17 to 0.45 s | 0.72 s | 1.17 s |
+| 5, 20 to 300 ms | 50, 42, 28, 23, 14 | 0.85 | 0.23 to 0.63 s | 1.08 s | 1.38 s |
+| 2 over `usw1-1` | 76, 72 | 1.00 | 0.20 s | 0.39 s | 0.58 s |
+| 3 over `usw1-1` | 47, 50, 56 | 0.99 | 0.25 s | 0.45 s | 0.86 s |
+| 2, 40 ms, codec off (960-byte frames) | 24, 25 | 1.00 | 0.27 s | 0.46 s | 0.64 s |
+| Direct call, codec off | 48 | | 0.25 s | 0.41 s | 0.45 s |
+
+Fairness is Jain's index, which is 1.00 for equal shares. In the first three seconds the sound gets up to 0.6 s
+old with two members, 1.2 s with three and 1.5 s with five, until the window has shrunk. In rooms of unequal
+round trips and without the codec it got up to 2.3 s old. A message to a member and back took up to 12.2 s
+before, and with members of the same round trip up to 0.7 s with the fix.
+
+**What the reviews changed.**
+
+- `462a8aa1` cut the datagram buffer of every connection to 8 KiB. On a direct path that lost sound in a burst. Of
+  20 frames without the codec it kept 8. The buffer has noq's size again, and only the sender of a limited
+  connection drops sound. `a_burst_of_sound_arrives_whole_on_a_direct_path` guards it.
+- Each connection adjusted its window once in its own round trip. The queue swings, and a connection that always
+  met its peaks yielded to the others. One of three equal members got 28 frames a second for the whole run and
+  the others about 65. With the common times they get the same.
+- The review proposed to grow by two packets each time. With three and five members the relay's queue then swung
+  up to a second. One packet keeps the shares equal and 95% of the sound below 0.45 and 0.65 s. Half a packet and
+  less was unfair again.
+- The sender waits for 100 ms of sound and not for the 250 ms first planned. It leaves out the new frame, so what
+  waits takes longer to leave when the window shrinks. With 250 ms, counted at the rate of the moment, the median
+  age was 0.5 s with three members and 0.9 s with five.
+- `364d3605`: a pause without acknowledgements counted as one step, so too much sound could wait after it. The
+  bytes are now divided by the steps that have passed.
+
+**Reproduction.** `a_relay_that_limits_the_app_delays_neither_the_sound_nor_the_answers_of_a_room`. After eight
+seconds of sound a member that came back got its answer after 2.9 s without the fix and after 0.2 s with it.
+
+**What is left.**
+
+- The room still sends more than the relay takes, and the listener hears gaps. More needs relays without this limit,
+  which is [#202](https://github.com/chanderlud/telepathy/issues/202), or a lower bitrate in large rooms.
+- A member with a much longer round trip than the others gets less.
+- iroh counts the notice once for a relay connection and never takes it back. After one notice the limit can apply
+  on every relayed path of the endpoint, through any relay, until the endpoint is closed. It does so only while
+  the queue is too long, so a relay without a limit is not slowed down by it. A path whose round trip rises for
+  good is slow for about two seconds.
+- The notice needs a relay with iroh-relay 1.1.0 or later. Behind an older one the window stays as it was.
+
+**Screen share.** The probe also wrote a stream of 4 Mbit/s to one member, as a screen share does, for a minute.
+At 50 kB/s the sound now goes first, and the share gets what is left.
+
+| | Share before | Share with the fix | Sound before | Sound with the fix |
+|---|---|---|---|---|
+| Direct call, 50 kB/s | 33 kB/s | 18 kB/s | Up to 30 s old, 50 frames a second | Up to 0.4 s old, 99 frames a second |
+| Room with 2 members, 50 kB/s | 19 kB/s | 7 kB/s | Up to 32 s old, 50 and 46 frames a second | Up to 0.7 s old, 73 and 60 frames a second |
+| Room with 2 members, no limit | 500 kB/s | 500 kB/s | 0.02 s old, all frames | The same |
+
+A share needs about 500 kB/s, so none of the limited ones was usable.
+
+**Mutants.** 33 changes to the fix were built by hand and 32 are caught. The one that is left lets Cubic grow
+while its window is not in use. Only noq can build the round-trip estimator that this code takes, so no unit
+test reaches it.
+
+**On macOS 27.3.1 and in the iOS Simulator**, iOS 27.3, on 2026-12-30 at `8f998606`, before the last change to the
+bound on waiting sound. The first measurement was repeated with the same tone, two CLI peers on Linux and `usw1-1`.
+The build logs its audio devices and puts the tone in the place of the microphone.
+
+| Last of the tone after the mute | macOS | iOS Simulator |
+|---|---|---|
+| Room with two relayed peers, after 15 s of sound | 0.28 and 0.32 s | 0.42 and 0.24 s |
+| The same, after 75 s | 0.54 and 0.47 s | 0.38 and 0.40 s |
+| Direct call with one relayed peer, after 15 s | 0.31 s | 0.31 s |
+| The same, after 75 s | 0.27 s | 0.38 s |
+| A member that comes back while the tone plays, six times | Its answer after 0.19 s each time | After 0.19 to 0.23 s |
+
+**Not covered.** The real video pipeline over a limited relay, and an iPhone. The browser build was only compiled.
 
 ### MS-ROOMS-29: a stranger on the port from before a restart
 
