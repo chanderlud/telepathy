@@ -1,11 +1,14 @@
-use nnnoiseless::FRAME_SIZE;
+//! Decodes a SEA file to raw PCM.
+//!
+//! ```sh
+//! cargo run --example sea_decode -- input.sea output.raw
+//! ```
+
 use std::env;
 use std::fs;
 use std::io;
-use telepathy_audio::sea::{
-    codec::{SeaError, file::SeaFileHeader},
-    decoder::SeaDecoder,
-};
+use telepathy_audio::FRAME_SIZE;
+use telepathy_audio::sea::{SeaDecoder, SeaFileHeader};
 
 const EXPECTED_SAMPLE_RATE: u32 = 48_000;
 const EXPECTED_CHANNELS: u8 = 1;
@@ -17,15 +20,9 @@ fn usage(program: &str) {
     eprintln!("  output.raw: signed 16-bit PCM, mono, 48kHz, little-endian");
 }
 
-fn sea_to_io(err: SeaError) -> io::Error {
-    io::Error::other(format!("SEA decode error: {err:?}"))
-}
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args();
-    let program = args
-        .next()
-        .unwrap_or_else(|| String::from("sea_decode_to_raw_pcm"));
+    let program = args.next().unwrap_or_else(|| String::from("sea_decode"));
     let Some(input_path) = args.next() else {
         usage(&program);
         return Ok(());
@@ -48,7 +45,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .into());
     }
 
-    let header = SeaFileHeader::from_frame(&input_bytes[..SEA_HEADER_SIZE]).map_err(sea_to_io)?;
+    let header = SeaFileHeader::from_frame(&input_bytes[..SEA_HEADER_SIZE])?;
     if header.channels != EXPECTED_CHANNELS {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -85,12 +82,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let chunk_count = payload.len() / chunk_size;
-    let mut decoder = SeaDecoder::new(header).map_err(sea_to_io)?;
+    let mut decoder = SeaDecoder::new(header)?;
     let mut frame = [0_i16; FRAME_SIZE];
     let mut output_bytes = Vec::with_capacity(chunk_count * FRAME_SIZE * BYTES_PER_SAMPLE);
 
     for chunk in payload.chunks_exact(chunk_size) {
-        decoder.decode_frame(chunk, &mut frame).map_err(sea_to_io)?;
+        decoder.decode_frame(chunk, &mut frame)?;
         for sample in frame {
             output_bytes.extend_from_slice(&sample.to_le_bytes());
         }

@@ -1,6 +1,8 @@
 /// Failures raised by spawned task lifecycles (join/init/teardown).
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum TaskError {
+    /// A blocking task panicked or was cancelled.
     Join(tokio::task::JoinError),
     /// A playback task dropped its initialization oneshot without sending a result.
     PlaybackInitChannelClosed,

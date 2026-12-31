@@ -1,277 +1,273 @@
-# Telepathy Audio Library
+# telepathy-audio
 
-A standalone audio processing library for the Telepathy project, providing device management, audio capture, playback, and codec support.
+[![crates.io](https://img.shields.io/crates/v/telepathy-audio.svg)](https://crates.io/crates/telepathy-audio)
+[![docs.rs](https://docs.rs/telepathy-audio/badge.svg)](https://docs.rs/telepathy-audio)
+[![MIT license](https://img.shields.io/crates/l/telepathy-audio.svg)](https://github.com/chanderlud/telepathy/blob/master/rust/telepathy-audio/LICENSE)
 
-## Features
+Real-time voice capture and playback for desktop, mobile and the web. It opens the
+microphone and speakers, and does the work between a device and your network code:
 
-- **Device Management**: Enumerate and select audio input/output devices across platforms
-- **Audio Capture**: High-quality audio input with optional RNNoise noise suppression
-- **Audio Playback**: Low-latency audio output with automatic resampling
-- **Codec Support**: SEA codec encoding/decoding for efficient network transmission
-- **Cross-Platform**: Native support for Windows, macOS, Linux, iOS, Android, and WebAssembly
+- **Noise suppression** with RNNoise, through [nnnoiseless](https://docs.rs/nnnoiseless)
+- **Resampling** between the rate of each device and the rate you ask for
+- **Encoding** with the SEA codec, at 74 to 410 kbit/s for 48 kHz mono
+- **Silence detection**, volume, mute and level meters that you can change and read while a
+  stream runs
+- **Sound files**, played from WAV or SEA
 
-## Usage
+It is the audio layer of [Telepathy](https://github.com/chanderlud/telepathy), a
+peer-to-peer voice chat app.
 
-### Device Enumeration
+## Install
 
-```rust
-use telepathy_audio::devices::{AudioHost, CpalAudioHost};
-
-// Create an audio host
-let host = CpalAudioHost::new();
-
-// List all available devices
-let devices = host.list_all_devices().unwrap();
-println!("Input devices: {:?}", devices.input_devices);
-println!("Output devices: {:?}", devices.output_devices);
+```sh
+cargo add telepathy-audio
 ```
 
-### Audio Input with Callback
+Linux builds need the ALSA development files, which are `libasound2-dev` on Debian and
+Ubuntu and `alsa-lib-devel` on Fedora. The minimum Rust version is 1.90, and
+[the web](#web) needs nightly.
 
-```rust
-use telepathy_audio::devices::CpalAudioHost;
-use telepathy_audio::io::AudioInputBuilder;
+## Quick start
+
+This plays the microphone on the speakers. Use headphones, or the microphone picks up the
+speakers.
+
+```rust,no_run
+use std::sync::mpsc;
+use std::time::Duration;
 use telepathy_audio::RnnModel;
-
-let host = CpalAudioHost::new();
-
-// Create an audio input with processing
-let _input = AudioInputBuilder::new()
-    .volume(1.0)
-    .denoise(RnnModel::default()) // Enable noise suppression with default model
-    .rms_threshold(100.0)  // Silence threshold, for samples in the i16 range
-    .callback(|data| {
-        // Process or transmit the audio data
-        println!("Received {} bytes", data.len());
-    })
-    .build(&host)
-    .unwrap();
-
-// Stream stops when handle is dropped
-```
-
-### Custom Channel Implementations
-
-`telepathy_audio` does not require any specific channel library. To integrate with your preferred
-channel type, implement:
-
-- `AudioDataSink` for audio input delivery
-- `AudioDataSource` for audio output reception
-
-This makes it easy to use `crossbeam`, `flume`, `tokio::mpsc`, etc., without `telepathy_audio`
-depending on them directly.
-
-For `std::sync::mpsc`, you can use the ready-to-use adapters in `telepathy_audio::adapters`
-instead of writing a custom implementation.
-
-### Audio Output
-
-```rust
+use telepathy_audio::adapters::{MpscSink, MpscSource};
 use telepathy_audio::devices::CpalAudioHost;
-use telepathy_audio::io::AudioOutputBuilder;
-use telepathy_audio::adapters::MpscSource;
-use bytes::Bytes;
-use std::sync::mpsc;
+use telepathy_audio::io::{AudioInputBuilder, AudioOutputBuilder};
 
-let host = CpalAudioHost::new();
-
-// Provide a source of audio frames (Bytes)
-let (tx, rx) = mpsc::channel::<Bytes>();
-
-// Create an audio output
-let _output = AudioOutputBuilder::new()
-    .sample_rate(48000)
-    .volume(1.0)
-    .source(MpscSource::new(rx))
-    .build(&host)
-    .unwrap();
-
-// Feed audio frames via your chosen channel implementation
-// tx.send(Bytes::from_static(&[0u8; 960])).unwrap();
-let _ = tx;
-
-```
-
-### Multiple Outputs
-
-The library supports creating multiple independent output streams:
-
-```rust
-use telepathy_audio::devices::CpalAudioHost;
-use telepathy_audio::io::AudioOutputBuilder;
-use telepathy_audio::adapters::MpscSource;
-use bytes::Bytes;
-use std::sync::mpsc;
-
-let host = CpalAudioHost::new();
-
-// Create multiple outputs for different audio sources
-let (tx1, rx1) = mpsc::channel::<Bytes>();
-let output1 = AudioOutputBuilder::new()
-    .sample_rate(48000)
-    .source(MpscSource::new(rx1))
-    .build(&host)
-    .unwrap();
-
-let (tx2, rx2) = mpsc::channel::<Bytes>();
-let output2 = AudioOutputBuilder::new()
-    .sample_rate(44100)  // Different sample rate
-    .source(MpscSource::new(rx2))
-    .build(&host)
-    .unwrap();
-
-let _ = (tx1, tx2, output1, output2);
-```
-
-### With Codec Support
-
-```rust
-use telepathy_audio::devices::CpalAudioHost;
-use telepathy_audio::io::{AudioInputBuilder, AudioOutputBuilder, CodecBitrateMode};
-use telepathy_audio::adapters::MpscSource;
-use bytes::Bytes;
-use std::sync::mpsc;
-
-let host = CpalAudioHost::new();
-
-// Input with codec encoding
-let input = AudioInputBuilder::new()
-    .codec(
-        CodecBitrateMode::Cbr, // CBR mode (use Vbr for variable bit rate)
-        5.0                    // residual_bits: quality setting (1.0-8.0, higher = better quality)
-    )
-    .callback(|encoded_data| {
-        // Send encoded data over network
-    })
-    .build(&host)
-    .unwrap();
-
-// Output with codec decoding
-let (tx, rx) = mpsc::channel::<Bytes>();
-let output = AudioOutputBuilder::new()
-    .codec(true)  // Enable codec decoding
-    .source(MpscSource::new(rx))
-    .build(&host)
-    .unwrap();
-let _ = tx;
-```
-
-> **Note on Sample Rates**: The *input* processor's *output* sample rate depends on the configuration:
->
-> - **Denoise enabled**: Always outputs at 48kHz (required by RNNoise). Input is upsampled to 48kHz for noise suppression processing.
-> - **Denoise disabled**: Uses the device's native sample rate (pass-through, no resampling).
-
-## Architecture Notes
-
-### Codec vs. No-Codec Paths
-
-The library supports two distinct processing paths:
-- When codec is **disabled**, audio is transmitted as raw `Bytes` (i16 samples converted to bytes).
-- Every network frame is 960 bytes when the codec is disabled.
-- When codec is **enabled**, audio is compressed using the SEA codec before transmission.
-- Every network frame is < 960 bytes when codec is enabled, different codec options will result in different size frames.
-
-### Thread Architecture
-
-Each audio stream spawns a dedicated thread:
-- **Input**: processor thread (with optional encoding); the sink is called directly from this thread
-- **Output**: processor thread (with optional decoding)
-
-Data delivery is trait-based (`AudioDataSink` / `AudioDataSource`) so consumers can choose any channel implementation or use callbacks.
-
-## Dependencies
-
-This library builds on several excellent Rust crates:
-
-- [cpal](https://docs.rs/cpal) - Cross-platform audio I/O
-- [rubato](https://docs.rs/rubato) - High-quality audio resampling
-- [nnnoiseless](https://docs.rs/nnnoiseless) - RNNoise-based noise suppression
-- [sea_codec](https://github.com/Daninet/sea-codec) - SEA audio codec for efficient transmission
-
-## WASM Notes
-
-On WASM targets, a `WebAudioWrapper` must be created ahead of time (async,
-on the main thread during a user interaction) and provided to the builder
-via `web_audio_wrapper()` before calling `build()`:
-
-```rust
-#[cfg(target_family = "wasm")]
-fn setup_audio(wrapper: WebAudioWrapper) -> Result<(), telepathy_audio::Error> {
-    use telepathy_audio::{
-        CpalAudioHost, AudioInputBuilder, AudioOutputBuilder,
-    };
-    use bytes::Bytes;
-    use std::sync::mpsc;
-    use telepathy_audio::adapters::MpscSource;
-
+fn main() -> Result<(), telepathy_audio::Error> {
     let host = CpalAudioHost::new();
+    let (sender, receiver) = mpsc::channel();
 
-    // Input requires a pre-initialized WebAudioWrapper on WASM
-    let input = AudioInputBuilder::new()
-        .web_audio_wrapper(wrapper)
-        .callback(|data| { /* process audio */ })
+    let _input = AudioInputBuilder::new()
+        .denoise(RnnModel::default())
+        .sink(MpscSink::new(sender))
         .build(&host)?;
 
-    let (_tx, rx) = mpsc::channel::<Bytes>();
-
-    // Output uses synchronous build even on WASM
-    let output = AudioOutputBuilder::new()
-        .sample_rate(48000)
-        .source(MpscSource::new(rx))
+    let _output = AudioOutputBuilder::new()
+        .source(MpscSource::new(receiver))
         .build(&host)?;
 
+    // The streams run until their handles are dropped.
+    std::thread::sleep(Duration::from_secs(10));
     Ok(())
 }
 ```
 
-**Key WASM Differences:**
+## Frames
 
-1. **Input**: Must set `WebAudioWrapper` via `web_audio_wrapper()` before `build()`
-2. **Output**: Uses `build` (no permissions needed)
-3. **Sample Rate**: Fixed at 48kHz for Web Audio API compatibility
-4. **Threading**: Uses Web Workers for processor threads (via `wasm_thread` crate)
+A stream carries frames of 480 mono samples, which last 10 ms at 48 kHz. Each frame is a
+`Bytes`.
 
-### WASM Threading Requirements
+| Stream | Frame |
+| --- | --- |
+| Raw | 960 bytes, as `i16` samples in the byte order of the machine |
+| Encoded | 92 to 512 bytes, depending on the `residual_bits` you choose |
 
-The library uses the `wasm_thread` crate to provide Web Worker-based threading on WASM targets. This requires the following setup:
+The output must be told what the input sends:
 
-**SharedArrayBuffer Headers:**
+- **Sample rate.** An input sends 48 kHz with noise suppression, and otherwise the rate of
+  the device or of `output_sample_rate`. An output expects 48 kHz unless you set
+  `sample_rate`.
+- **Codec.** Call `codec` on both, or on neither.
 
-WASM builds require `SharedArrayBuffer` support, which necessitates serving the application with COOP and COEP headers:
+An input captures the first channel of its device, and an output plays on every channel.
 
+## Send encoded audio
+
+```rust,no_run
+use std::sync::mpsc;
+use telepathy_audio::adapters::MpscSource;
+use telepathy_audio::devices::CpalAudioHost;
+use telepathy_audio::io::{AudioInputBuilder, AudioOutputBuilder, CodecBitrateMode};
+
+fn main() -> Result<(), telepathy_audio::Error> {
+    let host = CpalAudioHost::new();
+
+    let _input = AudioInputBuilder::new()
+        .output_sample_rate(48_000)
+        .codec(CodecBitrateMode::Vbr, 5.0)
+        .callback(|frame| println!("Send {} bytes to the peer", frame.len()))
+        .build(&host)?;
+
+    // Pass each frame that arrives from the peer to `_received`.
+    let (_received, frames) = mpsc::channel();
+    let _output = AudioOutputBuilder::new()
+        .sample_rate(48_000)
+        .codec(true)
+        .source(MpscSource::new(frames))
+        .build(&host)?;
+    Ok(())
+}
 ```
-Cross-Origin-Opener-Policy: same-origin
-Cross-Origin-Embedder-Policy: require-corp
+
+All frames of a stream have the same size, and each one decodes without the others. A lost
+frame leaves a gap of 10 ms and does not damage the next one. These are the sizes at 48 kHz:
+
+| `residual_bits` | CBR | VBR |
+| --- | --- | --- |
+| 1.0 | 92 bytes, 74 kbit/s | 121 bytes, 97 kbit/s |
+| 3.0 | 212 bytes, 170 kbit/s | 181 bytes, 145 kbit/s |
+| 5.0 | 332 bytes, 266 kbit/s | 301 bytes, 241 kbit/s |
+| 8.0 | 512 bytes, 410 kbit/s | 481 bytes, 385 kbit/s |
+
+To use another channel than `std::sync::mpsc`, implement
+[`AudioDataSink`](https://docs.rs/telepathy-audio/latest/telepathy_audio/io/trait.AudioDataSink.html) and
+[`AudioDataSource`](https://docs.rs/telepathy-audio/latest/telepathy_audio/io/trait.AudioDataSource.html) for it.
+
+## Control a running stream
+
+The `_shared` methods of the builders take atomics that you keep a copy of:
+
+```rust,no_run
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use telepathy_audio::AtomicF32;
+use telepathy_audio::devices::CpalAudioHost;
+use telepathy_audio::io::AudioInputBuilder;
+
+fn main() -> Result<(), telepathy_audio::Error> {
+    let muted = Arc::new(AtomicBool::new(false));
+    let level = Arc::new(AtomicF32::new(0.0));
+
+    let _input = AudioInputBuilder::new()
+        .muted_shared(&muted)
+        .rms_shared(&level)
+        .callback(|_frame| {})
+        .build(&CpalAudioHost::new())?;
+
+    muted.store(true, Relaxed);
+    // Reading the level resets it, so the next one covers the time since this one.
+    println!("Level: {}", level.swap(0.0, Relaxed));
+    Ok(())
+}
 ```
 
-**Main Thread Blocking:**
+`on_error` reports problems of the device, and `on_exit` tells you when the stream has
+stopped working.
 
-Blocking operations (like `JoinHandle::join()`) should not be called on the browser's main thread. Dropping an `AudioInputHandle` or `AudioOutputHandle` does not wait for its processor thread, so it is safe there.
+## Play a sound
 
-**Thread Spawning Overhead:**
+[`AudioPlayer`](https://docs.rs/telepathy-audio/latest/telepathy_audio/player/struct.AudioPlayer.html) plays WAV and SEA files. Native builds
+need a Tokio runtime.
 
-Thread spawning in WASM (Web Workers) has higher overhead than native threads. Once spawned, Web Workers provide true parallelism. The processor and callback threads are long-lived, so spawn overhead is amortized.
+```rust,no_run
+use telepathy_audio::player::AudioPlayer;
 
-**Browser Compatibility:**
+async fn play_ringtone() -> Result<(), Box<dyn std::error::Error>> {
+    let player = AudioPlayer::new(-6.0); // Decibels
+    let sound = player.play(std::fs::read("ringtone.wav")?).await?;
 
-Minimum browser versions that support Web Workers with `SharedArrayBuffer`:
-- Chrome 68+
-- Firefox 79+
-- Safari 15.2+
-- Edge 79+
+    // The sound plays to its end unless you cancel it.
+    sound.cancel();
+    Ok(())
+}
+```
 
-**Build Configuration:**
+## Platforms
 
-For WASM builds with atomics support, you may need nightly Rust and specific build flags.
+| Platform | What your app needs |
+| --- | --- |
+| Windows | Nothing |
+| macOS | `NSMicrophoneUsageDescription` in `Info.plist` |
+| Linux | ALSA |
+| iOS | `NSMicrophoneUsageDescription`, and an `AVAudioSession` that allows recording |
+| Android | API level 26, and the `RECORD_AUDIO` permission, granted before you open an input |
+| Web | The setup below |
+
+### Web
+
+Streams run on web workers that share memory, which stable Rust cannot build yet. You need:
+
+1. **Nightly Rust** with the `rust-src` component, and these settings in
+   `.cargo/config.toml`:
+
+   ```toml
+   [build]
+   target = "wasm32-unknown-unknown"
+
+   [target.wasm32-unknown-unknown]
+   rustflags = [
+       "-Ctarget-feature=+atomics,+bulk-memory,+simd128",
+       "-Clink-args=--shared-memory --max-memory=1073741824 --import-memory",
+       "-Clink-args=--export=__heap_base --export=__wasm_init_tls",
+       "-Clink-args=--export=__tls_size --export=__tls_align --export=__tls_base",
+   ]
+
+   [unstable]
+   build-std = ["std", "panic_abort"]
+   ```
+
+2. **The `no-modules` target** of `wasm-pack` or `wasm-bindgen`. For the `web` target, add
+   `wasm_thread = "0.3"` to your own dependencies, which turns on its `es_modules` feature.
+3. **These headers** on the page, without which browsers do not share memory:
+
+   ```text
+   Cross-Origin-Opener-Policy: same-origin
+   Cross-Origin-Embedder-Policy: require-corp
+   ```
+
+An input also needs a [`WebAudioWrapper`](https://docs.rs/telepathy-audio/latest/wasm32-unknown-unknown/telepathy_audio/struct.WebAudioWrapper.html),
+which opens the microphone. Create it on the main thread while you handle a click, because
+a browser can keep audio suspended until the user interacts with the page:
+
+```rust,ignore
+use telepathy_audio::devices::CpalAudioHost;
+use telepathy_audio::io::{AudioInputBuilder, AudioInputHandle};
+use telepathy_audio::{Error, Stream, WebAudioWrapper};
+
+async fn start_capture() -> Result<AudioInputHandle<Stream>, Error> {
+    let microphone = WebAudioWrapper::new().await?;
+    AudioInputBuilder::new()
+        .web_audio_wrapper(microphone)
+        .callback(|_frame| { /* Runs on a web worker. */ })
+        .build(&CpalAudioHost::new())
+}
+```
+
+The microphone runs at 48 kHz if the browser allows it, and otherwise at the browser's own
+rate. Set `output_sample_rate` if you need a fixed one.
+
+## Faster noise suppression
+
+Telepathy builds with a [fork of nnnoiseless](https://github.com/chanderlud/nnnoiseless/tree/wasm-optimization)
+that has SIMD code for x86-64, ARM64 and WebAssembly. A crate on crates.io cannot depend on
+a git repository, so you get the original unless you add this to the `Cargo.toml` of your
+workspace. The fork needs Rust 1.98.
 
 ```toml
-[target.wasm32-unknown-unknown]
-rustflags = ["-C", "target-feature=+atomics,+bulk-memory,+mutable-globals,+simd128"]
-
-[unstable]
-build-std = ["std", "panic_abort"]
+[patch.crates-io]
+nnnoiseless = { git = "https://github.com/chanderlud/nnnoiseless", branch = "wasm-optimization" }
 ```
+
+## Examples
+
+Run them from a [checkout](https://github.com/chanderlud/telepathy/tree/master/rust/telepathy-audio/examples)
+with `cargo run --example <name>`.
+
+| Example | What it shows |
+| --- | --- |
+| `list_devices` | The devices and the IDs that select them |
+| `callback_only` | Capture with a callback |
+| `loopback` | Capture with noise suppression, and playback |
+| `custom_channel` | Encoded frames over your own channel type |
+| `play_file` | Playback of a WAV or SEA file |
+| `sea_encode`, `sea_decode` | The codec without an audio device |
+
+## Versions
+
+Before 1.0, a release with breaking changes raises the minor version. The
+[changelog](https://github.com/chanderlud/telepathy/blob/master/rust/telepathy-audio/CHANGELOG.md)
+lists them. Items that are hidden from the documentation can change in any release.
 
 ## License
 
-MIT License
+MIT, see [LICENSE](https://github.com/chanderlud/telepathy/blob/master/rust/telepathy-audio/LICENSE).
+The `sea` module is a modified copy of [sea-codec](https://github.com/Daninet/sea-codec) by
+Dani Biró, also MIT, see
+[LICENSE-SEA-CODEC](https://github.com/chanderlud/telepathy/blob/master/rust/telepathy-audio/LICENSE-SEA-CODEC).

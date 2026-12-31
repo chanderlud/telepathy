@@ -1,7 +1,8 @@
 //! Failures that only a web build has.
 
-/// WASM-only failures around threading, browser interop, or async tasks.
+/// Failures of the browser's audio, microphone or threads.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum WasmError {
     /// A JS-side error bubbled up via `wasm_bindgen`.
     JavaScript(String),
@@ -9,7 +10,9 @@ pub enum WasmError {
     MicrophoneRefused,
     /// `thread::spawn` panicked (typically because `SharedArrayBuffer` is unavailable).
     ThreadSpawnPanic {
+        /// The likely cause.
         reason: SpawnFailureReason,
+        /// The panic message, if it had one.
         message: Option<String>,
     },
 }
@@ -34,6 +37,7 @@ impl std::error::Error for WasmError {}
 
 /// Classifies why a `thread::spawn` call panicked on WASM.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SpawnFailureReason {
     /// No COOP/COEP headers; `SharedArrayBuffer` is unavailable.
     SharedArrayBufferUnavailable,

@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Duration;
 use telepathy_audio::adapters::MpscSink;
 use telepathy_audio::io::AudioDataSink;
-use telepathy_audio::io::traits::ClosedOrFailed;
+use telepathy_audio::io::ClosedOrFailed;
 use telepathy_audio::processor::{AudioInput, input_processor};
 use telepathy_audio::{Error, FRAME_SIZE};
 

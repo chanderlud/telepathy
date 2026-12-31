@@ -8,6 +8,7 @@ use std::time::Duration;
 const DEFAULT_SAMPLE_RATE: u32 = 48_000;
 const MOCK_DEVICE_ID: &str = "mock";
 
+/// An [`AudioHost`] for tests that runs streams without audio hardware.
 #[derive(Debug, Clone)]
 pub struct MockAudioHost<I, O> {
     input: I,
@@ -91,6 +92,7 @@ pub struct MockAudioInput {
 }
 
 impl MockAudioInput {
+    /// Use the same sample rate for the [`MockAudioHost`], because it sets the pace.
     pub fn new(sample_rate: u32) -> Self {
         Self {
             sample_rate,

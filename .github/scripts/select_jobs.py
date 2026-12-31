@@ -20,6 +20,7 @@ ALL_JOBS = frozenset(
     {
         "lint_rust",
         "lint_flutter",
+        "check_audio_crate",
         "check_frb_bindings",
         "test_flutter",
         "test_rust",
@@ -68,6 +69,8 @@ FLUTTER_APP_JOBS = frozenset({"lint_flutter", "test_flutter", "browser_tests"})
 # The first matching rule decides, so specific paths come before general ones.
 # A path that no narrower rule covers reaches the last rule and runs everything.
 RULES = (
+    # The crate's documentation includes its README, and runs the examples in it.
+    Rule(("rust/telepathy-audio/README.md",), jobs=frozenset({"check_audio_crate"})),
     # Nothing in CI reads these.
     Rule(("*.md", "docs/*", ".agents/*", "LICENSE", "scripts/*")),
     # Rust tests, benches and examples are not part of any shipped build.

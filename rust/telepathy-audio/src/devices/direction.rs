@@ -1,9 +1,11 @@
 use std::fmt;
 
-/// Identifies a CPAL device direction for the sake of error reporting.
+/// Whether an error is about an input or an output device.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum DeviceDirection {
+    /// A microphone or another capture device.
     Input,
+    /// A speaker or another playback device.
     Output,
 }
 

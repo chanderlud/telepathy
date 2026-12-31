@@ -113,6 +113,46 @@ jobs:
       - name: Lint with flutter analyze
         run: flutter analyze --fatal-infos --fatal-warnings
 
+  # Other apps build telepathy-audio from crates.io, without the workspace's patches.
+  check_audio_crate:
+    needs: select_jobs
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'check_audio_crate') }}
+    runs-on: ubuntu-latest
+    name: Check Audio Crate
+    timeout-minutes: 20
+    env:
+      # The web build needs nightly, and docs.rs uses it. Keep this in sync with
+      # web/build_web.sh.
+      DOCS_TOOLCHAIN: nightly-2026-11-29
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Linux Prerequisites
+        run: bash .github/scripts/install_rust_deps.sh libasound2-dev
+
+      - name: Setup Rust
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
+          cache: true
+          cache-workspaces: rust
+
+      - name: Build the package
+        run: cargo package --locked --manifest-path rust/Cargo.toml --package telepathy-audio
+
+      # nextest does not run documentation tests.
+      - name: Test the documentation
+        run: cargo test --locked --manifest-path rust/Cargo.toml --package telepathy-audio --doc
+
+      - name: Build the documentation
+        env:
+          RUSTDOCFLAGS: --cfg docsrs -D warnings
+        run: |
+          rustup toolchain install "$DOCS_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+          cargo "+$DOCS_TOOLCHAIN" doc --locked --manifest-path rust/Cargo.toml --package telepathy-audio \
+            --no-deps --target x86_64-unknown-linux-gnu --target wasm32-unknown-unknown
+
   check_frb_bindings:
     needs: select_jobs
     if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'check_frb_bindings') }}

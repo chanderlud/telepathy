@@ -4,45 +4,73 @@ use std::fmt;
 
 /// Errors raised by device enumeration, selection, and stream construction.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum DeviceError {
+    /// No device has this ID, for example because it was unplugged.
     DeviceNotFound {
+        /// The kind of device that was requested.
         direction: DeviceDirection,
+        /// The ID that was requested.
         id: String,
     },
+    /// The system has no default device.
     NoDefaultDevice {
+        /// The kind of device that was requested.
         direction: DeviceDirection,
     },
+    /// The input devices could not be listed.
     EnumerateInput(cpal::Error),
+    /// The output devices could not be listed.
     EnumerateOutput(cpal::Error),
+    /// The ID is not in cpal's format.
     InvalidDeviceId {
+        /// The kind of device that was requested.
         direction: DeviceDirection,
+        /// The ID that was requested.
         id: String,
+        /// Why cpal refused the ID.
         parse: cpal::Error,
     },
     /// The device's default stream config uses a sample format this crate cannot handle.
     UnsupportedSampleFormat {
+        /// The kind of device.
         direction: DeviceDirection,
+        /// The device's default format.
         sample_format: SampleFormat,
     },
+    /// The device did not report its default stream config.
     DefaultConfig {
+        /// The kind of device.
         direction: DeviceDirection,
+        /// The error from cpal.
         source: cpal::Error,
     },
+    /// The input stream could not be opened.
     BuildInputStream {
+        /// The config that the stream was opened with.
         config: Option<StreamConfig>,
+        /// The error from cpal.
         source: cpal::Error,
     },
+    /// The output stream could not be opened.
     BuildOutputStream {
+        /// The config that the stream was opened with.
         config: Option<StreamConfig>,
+        /// The error from cpal.
         source: cpal::Error,
     },
+    /// The stream was opened but did not start.
     StreamPlay {
+        /// The kind of device.
         direction: DeviceDirection,
+        /// The error from cpal.
         source: cpal::Error,
     },
     /// Catch-all for CPAL failures that don't fit the contextual variants above.
     Other {
+        /// What failed, for the message.
         operation: &'static str,
+        /// The error from cpal.
         source: cpal::Error,
     },
     /// No output device was available for an audio playback operation.

@@ -182,11 +182,13 @@ impl WebAudioWrapper {
         })
     }
 
+    /// Starts capture in a browser that opened the audio context suspended.
+    /// [`AudioInputBuilder::build`](crate::io::AudioInputBuilder::build) calls this.
     pub fn resume(&self) {
         _ = self.audio_ctx.0.resume();
     }
 
-    pub fn get_input(&mut self) -> RingBufferInput {
+    pub(crate) fn get_input(&mut self) -> RingBufferInput {
         RingBufferInput::new(
             self.consumer.take().expect("consumer already consumed"),
             self.notify.clone(),

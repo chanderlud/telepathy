@@ -61,7 +61,8 @@ impl AudioFrameSource for DecodedFrameSource {
     }
 }
 
-/// Encodes a WAV file as SEA, with all channels averaged into one.
+/// Encodes a WAV file as SEA, with all channels averaged into one. `residual_bits` goes
+/// from 1.0 to 8.0, and higher values give better quality and a larger file.
 pub async fn wav_to_sea(bytes: Vec<u8>, residual_bits: f32) -> Result<Vec<u8>, Error> {
     let spec = AudioHeader::try_from(&bytes[..])?;
     let channels = spec.format.channels();

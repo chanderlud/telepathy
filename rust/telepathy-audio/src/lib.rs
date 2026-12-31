@@ -1,23 +1,23 @@
-//! Real-time audio capture, processing and playback.
-//!
-//! [`io`] builds input and output streams, [`player`] plays files and [`devices`]
-//! lists devices. The README has examples and the setup that the web needs.
+#![doc = include_str!("../README.md")]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod devices;
 pub mod error;
 pub mod io;
 pub mod player;
+pub mod sea;
 
 #[doc(hidden)]
 pub mod dsp;
 #[doc(hidden)]
 pub mod processor;
-#[doc(hidden)]
-pub mod sea;
 
 mod format;
 mod platform;
 
+pub use atomic_float::AtomicF32;
+pub use bytes::{Bytes, BytesMut};
+pub use cpal;
 pub use cpal::{Error as CpalError, ErrorKind as CpalErrorKind};
 pub use error::{
     AudioFileError, ChannelError, ConfigError, Error, ProcessingError, StreamError, TaskError,

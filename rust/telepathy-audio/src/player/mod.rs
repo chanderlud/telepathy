@@ -1,14 +1,19 @@
-//! Playback of WAV and SEA files.
+//! Playback of WAV and SEA files, and conversion between them.
+//!
+//! WAV files can have 8, 16 or 32-bit integer samples, or 32 or 64-bit float samples.
+//! Native builds need a Tokio runtime.
 //!
 //! ```rust,no_run
 //! use telepathy_audio::player::AudioPlayer;
 //!
-//! async fn play_sound() {
-//!     let player = AudioPlayer::new(-6.0);
-//!     let bytes = std::fs::read("sound.wav").unwrap();
-//!     let handle = player.play(bytes).await.unwrap();
-//!     handle.cancel();
-//! }
+//! # async fn play_sound() -> Result<(), Box<dyn std::error::Error>> {
+//! let player = AudioPlayer::new(-6.0);
+//! let sound = player.play(std::fs::read("sound.wav")?).await?;
+//!
+//! // The sound plays to its end unless you cancel it.
+//! sound.cancel();
+//! # Ok(())
+//! # }
 //! ```
 
 mod playback;
@@ -37,7 +42,7 @@ use tracing::{debug, warn};
 #[cfg(target_family = "wasm")]
 use wasm_bindgen_futures::spawn_local;
 
-/// Plays WAV and SEA files.
+/// Plays WAV and SEA files. Several sounds can play at once.
 pub struct AudioPlayer {
     output_volume: Arc<AtomicF32>,
     output_device: Arc<Mutex<Option<DeviceId>>>,
@@ -133,11 +138,13 @@ impl AudioPlayer {
         }
     }
 
-    /// `None` selects the default device.
+    /// Selects the device for sounds that start later. `None` selects the default device,
+    /// which also plays when the selected one is gone.
     pub async fn set_output_device(&self, device_id: Option<DeviceId>) {
         *self.output_device.lock().await = device_id;
     }
 
+    /// Returns the cpal host, for example to look up a `DeviceId`.
     pub fn host(&self) -> Arc<Host> {
         self.host.clone_inner()
     }

@@ -1,13 +1,15 @@
 //! [`AudioDataSink`] and [`AudioDataSource`] for `std::sync::mpsc` channels.
 
-use crate::io::traits::{AudioDataSink, AudioDataSource, ClosedOrFailed};
+use crate::io::{AudioDataSink, AudioDataSource, ClosedOrFailed};
 use bytes::Bytes;
 use std::sync::mpsc;
 
+/// Sends the frames of an input stream to a channel.
 #[derive(Clone)]
 pub struct MpscSink(mpsc::Sender<Bytes>);
 
 impl MpscSink {
+    /// Frames queue in the channel without a limit if the receiver falls behind.
     pub fn new(sender: mpsc::Sender<Bytes>) -> Self {
         Self(sender)
     }
@@ -19,9 +21,11 @@ impl AudioDataSink for MpscSink {
     }
 }
 
+/// Plays the frames that arrive on a channel.
 pub struct MpscSource(mpsc::Receiver<Bytes>);
 
 impl MpscSource {
+    /// The output stream's processor ends once every sender is dropped.
     pub fn new(receiver: mpsc::Receiver<Bytes>) -> Self {
         Self(receiver)
     }

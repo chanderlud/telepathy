@@ -18,12 +18,14 @@ use nnnoiseless::FRAME_SIZE;
 /// the maximum size in bytes of an audio frame
 pub const NETWORK_FRAME: usize = FRAME_SIZE * size_of::<i16>();
 
+/// The captured samples of an input device.
 pub trait AudioInput {
     /// Writes the samples that are available to `dst` and returns how many. It blocks
     /// until there is at least one, so zero means the end of the stream.
     fn read_into(&mut self, dst: &mut [f32]) -> Result<usize, Error>;
 }
 
+/// The playback buffer of an output device.
 pub trait AudioOutput {
     /// Returns true if pushing more audio would overflow / backlog too much.
     fn is_full(&self) -> bool;

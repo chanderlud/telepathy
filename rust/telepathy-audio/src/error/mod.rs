@@ -1,4 +1,4 @@
-//! Error types for audio operations.
+//! The errors of this crate. [`Error`] wraps the others.
 
 mod audio_file;
 mod channel;
@@ -23,16 +23,25 @@ pub use wasm::{SpawnFailureReason, WasmError};
 use crate::devices::DeviceError;
 use crate::sea::codec::SeaError;
 
-/// Comprehensive error type for audio operations.
+/// Any failure of this crate.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
+    /// A device could not be found, listed or opened.
     Device(DeviceError),
+    /// The player's output stream could not be opened or started.
     Stream(StreamError),
+    /// Resampling, encoding or decoding failed.
     Processing(ProcessingError),
+    /// Audio could not be passed between threads.
     Channel(ChannelError),
+    /// A builder is missing a required setting.
     Config(ConfigError),
+    /// A background task ended early.
     Task(TaskError),
+    /// A WAV or SEA file cannot be used.
     AudioFile(AudioFileError),
+    /// The browser refused an operation.
     #[cfg(target_family = "wasm")]
     Wasm(WasmError),
 }

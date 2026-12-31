@@ -1,16 +1,3 @@
-//! Audio capture.
-//!
-//! ```rust,no_run
-//! use telepathy_audio::devices::CpalAudioHost;
-//! use telepathy_audio::io::AudioInputBuilder;
-//!
-//! let host = CpalAudioHost::new();
-//! let input = AudioInputBuilder::new()
-//!     .callback(|data| println!("Received {} bytes", data.len()))
-//!     .build(&host)
-//!     .unwrap();
-//! ```
-
 use crate::devices::AudioHost;
 use crate::error::{ConfigError, Error};
 use crate::io::StreamErrorCallback;
@@ -59,7 +46,19 @@ impl Default for AudioInputConfig {
     }
 }
 
-/// Configures and starts an input stream.
+/// Configures and starts an input stream, which captures the first channel of a device.
+///
+/// ```rust,no_run
+/// use telepathy_audio::devices::CpalAudioHost;
+/// use telepathy_audio::io::AudioInputBuilder;
+///
+/// # fn main() -> Result<(), telepathy_audio::Error> {
+/// let input = AudioInputBuilder::new()
+///     .callback(|frame| println!("Received {} bytes", frame.len()))
+///     .build(&CpalAudioHost::new())?;
+/// # Ok(())
+/// # }
+/// ```
 pub struct AudioInputBuilder<S>
 where
     S: AudioDataSink,
@@ -76,6 +75,8 @@ where
 }
 
 impl AudioInputBuilder<Box<dyn Fn(Bytes) + Send + 'static>> {
+    /// Starts from the default device at its own sample rate, without noise suppression or
+    /// encoding.
     pub fn new() -> Self {
         AudioInputBuilder {
             config: AudioInputConfig::default(),
@@ -101,13 +102,15 @@ impl<S> AudioInputBuilder<S>
 where
     S: AudioDataSink,
 {
+    /// Selects a device by its [`AudioDeviceInfo::id`](crate::devices::AudioDeviceInfo::id).
     /// `None` selects the default input device.
     pub fn device(mut self, device_id: Option<String>) -> Self {
         self.config.device_id = device_id;
         self
     }
 
-    /// Enables noise suppression, which always outputs 48 kHz.
+    /// Enables noise suppression, which always outputs 48 kHz. `RnnModel::default()` is
+    /// the built-in model.
     pub fn denoise(mut self, model: RnnModel) -> Self {
         self.config.output_sample_rate = None;
         self.config.denoise_model = Some(model);
@@ -155,7 +158,7 @@ where
     }
 
     /// Encodes the frames. `residual_bits` goes from 1.0 to 8.0, and higher
-    /// values give better quality and larger frames.
+    /// values give better quality and larger frames. CBR ignores the fraction.
     pub fn codec(mut self, mode: CodecBitrateMode, residual_bits: f32) -> Self {
         self.config.codec_enabled = true;
         self.config.codec_mode = mode;
@@ -166,7 +169,7 @@ where
     /// Sets the VBR encoder effort, from 0 (the default) to [`MAX_VBR_EFFORT`].
     /// Higher values take more encode time for better quality at the same
     /// bitrate, and
-    /// [`RECOMMENDED_VBR_EFFORT`](crate::sea::encoder::RECOMMENDED_VBR_EFFORT)
+    /// [`RECOMMENDED_VBR_EFFORT`](crate::sea::RECOMMENDED_VBR_EFFORT)
     /// suits live calls. Decoders need no matching setting.
     pub fn codec_vbr_effort(mut self, effort: u8) -> Self {
         self.config.codec_vbr_effort = effort.min(MAX_VBR_EFFORT);
@@ -193,8 +196,8 @@ where
         self
     }
 
-    /// Sets the output sample rate in Hz. It has no effect with noise
-    /// suppression, which needs 48 kHz.
+    /// Sets the sample rate of the frames in Hz. The default is the device's rate. It has
+    /// no effect with noise suppression, which needs 48 kHz.
     pub fn output_sample_rate(mut self, sample_rate: u32) -> Self {
         if self.config.denoise_model.is_none() {
             self.config.output_sample_rate = Some(sample_rate);
@@ -368,12 +371,12 @@ pub struct AudioInputHandle<S> {
     _processor_handle: Option<JoinHandle<()>>,
 }
 
-/// Codec bit rate mode for input encoding.
+/// How the encoder spends its bits. All frames of a stream keep one size in both modes.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum CodecBitrateMode {
-    /// Constant bit rate encoding.
+    /// Gives every sample the same number of bits, which takes the least time to encode.
     #[default]
     Cbr,
-    /// Variable bit rate encoding.
+    /// Gives more bits to the parts of a frame that need them.
     Vbr,
 }

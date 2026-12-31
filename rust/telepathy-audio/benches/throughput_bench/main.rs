@@ -14,7 +14,7 @@ use std::hint::black_box;
 use std::thread;
 use std::time::Duration;
 use telepathy_audio::FRAME_SIZE;
-use telepathy_audio::io::traits::ClosedOrFailed;
+use telepathy_audio::io::ClosedOrFailed;
 use telepathy_audio::io::{AudioDataSink, AudioDataSource};
 use telepathy_audio::processor::NETWORK_FRAME;
 use telepathy_audio::processor::{InputProcessorState, OutputProcessorState};

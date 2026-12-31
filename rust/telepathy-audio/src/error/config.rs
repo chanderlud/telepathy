@@ -1,5 +1,6 @@
 /// Failures raised by invalid builder configuration.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ConfigError {
     /// An input builder has no data sink set via `callback()` or `sink()`.
     MissingDataSink,

@@ -13,7 +13,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use telepathy_audio::FRAME_SIZE;
 use telepathy_audio::adapters::MpscSource;
-use telepathy_audio::io::traits::{AudioDataSource, ClosedOrFailed};
+use telepathy_audio::io::{AudioDataSource, ClosedOrFailed};
 use telepathy_audio::processor::{OutputProcessorState, output_processor};
 use telepathy_audio::sea::codec::file::SeaFileHeader;
 use telepathy_audio::sea::decoder::SeaDecoder;

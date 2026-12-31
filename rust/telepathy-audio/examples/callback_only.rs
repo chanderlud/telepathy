@@ -1,17 +1,20 @@
+//! Passes each captured frame to a callback.
+//!
+//! ```sh
+//! cargo run --example callback_only
+//! ```
+
 use telepathy_audio::devices::CpalAudioHost;
 use telepathy_audio::io::AudioInputBuilder;
 
-fn main() -> Result<(), telepathy_audio::Error> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let host = CpalAudioHost::new();
 
     let _input = AudioInputBuilder::new()
-        .volume(1.0)
-        .callback(|data| {
-            // Process/transmit encoded or raw audio, depending on builder config.
-            println!("received {} bytes", data.as_ref().len());
-        })
+        .callback(|frame| println!("Received {} bytes", frame.len()))
         .build(&host)?;
 
-    std::thread::park();
+    println!("Press Enter to stop.");
+    std::io::stdin().read_line(&mut String::new())?;
     Ok(())
 }

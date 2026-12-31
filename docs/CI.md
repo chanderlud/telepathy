@@ -13,6 +13,7 @@ its output before starting. The same job checks the size of files and folders wi
 | Pull request labelled `skip ci` | None |
 | Push to `master` | Every job |
 | `v*` tag | Every job except the launch checks, which need debug builds |
+| `telepathy-audio-v*` tag | None. It [publishes the audio crate](AUDIO-CRATE.md) |
 | Manual run of the `CI` workflow | Every job |
 
 A pull request is compared as a whole on every push, so a cancelled or failed
@@ -96,6 +97,7 @@ deployments under its [retention limits](https://developers.cloudflare.com/pages
 | Changed files | Jobs |
 | --- | --- |
 | Markdown, `docs/`, `.agents/`, `scripts/` | None |
+| `rust/telepathy-audio/README.md` | Audio crate check, because the crate's documentation includes it |
 | `lib/`, fonts, icons | Flutter lint and tests, all app builds, launch checks, browser tests |
 | `rust_builder/` | The same, and the Linux ARM64 build |
 | `pubspec.*`, generated bindings | The same, and the bindings check |

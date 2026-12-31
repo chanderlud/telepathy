@@ -2,7 +2,7 @@
 
 use bytes::Bytes;
 use telepathy_audio::FRAME_SIZE;
-use telepathy_audio::io::{AudioDataSink, AudioDataSource, traits::ClosedOrFailed};
+use telepathy_audio::io::{AudioDataSink, AudioDataSource, ClosedOrFailed};
 
 pub(super) struct KanalSink {
     sender: kanal::Sender<Bytes>,

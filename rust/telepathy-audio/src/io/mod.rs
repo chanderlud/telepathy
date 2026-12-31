@@ -1,14 +1,19 @@
-//! Audio capture and playback streams.
+//! Capture and playback streams.
+//!
+//! [`AudioInputBuilder`] sends processed microphone frames to an [`AudioDataSink`], and
+//! [`AudioOutputBuilder`] plays the frames of an [`AudioDataSource`]. Every raw frame is
+//! [`FRAME_SIZE`](crate::FRAME_SIZE) mono samples as native-endian `i16` bytes.
 
 pub mod adapters;
-pub mod input;
-pub mod output;
-pub mod traits;
+mod input;
+mod output;
+mod traits;
 
 pub use input::{AudioInputBuilder, AudioInputHandle, CodecBitrateMode};
 pub use output::{AudioOutputBuilder, AudioOutputHandle};
-pub use traits::{AudioDataSink, AudioDataSource};
+pub use traits::{AudioDataSink, AudioDataSource, ClosedOrFailed};
 
+/// Receives the errors that a device reports while its stream runs.
 pub type StreamErrorCallback = Box<dyn FnMut(cpal::Error) + Send + 'static>;
 
 /// Told how a stream's processor thread ended, including by a panic. A web

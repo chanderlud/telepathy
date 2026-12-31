@@ -12,12 +12,19 @@ pub(super) const SEAC_MAGIC: u32 = u32::from_be_bytes(*b"seac"); // 0x73 0x65 0x
 
 const DEFAULT_SCALE_FACTOR_FRAMES: usize = 20;
 
+/// Describes the frames of a SEA file or stream.
 #[derive(Debug, Clone)]
 pub struct SeaFileHeader {
+    /// Always 1.
     pub version: u8,
+    /// Number of interleaved channels.
     pub channels: u8,
+    /// Size of an encoded frame in bytes.
     pub chunk_size: u16,
+    /// Samples per channel in a frame. Times `channels`, this must be
+    /// [`FRAME_SIZE`](crate::FRAME_SIZE).
     pub frames_per_chunk: u16,
+    /// Sample rate in Hz.
     pub sample_rate: u32,
 }
 
@@ -39,6 +46,7 @@ impl SeaFileHeader {
         Ok(())
     }
 
+    /// Reads the 14-byte header at the start of a SEA file.
     pub fn from_frame(frame: &[u8]) -> Result<Self, SeaError> {
         if frame.len() < 14 {
             return Err(SeaError::InvalidFile);
@@ -73,6 +81,7 @@ impl SeaFileHeader {
         AudioFormat::new(self.channels.into(), self.sample_rate).map_err(|_| SeaError::InvalidFile)
     }
 
+    /// Returns the bytes that start a SEA file. The encoded frames follow them.
     pub fn serialize(&self) -> [u8; 14] {
         let mut output = [0u8; 14];
         output[0..4].copy_from_slice(&SEAC_MAGIC.to_be_bytes());
