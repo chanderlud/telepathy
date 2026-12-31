@@ -20,7 +20,7 @@ use tokio::time::{Instant, sleep, timeout};
 
 /// How long any step may take once its trigger happened.
 const BOUND: Duration = Duration::from_secs(10);
-/// `MAX_INCOMING_HANDSHAKES` in `iteration.rs`.
+/// `MAX_INCOMING_HANDSHAKES` in `runtime/manager/iteration/mod.rs`.
 const MAX_INCOMING_HANDSHAKES: usize = 64;
 
 type Host = MockAudioHost<MockAudioInput, MockAudioOutput>;

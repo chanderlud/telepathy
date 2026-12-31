@@ -1,5 +1,5 @@
 use super::coordinator::recording;
-use super::display;
+use crate::engine::tests::display;
 use crate::engine::video::call::prepare_video_start;
 use crate::types::{VideoStartOutcome, VideoUnavailable};
 use std::time::Duration;

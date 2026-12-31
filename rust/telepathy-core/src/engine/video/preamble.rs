@@ -68,7 +68,7 @@ pub(crate) fn decode_preamble(bytes: &[u8]) -> Result<VideoPreamble, VideoProtoc
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::video::call::tests::display;
+    use crate::engine::tests::display;
 
     #[test]
     fn preamble_round_trip_preserves_identity_and_descriptor() {

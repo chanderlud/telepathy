@@ -3,27 +3,37 @@
 mod backlog;
 mod chat_backlog;
 mod dispatcher;
-mod handler;
 
 pub(crate) use chat_backlog::ChatBacklog;
-pub use handler::{EventAnswer, EventError, EventHandler};
 
 use crate::engine::call::slot::CallId;
 use crate::engine::runtime::spawn_task;
 use crate::types::{
-    CallState, ChatFile, ChatMessage, IncomingCall, ManagerState, ReceivedChat, SessionStatus,
-    Statistics, VideoLifecycleEvent,
+    CallState, ChatFile, ChatMessage, CoreEvent, IncomingCall, ManagerState, ReceivedChat,
+    SessionStatus, Statistics, VideoLifecycleEvent,
 };
 use backlog::Subject;
 use chat_backlog::ChatCharge;
 use dispatcher::{Dispatch, Dispatcher, Message, dispatch};
 use iroh::PublicKey;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
+
+/// Why a frontend handler failed. It costs the one event it was called for.
+pub type EventError = Box<dyn std::error::Error + Send + Sync>;
+
+/// The frontend's answer to one event: the future completes once the event
+/// was handled. A prompt the frontend could not show is declined by the core.
+pub type EventAnswer = Pin<Box<dyn Future<Output = Result<(), EventError>> + Send>>;
+
+/// Delivers one event to the frontend. Called in emission order from one task.
+pub type EventHandler = Arc<dyn Fn(CoreEvent) -> EventAnswer + Send + Sync>;
 
 /// One observation for the frontend.
 #[derive(Debug)]

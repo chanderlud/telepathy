@@ -1,6 +1,6 @@
 use super::{OfferAdmission, VideoLaunch, VideoSessions, VideoWorkerStartup};
 use crate::engine::session::SessionState;
-use crate::engine::video::call::tests::display;
+use crate::engine::tests::display;
 use crate::engine::video::{
     MAX_VIDEO_DIMENSION, VideoLifecycleEvent, VideoMessage, VideoPhase, VideoRole, VideoSessionId,
     VideoTerminalReason,

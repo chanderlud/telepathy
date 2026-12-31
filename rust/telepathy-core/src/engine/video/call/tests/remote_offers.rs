@@ -1,6 +1,6 @@
 use super::coordinator::{Coordinator, admit, idle_port, start};
-use super::display;
 use crate::engine::frontend_events::FrontendEvents;
+use crate::engine::tests::display;
 use crate::engine::video::call::{CallVideo, session_video};
 use crate::engine::video::platform::{Decoder, PlaybackConfig};
 use crate::engine::video::{

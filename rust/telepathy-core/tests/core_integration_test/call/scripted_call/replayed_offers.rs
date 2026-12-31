@@ -9,7 +9,7 @@ use telepathy_core::engine::call::slot::CallSlotState;
 use tokio::time::Instant;
 
 /// Offers the callee remembers per peer (`INCOMING_OFFERS_PER_PEER` in
-/// `directory/continuity.rs`).
+/// `directory/offers/incoming.rs`).
 const OFFERS_REMEMBERED_PER_PEER: u64 = 16;
 
 #[tokio::test(flavor = "multi_thread")]

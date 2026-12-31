@@ -215,7 +215,7 @@ class Harness {
     stateController.setStatus('Active');
   }
 
-  /// Pass the navigator key from 'package:telepathy/app.dart' when the test
+  /// Pass the navigator key from 'package:telepathy/app/app.dart' when the test
   /// needs the dialogs that code opens through it.
   Widget buildApp({GlobalKey<NavigatorState>? navigatorKey}) {
     return buildInShell(

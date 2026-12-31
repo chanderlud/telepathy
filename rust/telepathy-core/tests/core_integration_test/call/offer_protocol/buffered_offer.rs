@@ -25,7 +25,7 @@ async fn offer_protocol_withdrawn_offer_buffered_on_a_candidate_never_prompts() 
 /// the candidate still knows that the offer it buffered is withdrawn.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_withdrawn_offer_buffered_on_a_candidate_never_prompts_once_it_is_forgotten() {
-    /// `INCOMING_OFFERS_PER_PEER` in `directory/continuity.rs`.
+    /// `INCOMING_OFFERS_PER_PEER` in `directory/offers/incoming.rs`.
     const OFFERS_REMEMBERED: u64 = 16;
     withdrawn_offer_buffered_on_a_candidate(OFFERS_REMEMBERED).await;
 }

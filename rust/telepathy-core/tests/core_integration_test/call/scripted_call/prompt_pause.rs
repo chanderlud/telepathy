@@ -7,7 +7,7 @@ use telepathy_core::engine::call::slot::CallSlotState;
 use tokio::time::{Instant, sleep};
 
 /// How long the callee pauses a contact's prompts after the first decline
-/// (`FIRST_PAUSE_MS` in `directory/prompt_limit.rs`), and a little more.
+/// (`FIRST_PAUSE_MS` in `directory/offers/prompt_limit.rs`), and a little more.
 const FIRST_PROMPT_PAUSE: Duration = Duration::from_millis(2_200);
 
 #[tokio::test(flavor = "multi_thread")]

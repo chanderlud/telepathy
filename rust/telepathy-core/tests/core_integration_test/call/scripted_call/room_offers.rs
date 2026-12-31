@@ -8,7 +8,7 @@ use std::time::Duration;
 use telepathy_core::engine::call::slot::CallSlotState;
 use tokio::time::{Instant, sleep};
 
-/// Size of an audio keepalive (`KEEP_ALIVE_PACKET_SIZE` in `media/connections.rs`).
+/// Size of an audio keepalive (`KEEP_ALIVE_PACKET_SIZE` in `media/connections/packet.rs`).
 const KEEP_ALIVE_PACKET_SIZE: usize = 5;
 
 /// The peer's offer for a room.

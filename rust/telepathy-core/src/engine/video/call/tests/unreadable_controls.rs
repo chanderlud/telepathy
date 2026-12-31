@@ -1,5 +1,5 @@
 use super::coordinator::{Coordinator, admit, idle_port, newer_envelope, terminal};
-use super::display;
+use crate::engine::tests::display;
 use crate::engine::video::call::CallVideo;
 use crate::engine::video::{
     VIDEO_NEGOTIATION_TIMEOUT, VideoControl, VideoEnvelope, VideoRejectReason,

@@ -3,6 +3,7 @@ use super::recording_config;
 use crate::engine::video::platform::desktop_ffmpeg::capture::capture;
 #[cfg(target_os = "linux")]
 use crate::engine::video::platform::desktop_ffmpeg::capture::run_sender;
+#[cfg(unix)]
 use crate::engine::video::platform::desktop_ffmpeg::process::{command, finish};
 
 #[cfg(target_os = "linux")]

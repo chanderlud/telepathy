@@ -319,7 +319,7 @@ async fn a_crossing_offer_withdrawn_before_the_held_answer_leaves_the_users_call
 /// forgotten the one that it is about to answer.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_withdrawn_crossing_offer_is_not_answered_once_it_is_forgotten() {
-    /// `INCOMING_OFFERS_PER_PEER` in `directory/continuity.rs`.
+    /// `INCOMING_OFFERS_PER_PEER` in `directory/offers/incoming.rs`.
     const OFFERS_REMEMBERED: u64 = 16;
     crossing_offer_withdrawn_before_the_held_answer(OFFERS_REMEMBERED).await;
 }

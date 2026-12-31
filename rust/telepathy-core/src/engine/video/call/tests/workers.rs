@@ -1,12 +1,14 @@
 use super::coordinator::{Coordinator, admit, idle_port, start, terminal};
-use super::display;
 use crate::engine::call::port::VideoCommand;
+use crate::engine::tests::display;
 use crate::engine::video::call::{CallVideo, VideoAction};
 use crate::engine::video::{
     VIDEO_NEGOTIATION_TIMEOUT, VideoCodec, VideoControl, VideoEnvelope, VideoMediaDescriptor,
     VideoPreamble, VideoRejectReason,
 };
-use crate::types::{VideoPhase, VideoSessionId, VideoStopOutcome, VideoTerminalReason};
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+use crate::types::VideoPhase;
+use crate::types::{VideoSessionId, VideoStopOutcome, VideoTerminalReason};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::select;

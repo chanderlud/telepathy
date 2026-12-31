@@ -149,7 +149,7 @@ impl UnreadableVideoControl {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::video::call::tests::display;
+    use crate::engine::tests::display;
 
     #[test]
     fn envelopes_round_trip_every_control() {

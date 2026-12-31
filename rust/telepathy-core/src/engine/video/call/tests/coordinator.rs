@@ -1,13 +1,10 @@
 use crate::engine::call::port::{CALL_VIDEO_CAPACITY, VideoCommand};
 use crate::engine::session::messages::ProtocolMessage;
 use crate::engine::session::{ControlWriter, SessionState, control_codec, read_message};
-use crate::engine::tests::iroh_pair;
+use crate::engine::tests::{display, iroh_pair};
 use crate::engine::video::call::CallVideo;
 use crate::engine::video::platform::{Decoder, Device, Encoder, PlaybackConfig};
-use crate::engine::video::{
-    VIDEO_PROTOCOL_REVISION, VideoCodec, VideoControl, VideoEnvelope, VideoMediaDescriptor,
-    VideoSessions,
-};
+use crate::engine::video::{VIDEO_PROTOCOL_REVISION, VideoControl, VideoEnvelope, VideoSessions};
 use crate::types::{
     RecordingConfig, ScreenshareConfig, VideoLifecycleEvent, VideoPhase, VideoSessionId,
     VideoStartOutcome,
@@ -86,10 +83,6 @@ impl Coordinator {
         self.client.close().await;
         self.server.close().await;
     }
-}
-
-pub(in crate::engine) fn display(width: u32, height: u32) -> VideoMediaDescriptor {
-    VideoMediaDescriptor::display(VideoCodec::H264, width, height)
 }
 
 pub(super) fn recording() -> RecordingConfig {

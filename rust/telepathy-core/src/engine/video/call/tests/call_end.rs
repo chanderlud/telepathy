@@ -1,6 +1,6 @@
 use super::coordinator::{Coordinator, admit, idle_port, recording, start, terminal};
-use super::display;
 use crate::engine::call::port::{CALL_VIDEO_CAPACITY, VideoCommand};
+use crate::engine::tests::display;
 use crate::engine::video::call::CallVideo;
 use crate::engine::video::{VIDEO_NEGOTIATION_TIMEOUT, VideoControl, VideoEnvelope};
 use crate::types::{
