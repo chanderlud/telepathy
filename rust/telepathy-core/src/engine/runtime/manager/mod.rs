@@ -1,0 +1,280 @@
+//! Handle-scoped manager startup, revision waits and endpoint supervision.
+mod iteration;
+
+use super::{
+    JoinHandle, ReadyRuntime, RuntimeIntent, RuntimeReadiness, RuntimeSnapshot,
+    retry::manager_retry_delay_ms, spawn_task,
+};
+use crate::engine::call::slot::CallSlot;
+use crate::engine::directory::CurrentDirectory;
+use crate::engine::frontend_events::FrontendEvents;
+use crate::engine::runtime::intent::RecordedStart;
+use crate::engine::session::Sessions;
+use crate::engine::{Result, call::slot::CallSlotState, error::ErrorKind};
+use crate::types::{Contact, ManagerState};
+use iteration::Iteration;
+use std::sync::Arc;
+use std::time::Duration;
+use telepathy_audio::devices::AudioHost;
+use tokio::select;
+use tokio::sync::Mutex;
+#[cfg(not(target_family = "wasm"))]
+use tokio::time::{Instant, sleep_until};
+use tracing::{Instrument, Span, error, field, info, instrument};
+use uuid::Uuid;
+#[cfg(target_family = "wasm")]
+use wasmtimer::std::Instant;
+#[cfg(target_family = "wasm")]
+use wasmtimer::tokio::sleep_until;
+
+const START_QUEUE_CAPACITY: usize = 8;
+
+#[derive(Default)]
+pub(crate) struct ManagerHandle {
+    task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl ManagerHandle {
+    #[instrument(name = "manager.spawn", skip_all)]
+    pub(crate) async fn start<H>(&self, sessions: &Sessions<H>, directories: &Arc<CurrentDirectory>)
+    where
+        H: AudioHost + Send + Sync + Clone + 'static,
+    {
+        // Both early returns come before the task lock, which `join` holds
+        // while it waits for the manager to exit.
+        if sessions.runtime.stop_manager.is_cancelled() || !sessions.runtime.mark_manager_started()
+        {
+            return;
+        }
+        *self.task.lock().await = Some(spawn_task(
+            Manager {
+                sessions: sessions.clone(),
+                directories: Arc::clone(directories),
+                states: sessions.events.clone(),
+            }
+            .run()
+            .in_current_span(),
+        ));
+    }
+
+    pub(crate) async fn start_and_wait<H>(
+        &self,
+        sessions: &Sessions<H>,
+        directories: &Arc<CurrentDirectory>,
+    ) -> Result<()>
+    where
+        H: AudioHost + Send + Sync + Clone + 'static,
+    {
+        self.start(sessions, directories).await;
+        sessions
+            .runtime
+            .await_runtime_applied(None, None)
+            .await
+            .map(drop)
+    }
+
+    pub(crate) async fn join(&self) {
+        // Keep the task registered even if this waiter is dropped mid-join.
+        let mut task = self.task.lock().await;
+        if let Some(handle) = task.as_mut() {
+            if let Err(error) = handle.await {
+                error!(event = "manager_join_failed", error = %error);
+            }
+            *task = None;
+        }
+    }
+
+    pub(crate) async fn start_session(
+        &self,
+        runtime: &Arc<RuntimeIntent>,
+        contact: &Contact,
+    ) -> Result<()> {
+        runtime.require_manager_started()?;
+        let RecordedStart {
+            revision,
+            peer_token,
+            superseded,
+            ready,
+        } = runtime.record_start(contact).await?;
+        let ReadyRuntime { queue, directory } = match ready {
+            Some(ready) => ready,
+            None => match runtime.await_runtime_applied(Some(revision), None).await? {
+                RuntimeReadiness::Ready(ready) => ready,
+                RuntimeReadiness::Cancelled => {
+                    unreachable!("session starts have no operation token")
+                }
+            },
+        };
+
+        let submit = async {
+            let (_gate, permit) = loop {
+                let permit = queue
+                    .clone()
+                    .reserve_owned()
+                    .await
+                    .map_err(|_| ErrorKind::RuntimeNotReady)?;
+                if let Ok(gate) = runtime.identity_session_gate.try_lock() {
+                    break (gate, permit);
+                }
+                // Never hold capacity while waiting for a prepared switch. At the front
+                // of the gate queue, use available space at once so that concurrent
+                // waiters don't keep overtaking.
+                drop(permit);
+                let gate = runtime.identity_session_gate.lock().await;
+                if let Ok(permit) = queue.clone().try_reserve_owned() {
+                    break (gate, permit);
+                }
+            };
+            directory
+                .submit_start(
+                    Arc::clone(runtime),
+                    revision,
+                    peer_token,
+                    queue.clone(),
+                    permit,
+                    contact.peer_id,
+                )
+                .await
+        };
+        select! {
+            biased;
+            _ = superseded.cancelled() => Err(ErrorKind::RuntimeSuperseded.into()),
+            _ = runtime.stop_manager.cancelled() => Err(ErrorKind::RuntimeNotReady.into()),
+            _ = queue.closed() => Err(ErrorKind::RuntimeNotReady.into()),
+            result = submit => result,
+        }
+    }
+}
+
+/// A restart the manager was asked for. It goes on whether or not anyone waits for it.
+pub struct ManagerRestart {
+    runtime: Arc<RuntimeIntent>,
+    revision: u64,
+}
+
+impl ManagerRestart {
+    /// Replaces the runtime, or refuses without changing anything.
+    pub(crate) fn begin(runtime: &Arc<RuntimeIntent>, call_slot: &CallSlot) -> Result<Self> {
+        runtime.require_manager_started()?;
+        if call_slot.current() != CallSlotState::Idle {
+            return Err(ErrorKind::ManagerRestartDuringCall.into());
+        }
+        Ok(Self {
+            runtime: Arc::clone(runtime),
+            revision: runtime.restart_desired_runtime_infallible(),
+        })
+    }
+
+    /// Waits until the new runtime runs. After an error the manager keeps trying, unless
+    /// another change replaced this one or the manager stopped.
+    pub async fn applied(self) -> Result<()> {
+        self.runtime
+            .await_runtime_applied(Some(self.revision), None)
+            .await
+            .map(drop)
+    }
+}
+
+/// Supervises successive endpoint lifetimes. Only the supervisor survives a retry.
+struct Manager<H>
+where
+    H: AudioHost + Send + Sync + Clone + 'static,
+{
+    sessions: Sessions<H>,
+    /// Where public operations find this manager's live iteration directory.
+    directories: Arc<CurrentDirectory>,
+    states: FrontendEvents,
+}
+
+impl<H> Manager<H>
+where
+    H: AudioHost + Send + Sync + Clone + 'static,
+{
+    async fn run(self) {
+        let mut retries = 0;
+        loop {
+            if self.sessions.runtime.stop_manager.is_cancelled() {
+                break;
+            }
+
+            let last_launch = Instant::now();
+            let runtime = match self.sessions.runtime.desired_runtime() {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    error!(event = "desired_runtime_read_failed", error = %error);
+                    break;
+                }
+            };
+            let result = self.session_manager(&runtime).await;
+
+            match result {
+                Ok(()) => {
+                    Span::current().record("restart_count", retries);
+                    info!(event = "session_manager_exited");
+                    retries = 0;
+                }
+                Err(error) => {
+                    if let Err(mark_error) = self
+                        .sessions
+                        .runtime
+                        .mark_runtime_setup_failed(runtime.revision)
+                    {
+                        error!(
+                            event = "runtime_setup_failure_mark_failed",
+                            error = %mark_error
+                        );
+                    }
+                    self.states.emit(ManagerState::Failed);
+                    Span::current().record("restart_count", retries);
+                    error!(
+                        event = "session_manager_failed",
+                        retries,
+                        error = %error
+                    );
+                    retries += 1;
+                    let next_launch =
+                        last_launch + Duration::from_millis(manager_retry_delay_ms(retries));
+                    if next_launch > Instant::now() {
+                        select! {
+                            biased;
+                            _ = self.sessions.runtime.stop_manager.cancelled() => break,
+                            _ = runtime.cancellation.cancelled() => (),
+                            _ = sleep_until(next_launch) => (),
+                        }
+                    }
+                }
+            }
+        }
+        // Hands the last state to the frontend before the manager handle completes.
+        self.states.flush_invocations().await;
+    }
+
+    #[instrument(name = "manager.run", skip_all, fields(manager.id = %Uuid::new_v4(), restart_count = field::Empty))]
+    async fn session_manager(&self, target: &RuntimeSnapshot) -> Result<()> {
+        let setup_started = Instant::now();
+        let identity = target
+            .identity
+            .as_ref()
+            .ok_or(ErrorKind::NoIdentityAvailable)?;
+        let runtime = &self.sessions.runtime;
+        let scope = target.cancellation.child_token();
+        let Some(endpoint) = runtime
+            .setup_endpoint(identity, &scope, &self.states)
+            .await?
+        else {
+            self.states.emit(ManagerState::Stopped);
+            return Ok(());
+        };
+        info!(
+            event = "manager_endpoint_setup",
+            elapsed_ms = setup_started.elapsed().as_millis() as u64
+        );
+        runtime.set_current_identity(identity.clone()).await;
+        Iteration::new(&self.sessions, &self.directories, endpoint, scope)
+            .run(target, &self.states)
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests;

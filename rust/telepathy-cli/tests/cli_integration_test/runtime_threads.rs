@@ -1,6 +1,5 @@
 use crate::harness::{COMMAND_BOUND, Cli, STARTUP_BOUND};
 use serde_json::json;
-use std::process::Stdio;
 
 fn spawn(extra_args: &[&str]) -> Cli {
     let mut command = Cli::command();
@@ -64,20 +63,4 @@ fn invalid_worker_threads_is_a_startup_failure() {
     );
     let status = cli.wait_for_exit();
     assert!(!status.success());
-}
-
-/// Exit code 101 is a panic, which the system tests read as a task limit.
-#[test]
-fn startup_failure_with_a_closed_stdout_exits_with_the_failure_code() {
-    let (reader, writer) = std::io::pipe().expect("create a pipe");
-    drop(reader);
-    let status = Cli::command()
-        .arg("--listen-port")
-        .arg("seventy thousand")
-        .stdin(Stdio::null())
-        .stdout(writer)
-        .stderr(Stdio::null())
-        .status()
-        .expect("run telepathy-cli");
-    assert_eq!(status.code(), Some(1));
 }

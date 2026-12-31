@@ -1,6 +1,6 @@
 use crate::error::Error;
 #[cfg(target_family = "wasm")]
-use crate::internal::thread::safe_spawn;
+use crate::platform::thread::safe_spawn;
 #[cfg(target_family = "wasm")]
 use tokio::sync::oneshot;
 

@@ -114,14 +114,14 @@ snapshot, so a stale `end_call` cannot cancel a newer join.
   `shutdown` for its whole lifetime. A handle published "later" leaves a gap.
 - Futures that own resources need a drop guard, not only cancellation-token
   branches; a dropped future runs none of its `select!` arms.
-- Regression tests in `tests/core_integration_test/room/join_races.rs`:
+- Regression tests in `tests/core_integration_test/room/join/dropped_during_setup.rs`:
   `race_room_controller_end_call_during_pre_publication_join_is_dropped`,
   `race_room_controller_dropped_pre_spawn_join_leaks_room_call_slot`,
   `race_room_controller_shutdown_never_returns_while_join_controller_is_in_setup`,
   `race_room_controller_shutdown_during_pre_spawn_join_publishes_no_room`.
 - Unit test `unpublished_join_stays_cancellable_after_manager_teardown_takes_admission`
-  in `src/internal/core.rs` pins the registry invariant behind the CI race.
-- System tests in `system-tests/tests/test_scenarios.py` force the same windows
+  in `src/engine/room/registry/tests.rs` pins the registry invariant behind the CI race.
+- System tests in `system-tests/tests/rooms/test_join_setup.py` force the same windows
   over real networking with CLI audio-device stalls:
   `test_room_end_call_during_join_setup_leaves_room`,
   `test_room_shutdown_during_join_setup_exits`,

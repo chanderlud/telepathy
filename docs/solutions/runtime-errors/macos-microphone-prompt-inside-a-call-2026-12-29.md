@@ -13,7 +13,7 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - lib/core/utils/microphone_permission.dart
+  - lib/core/calls/microphone_permission.dart
   - macos/Runner/MainFlutterWindow.swift
 tags: [macos, microphone, permission, coreaudio, cpal, hang-up]
 ---

@@ -4,7 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/ui/ui.dart';
-import 'package:telepathy/widgets/common/index.dart';
+import 'package:telepathy/widgets/meters/index.dart';
 
 import '../pixels.dart';
 import '../support.dart';

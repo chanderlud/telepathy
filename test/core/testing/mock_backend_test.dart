@@ -6,7 +6,7 @@ import 'package:telepathy/core/testing/mock_backend.dart';
 import 'package:telepathy/widgets/contacts/contacts_list.dart';
 
 import '../../support/control_finders.dart';
-import '../../support/microphone_permission.dart';
+import '../../support/platform/microphone_permission.dart';
 import '../../support/mock_app.dart';
 import '../../widgets/home/support/layout_harness.dart';
 

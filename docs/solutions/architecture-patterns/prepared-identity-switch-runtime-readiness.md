@@ -60,9 +60,9 @@ Revision-specific readiness prevents stale requests from succeeding and prevents
 
 ## Examples
 
-`RuntimeIntent::await_runtime_applied` bounds the revision-specific wait. The underlying wait checks whether the revision is still desired, is applied, failed setup, or has been stopped before waiting for another notification. See `rust/telepathy-core/src/internal/runtime/intent.rs`.
+`RuntimeIntent::await_runtime_applied` bounds the revision-specific wait. The underlying wait checks whether the revision is still desired, is applied, failed setup, or has been stopped before waiting for another notification. See `rust/telepathy-core/src/engine/runtime/intent/readiness.rs`.
 
-`ProfilesController` keeps its pending flag set through `await prepared.commit()`, so competing profile actions remain blocked until a successful runtime application or terminal failure. See `lib/controllers/profiles_controller.dart`.
+`ProfilesController` keeps its pending flag set through `await prepared.commit()`, so competing profile actions remain blocked until a successful runtime application or terminal failure. See `lib/controllers/profiles/profiles_controller.dart`.
 
 Integration coverage exercises setup failure, supersession, shutdown, and token readiness in `rust/telepathy-core/tests/core_integration_test/runtime/readiness.rs`.
 

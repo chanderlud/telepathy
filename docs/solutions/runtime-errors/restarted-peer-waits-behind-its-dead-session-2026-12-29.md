@@ -14,9 +14,9 @@ symptoms:
 root_cause: missing_workflow_step
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/session/peer_silence.rs
-  - rust/telepathy-core/src/internal/session/mod.rs
-  - rust/telepathy-core/src/internal/session/bootstrap.rs
+  - rust/telepathy-core/src/engine/session/state/peer_silence/mod.rs
+  - rust/telepathy-core/src/engine/session/state/
+  - rust/telepathy-core/src/engine/session/bootstrap.rs
 tags: [session-collision, deferred-candidate, force-stop, restart, suspend, keep-alive, liveness, android, mutation-campaign]
 ---
 
@@ -91,5 +91,5 @@ In `session/restarted_peer.rs` of the core integration suite:
 - `a_session_whose_peer_is_away_from_both_connections_waits_for_it`
 - `a_call_with_a_peer_that_is_away_from_both_connections_goes_on`
 
-The unit tests of `PeerSilence` in `session/peer_silence.rs` pin the limit, the 5.5 s, the return
+The unit tests of `PeerSilence` in `rust/telepathy-core/src/engine/session/state/peer_silence/mod.rs` pin the limit, the 5.5 s, the return
 of a peer that was away and what answers a challenge.

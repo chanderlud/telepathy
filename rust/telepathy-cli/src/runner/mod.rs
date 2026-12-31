@@ -16,7 +16,7 @@ use std::time::Duration;
 use telepathy_audio::devices::{
     AudioHost, CpalAudioHost, MockAudioHost, MockAudioInput, MockAudioOutput,
 };
-use telepathy_core::internal::TelepathyHandle;
+use telepathy_core::engine::TelepathyHandle;
 use telepathy_core::overlay::Overlay;
 use telepathy_core::types::{CodecConfig, NetworkConfig, NetworkSettings, NetworkSettingsField};
 use tokio::sync::mpsc::unbounded_channel;

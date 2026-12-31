@@ -12,7 +12,7 @@ symptoms:
 root_cause: type_complexity
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/session/negotiation/mod.rs
+  - rust/telepathy-core/src/engine/session/negotiation/mod.rs
 tags: [rustc, recursion-limit, async, future-layout, ci]
 ---
 

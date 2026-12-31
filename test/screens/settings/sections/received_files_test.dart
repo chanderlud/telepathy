@@ -3,11 +3,11 @@ import 'dart:convert';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
-import 'package:telepathy/app.dart';
-import 'package:telepathy/core/utils/file_utils_native.dart';
+import 'package:telepathy/app/app.dart';
+import 'package:telepathy/core/files/saved_files_native.dart';
 import 'package:telepathy/screens/settings/sections/received_files.dart';
 
-import '../../../support/downloads_directory.dart';
+import '../../../support/platform/downloads_directory.dart';
 import '../../../support/fake_contact.dart';
 import '../../../support/mock_app.dart';
 import '../../../widgets/chat/support/received_chat.dart';

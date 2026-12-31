@@ -5,8 +5,8 @@ import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/flutter.dart';
-import 'package:telepathy/core/utils/console.dart';
-import 'package:telepathy/core/utils/frontend_errors.dart';
+import 'package:telepathy/core/logging/console.dart';
+import 'package:telepathy/core/logging/frontend_errors.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/ui/ui.dart';
 

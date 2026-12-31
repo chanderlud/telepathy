@@ -11,9 +11,9 @@ symptoms:
 root_cause: async_timing
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal.rs
-  - rust/telepathy-core/src/internal/room/join.rs
-  - rust/telepathy-core/src/internal/runtime/manager/iteration.rs
+  - rust/telepathy-core/src/engine/handle/calls.rs
+  - rust/telepathy-core/src/engine/room/join/mod.rs
+  - rust/telepathy-core/src/engine/runtime/manager/iteration/mod.rs
 tags: [rooms, shutdown, session-manager, join-room, race]
 ---
 
@@ -42,5 +42,5 @@ A room does not belong to a manager lifetime. Whatever waits for its controller 
 
 ## Tests
 
-`room::join_races::a_room_published_between_two_manager_lifetimes_ends_at_shutdown` holds the
+`room::join::shutdown::a_room_published_between_two_manager_lifetimes_ends_at_shutdown` holds the
 microphone's opening across a change of identity and the next lifetime in its `Starting` event.

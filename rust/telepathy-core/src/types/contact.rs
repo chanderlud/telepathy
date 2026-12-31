@@ -1,5 +1,5 @@
 use super::DartError;
-use crate::internal::error::ErrorKind;
+use crate::engine::error::ErrorKind;
 use iroh::PublicKey;
 use std::str::FromStr;
 use uuid::Uuid;

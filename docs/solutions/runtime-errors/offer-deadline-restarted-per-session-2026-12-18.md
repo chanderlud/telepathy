@@ -49,7 +49,7 @@ predecessor ends. Each of those places started its own timer from scratch:
 Each side keeps one deadline per offer and every path reuses it.
 
 - The callee records each peer's offers in `IncomingOffers` (in
-  `directory/continuity.rs`): the first receipt of an `offer_id`, on any session of the
+  `rust/telepathy-core/src/engine/directory/offers/`): the first receipt of an `offer_id`, on any session of the
   peer, fixes its deadline at `HELLO_TIMEOUT`. The deferred candidate records the
   buffered `Hello` when it reads it. The idle loop looks the offer up for every
   `Hello`; an offer past its deadline (unless the user accepted it and it can still be
@@ -69,7 +69,7 @@ Deadlines stay local to each side, so the clocks never need to agree.
 
 ## Tests
 
-In `rust/telepathy-core/tests/core_integration_test/call/offer_protocol.rs`, against a
+In `rust/telepathy-core/tests/core_integration_test/call/offer_protocol/`, against a
 scripted peer (`scripted_peer.rs`):
 
 - `offer_protocol_redriven_offer_keeps_the_callers_first_deadline` (ended at 15.0 s

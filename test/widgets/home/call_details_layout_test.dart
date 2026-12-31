@@ -2,8 +2,8 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/core/types.dart';
 import 'package:telepathy/widgets/call/call_details_widget.dart';
-import 'package:telepathy/widgets/common/audio_level.dart';
-import 'package:telepathy/widgets/common/gradient_chart.dart';
+import 'package:telepathy/widgets/meters/audio_level.dart';
+import 'package:telepathy/widgets/meters/gradient_chart.dart';
 
 import '../../support/fake_contact.dart';
 import 'support/layout_harness.dart';

@@ -16,7 +16,7 @@ related_components:
   - rust/telepathy-audio/src/format.rs
   - rust/telepathy-audio/src/player/wav.rs
   - rust/telepathy-audio/src/sea/codec/file.rs
-  - lib/core/utils/sound_effects.dart
+  - lib/core/calls/sound_effects.dart
 tags: [audio, ringtone, wav, sea, resampler, validation]
 ---
 

@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/widgets.dart';
-import 'package:telepathy/core/utils/index.dart';
-import 'package:telepathy/screens/settings/sections/audio_settings.dart';
+import 'package:telepathy/core/platform/io_shim.dart';
+import 'package:telepathy/screens/settings/sections/audio/audio_settings.dart';
 import 'package:telepathy/screens/settings/sections/screenshare_settings.dart';
 import 'package:telepathy/ui/ui.dart';
 

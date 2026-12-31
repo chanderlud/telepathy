@@ -12,8 +12,8 @@ symptoms:
 root_cause: async_timing
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/video/mod.rs
-  - rust/telepathy-core/src/internal/video/call/mod.rs
+  - rust/telepathy-core/src/engine/video/sessions/offers.rs
+  - rust/telepathy-core/src/engine/video/call/
 tags: [video, screenshare, call-controller, ffmpeg]
 ---
 
@@ -41,5 +41,5 @@ worker and then answers the user's request. The peer is told right away.
 
 ## Test coverage
 
-- `media_01_a_stopping_share_holds_up_neither_chat_nor_a_hang_up` in `call/controller/tests.rs`.
-- `an_offer_that_follows_a_stop_waits_for_the_stopping_player` in `video/tests.rs`.
+- `media_01_a_stopping_share_holds_up_neither_chat_nor_a_hang_up` in `rust/telepathy-core/src/engine/call/controller/tests/teardown.rs`.
+- `an_offer_that_follows_a_stop_waits_for_the_stopping_player` in `rust/telepathy-core/src/engine/video/sessions/tests.rs`.

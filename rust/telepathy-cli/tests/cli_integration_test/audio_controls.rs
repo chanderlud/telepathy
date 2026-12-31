@@ -296,22 +296,6 @@ fn audio_settings_refuse_a_value_of_the_wrong_kind() {
 }
 
 #[test]
-fn session_and_call_commands_refuse_a_contact_they_do_not_know() {
-    let mut cli = Cli::spawn();
-    cli.wait_for_ready();
-
-    for command in ["start_session", "stop_session", "start_call"] {
-        cli.send(json!({"id": command, "cmd": command, "args": {"contact_id": "Zoë"}}));
-        let ack = cli.wait_for_ack(command, COMMAND_BOUND);
-        assert_eq!(
-            (ack["ok"].clone(), ack["error"].clone()),
-            (json!(false), json!("unknown contact_id: Zoë")),
-            "{command}"
-        );
-    }
-    cli.shutdown();
-}
-#[test]
 fn a_ringtone_is_the_base64_of_a_sound_the_app_can_play() {
     let mut cli = Cli::spawn();
     cli.wait_for_ready();

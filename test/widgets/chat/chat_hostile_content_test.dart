@@ -3,12 +3,12 @@ import 'dart:typed_data';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
-import 'package:telepathy/controllers/chat_controller.dart';
+import 'package:telepathy/controllers/chat/chat_controller.dart';
 import 'package:telepathy/ui/ui.dart';
-import 'package:telepathy/widgets/chat/file_row.dart';
+import 'package:telepathy/widgets/chat/attachments/file_row.dart';
 
 import '../../support/control_finders.dart';
-import '../../support/downloads_directory.dart';
+import '../../support/platform/downloads_directory.dart';
 import '../../support/fake_contact.dart';
 import '../home/support/layout_harness.dart';
 import 'support/received_chat.dart';

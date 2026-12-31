@@ -3,7 +3,9 @@
 Pull requests run only the CI jobs their changed files need. The `Select Jobs` job
 in [ci.yml](../.github/workflows/ci.yml) runs
 [select_jobs.py](../.github/scripts/select_jobs.py), and every other job checks
-its output before starting.
+its output before starting. The same job checks the size of files and folders with
+[check_layout.py](../.github/scripts/check_layout.py), as described in
+[the code layout rule](../.agents/rules/code-layout.md).
 
 | Event | Jobs |
 | --- | --- |
@@ -154,10 +156,11 @@ that nothing else reads the path, including tests, build scripts and
 `include_str!`. One area can read another's files: `telepathy-core` tests open
 `assets/sounds/`, so those assets run every job.
 
-Run the tests after changing the rules. CI runs them before each selection:
+Run the tests of the CI scripts after changing the rules. CI runs them before each
+selection:
 
 ```sh
-python3 .github/scripts/test_select_jobs.py
+python3 -m unittest discover -t .github/scripts -s .github/scripts/tests
 ```
 
 They run the selector on sample paths and real merges, and fail when a rule no

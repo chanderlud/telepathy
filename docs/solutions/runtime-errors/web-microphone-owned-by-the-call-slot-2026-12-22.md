@@ -13,8 +13,8 @@ symptoms:
 root_cause: missing_cleanup
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/call/slot.rs
-  - rust/telepathy-core/src/internal/media/audio.rs
+  - rust/telepathy-core/src/engine/call/slot/
+  - rust/telepathy-core/src/engine/media/devices/
   - rust/telepathy-audio/src/platform/web_audio.rs
 tags: [wasm, web-audio, microphone, call-slot, ownership, drop]
 ---

@@ -1,7 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
-import 'package:telepathy/controllers/profiles_controller.dart';
+import 'package:telepathy/controllers/profiles/profiles_controller.dart';
 import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/player.dart';
@@ -9,7 +9,7 @@ import 'package:telepathy/core/types.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/screens/settings/sections/blocked_peers.dart';
 import 'package:telepathy/widgets/call/room_details_widget.dart';
-import 'package:telepathy/widgets/contacts/add_entry_dialog.dart';
+import 'package:telepathy/widgets/contacts/add_entry/add_entry_dialog.dart';
 import 'package:telepathy/widgets/contacts/contact_widget.dart';
 import 'package:telepathy/widgets/contacts/room_widget.dart';
 

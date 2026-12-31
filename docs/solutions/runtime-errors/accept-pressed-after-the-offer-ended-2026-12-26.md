@@ -12,8 +12,8 @@ symptoms:
 root_cause: async_timing
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/frontend_events.rs
-  - rust/telepathy-core/src/internal/call/slot.rs
+  - rust/telepathy-core/src/engine/frontend_events/mod.rs
+  - rust/telepathy-core/src/engine/call/slot/
   - lib/main.dart
   - lib/controllers/state_controller.dart
 tags: [flutter-rust-bridge, callbacks, prompts, call-id, chat]
@@ -62,9 +62,9 @@ number after every `await`.
 
 ## Test coverage
 
-- `api_02_an_accept_after_the_caller_hung_up_is_refused` in `call/accepted_offers.rs`, and
-  `an_answer_that_comes_too_late_is_refused` in `call/slot/tests.rs` for every way an offer can end.
+- `api_02_an_accept_after_the_caller_hung_up_is_refused` in `call/scripted_call/replayed_offers.rs`, and
+  `an_answer_that_comes_too_late_is_refused` in `rust/telepathy-core/src/engine/call/slot/tests/prompts.rs` for every way an offer can end.
 - `events of an earlier call do not reach the one being placed` and the two tests after it in
   `test/controllers/state_controller_test.dart`.
 - `a message from a call that ended is saved but not shown in the next one` in
-  `test/controllers/chat_controller_test.dart`.
+  `test/controllers/chat/chat_controller_test.dart`.

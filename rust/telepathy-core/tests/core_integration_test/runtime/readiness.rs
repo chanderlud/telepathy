@@ -1,16 +1,16 @@
-use crate::common::{
-    CallbackSpec, MANAGER_BOUND, ManagerLifecycle, RecordingTelepathyHandle, SessionStatusProbe,
-    in_process_network_config, init_test_tracing, shared_relay_map, unstarted_handle,
+use crate::harness::{
+    CallbackSpec, Gate, MANAGER_BOUND, ManagerLifecycle, RecordingTelepathyHandle,
+    SessionStatusProbe, in_process_network_config, init_test_tracing, shared_relay_map,
+    unstarted_handle,
 };
-use crate::signals::Gate;
 use iroh::SecretKey;
 use std::future::poll_fn;
 use std::net::UdpSocket;
 use std::pin::Pin;
 use std::task::Poll;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::error::{Error, ErrorKind};
-use telepathy_core::internal::runtime::PreparedIdentitySwitch;
+use telepathy_core::engine::error::{Error, ErrorKind};
+use telepathy_core::engine::runtime::PreparedIdentitySwitch;
 use telepathy_core::types::{Contact, NetworkConfig};
 use tokio::time::{Duration, timeout};
 use tokio_util::sync::CancellationToken;

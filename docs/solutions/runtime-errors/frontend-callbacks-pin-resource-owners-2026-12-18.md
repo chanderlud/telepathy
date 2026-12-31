@@ -54,7 +54,7 @@ sites; the review counted more than fifteen.
 > ([details](unanswered-chat-outlives-its-call-2026-12-22.md)). Session writes no longer wait for the
 > peer either ([details](peer-that-stops-reading-holds-the-call-2026-12-22.md)).
 
-`ManagerStates` grew into `FrontendEvents` (`internal/frontend_events.rs`),
+`ManagerStates` grew into `FrontendEvents` (`engine/frontend_events/mod.rs`),
 one dispatcher owned by the handle for every observation: manager states, call
 states, session statuses and chat. It keeps the three modes it had: emit, emit
 until a token fires, and emit and wait. Each observation is invoked in emission
@@ -111,7 +111,7 @@ still exist in production:
   (`CallbackCapturingAudioHost::with_input_close_gate`), for a room controller
   before admission and for a call teardown between the controller's exit and the
   slot release;
-- a scripted peer that stops reading (`core_integration_test/scripted_peer.rs`),
+- a scripted peer that stops reading (`core_integration_test/harness/scripted_peer.rs`),
   so its messages wait in the session's writer, as behind a stalled network.
 
 The mock callbacks in `frontend/stalled_frontend.rs` record a call state on first poll,

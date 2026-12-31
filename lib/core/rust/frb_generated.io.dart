@@ -8,7 +8,7 @@ import 'dart:convert';
 import 'dart:ffi' as ffi;
 import 'flutter.dart';
 import 'flutter/logging.dart';
-import 'flutter/utils.dart';
+import 'flutter/peer_ids.dart';
 import 'frb_generated.dart';
 import 'lib.dart';
 import 'overlay.dart';

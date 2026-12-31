@@ -12,8 +12,8 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/call/controller/mod.rs
-  - rust/telepathy-core/src/internal/session/negotiation/incoming.rs
+  - rust/telepathy-core/src/engine/call/controller/
+  - rust/telepathy-core/src/engine/session/negotiation/incoming/
 tags: [goodbye, reject, decode-error, version-skew, scripted-peer, mutation-campaign]
 ---
 
@@ -58,8 +58,8 @@ on the same ALPN.
 
 With a scripted peer:
 
-- `ms_calls_13_a_call_that_ends_on_an_unreadable_message_says_goodbye` in `call/offer_protocol.rs`
+- `ms_calls_13_a_call_that_ends_on_an_unreadable_message_says_goodbye` in `call/offer_protocol/unreadable_messages.rs`
 - `ms_calls_13_a_goodbye_that_crosses_the_error_goodbye_leaves_the_next_call_ringing` in the same
   file, for the second pitfall
 - `ms_calls_14_a_prompt_that_closes_on_an_unreadable_message_answers_its_offer` in
-  `call/accepted_offers.rs`
+  `call/scripted_call/`

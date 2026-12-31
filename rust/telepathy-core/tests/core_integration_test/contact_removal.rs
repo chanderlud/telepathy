@@ -1,13 +1,12 @@
 //! Removing a contact retires only that contact, through a token per peer.
-use crate::common::*;
-use crate::signals::Gate;
+use crate::harness::*;
 use iroh::SecretKey;
 use std::future::{Future, poll_fn};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::call::slot::CallSlotState;
+use telepathy_core::engine::call::slot::CallSlotState;
 use telepathy_core::types::{CallState, CodecConfig, Contact, SessionStatus};
 use tokio::time::{Instant, sleep, timeout};
 

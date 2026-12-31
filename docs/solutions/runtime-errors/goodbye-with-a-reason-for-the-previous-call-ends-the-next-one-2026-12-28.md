@@ -12,8 +12,8 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/session/negotiation/outgoing.rs
-  - rust/telepathy-core/src/internal/call/controller/mod.rs
+  - rust/telepathy-core/src/engine/session/negotiation/outgoing/
+  - rust/telepathy-core/src/engine/call/controller/
 tags: [goodbye, crossing-goodbye, goodbye-grace, redial, scripted-peer, mutation-campaign]
 ---
 
@@ -63,7 +63,7 @@ offer waiting by repeating it.
 
 ## Test coverage
 
-With a scripted peer, in `call/offer_protocol.rs`:
+With a scripted peer, in `call/offer_protocol/goodbye_grace.rs`:
 
 - `ms_calls_22_an_error_goodbye_that_crosses_ours_leaves_the_next_call_ringing`
 - `ms_calls_22_a_device_goodbye_that_crosses_ours_leaves_the_next_call_ringing`
@@ -76,7 +76,7 @@ With a scripted peer, in `call/offer_protocol.rs`:
 - `ms_calls_13_a_goodbye_that_crosses_the_error_goodbye_leaves_the_next_call_ringing`, for the
   goodbye without a reason
 
-With a scripted caller, in `call/accepted_offers.rs`:
+With a scripted caller, in `call/scripted_call/device_failures.rs`:
 
 - `ms_calls_22_a_prompt_closes_when_the_caller_gives_up_after_the_apps_goodbye`
 - `ms_calls_22_a_withdrawal_after_the_callees_goodbye_changes_nothing`

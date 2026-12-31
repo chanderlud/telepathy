@@ -12,10 +12,10 @@ symptoms:
 root_cause: missing_validation
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/directory/prompt_limit.rs
-  - rust/telepathy-core/src/internal/directory/continuity.rs
-  - rust/telepathy-core/src/internal/session/negotiation/incoming.rs
-  - rust/telepathy-core/src/internal/runtime/retry.rs
+  - rust/telepathy-core/src/engine/directory/offers/prompt_limit.rs
+  - rust/telepathy-core/src/engine/directory/offers/
+  - rust/telepathy-core/src/engine/session/negotiation/incoming/
+  - rust/telepathy-core/src/engine/runtime/retry.rs
 tags: [accept-prompt, call-offer, rate-limit, backoff]
 ---
 
@@ -46,6 +46,6 @@ The manager, room dials and prompts share `exponential_backoff_ms`.
 ## Tests
 
 `a_declined_contact_cannot_raise_the_next_prompt_at_once` and
-`offers_withdrawn_at_wire_speed_open_only_a_few_prompts` in `call/accepted_offers.rs`, and the unit
-tests in `directory/prompt_limit.rs`. `a_paused_contact_can_still_join_the_room` covers room offers, which
+`offers_withdrawn_at_wire_speed_open_only_a_few_prompts` in `call/scripted_call/prompt_pause.rs`, and the unit
+tests in `rust/telepathy-core/src/engine/directory/offers/prompt_limit.rs`. `a_paused_contact_can_still_join_the_room` covers room offers, which
 the pause does not apply to.

@@ -9,9 +9,9 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
-import 'package:telepathy/controllers/audio_settings_controller.dart';
-import 'package:telepathy/controllers/chat_controller.dart';
-import 'package:telepathy/controllers/profiles_controller.dart';
+import 'package:telepathy/controllers/audio/audio_settings_controller.dart';
+import 'package:telepathy/controllers/chat/chat_controller.dart';
+import 'package:telepathy/controllers/profiles/profiles_controller.dart';
 import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/controllers/statistics_controller.dart';
 import 'package:telepathy/core/rust/flutter.dart';
@@ -215,7 +215,7 @@ class Harness {
     stateController.setStatus('Active');
   }
 
-  /// Pass the navigator key from 'package:telepathy/app.dart' when the test
+  /// Pass the navigator key from 'package:telepathy/app/app.dart' when the test
   /// needs the dialogs that code opens through it.
   Widget buildApp({GlobalKey<NavigatorState>? navigatorKey}) {
     return buildInShell(

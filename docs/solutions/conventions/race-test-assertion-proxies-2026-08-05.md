@@ -49,7 +49,7 @@ on an event that merely correlates with it.**
   reaches the controller before the local `end_call` does, a `RoomLeave` is
   legitimately delivered between the joins. The assertion now locks exactly two
   joins with no Leave after the final one (`assert_room_rejoin_sequence` in
-  `common.rs`), tolerating a sandwiched Leave while keeping the post-rejoin
+  `harness/room_events.rs`), tolerating a sandwiched Leave while keeping the post-rejoin
   window strict.
 
 A fourth, subtler barrier: when a test must observe a race path that produces

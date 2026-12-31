@@ -22,7 +22,7 @@ related_components:
   - lib/widgets/call/call_details_widget.dart
   - lib/screens/home/home_page.dart
   - lib/core/constants/app_constants.dart
-  - lib/core/utils/layout_context.dart
+  - lib/widgets/home/layout_context.dart
   - test/widgets/home/support/layout_harness.dart
 tags: [flutter, layout-overflow, layoutbuilder, mediaquery, responsive-layout, compact-layout, contacts-list, issue-58]
 ---
@@ -44,7 +44,7 @@ GitHub issue #58 reported rendering overflows across the home screen's contacts 
 ## What Didn't Work
 
 - **Flooring the contact item height** — an intermediate commit floored each row's height and was later reverted on the same branch. A floor sizes rows without addressing why the viewport was divided by the wrong count, and the flush-right button fix made it redundant. Driving the count from the measured height is the direct fix.
-- **Reusing `isCompactContacts` for the narrow-branch cap selection** — `isCompactContacts` is gated on width (`isCompactControls && !isWideLayout`, `lib/core/utils/layout_context.dart:13`), so it re-introduces exactly the width disagreement between the padded branch condition and the unpadded `MediaQuery` that caused the 620-640px crush.
+- **Reusing `isCompactContacts` for the narrow-branch cap selection** — `isCompactContacts` is gated on width (`isCompactControls && !isWideLayout`, `lib/widgets/home/layout_context.dart`), so it re-introduces exactly the width disagreement between the padded branch condition and the unpadded `MediaQuery` that caused the 620-640px crush.
 
 ## Solution
 
@@ -57,7 +57,7 @@ Six coordinated fixes, landed on branch `fix/issue-58-ui-layout` (merged via PR 
        (constraints.maxHeight >= minThreeItemListHeight ? 3 : 2);
    ```
 
-2. **Height-only compact decision** (`lib/screens/home/home_page.dart:114`). The narrow branch now reads `context.isCompactControls` (height-only, `lib/core/utils/layout_context.dart:8`) instead of the width-gated `isCompactContacts`, so the cap selection can no longer disagree with the width-based branch condition.
+2. **Height-only compact decision** (`lib/screens/home/home_page.dart:114`). The narrow branch now reads `context.isCompactControls` (height-only, `lib/widgets/home/layout_context.dart`) instead of the width-gated `isCompactContacts`, so the cap selection can no longer disagree with the width-based branch condition.
 
 3. **Sized compact-wide cap** (`lib/core/constants/app_constants.dart:14`). `topSectionMaxHeightWideCompact` was raised from 170 to 225 so it fits the compact call-details layout (title + input/output levels + stats row, without the loss chart).
 

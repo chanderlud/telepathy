@@ -14,8 +14,8 @@ symptoms:
 root_cause: async_timing
 resolution_type: code_fix
 related_components:
-  - lib/controllers/chat_controller.dart
-  - lib/controllers/chat_input_controller.dart
+  - lib/controllers/chat/chat_controller.dart
+  - lib/controllers/chat/chat_input_controller.dart
   - lib/widgets/chat/chat_widget.dart
   - lib/controllers/state_controller.dart
 tags: [flutter, chat, file-picker, paste, generation, async-race, call-lifecycle, widget-test]
@@ -47,10 +47,10 @@ New work in the chat should follow the same three steps: read `callGeneration` b
 
 Each race has a test that holds the slow step open, changes the call, then lets it finish.
 
-- Picks: a chosen file joins the composer of its own call, is dropped after another contact calls or the same contact calls again, and a read that fails is reported over its own call and silently dropped after a call change. [Pick tests](../../../test/widgets/chat/chat_pick_race_test.dart)
-- Pastes: a paste that finishes during its own call is attached, and one begun in an earlier call is dropped. [Paste tests](../../../test/widgets/chat/chat_paste_race_test.dart)
-- Sends: one message in flight at a time, a late completion leaves the next call alone, a send held across a call change does not release the next call's send, and a spent claim cannot end a later send. [Send tests](../../../test/widgets/chat/chat_send_race_test.dart)
-- Drafts and files that outlive the call are never sent with the next one. [Draft tests](../../../test/widgets/chat/chat_draft_test.dart)
+- Picks: a chosen file joins the composer of its own call, is dropped after another contact calls or the same contact calls again, and a read that fails is reported over its own call and silently dropped after a call change. [Pick tests](../../../test/widgets/chat/composer/chat_pick_race_test.dart)
+- Pastes: a paste that finishes during its own call is attached, and one begun in an earlier call is dropped. [Paste tests](../../../test/widgets/chat/composer/chat_paste_race_test.dart)
+- Sends: one message in flight at a time, a late completion leaves the next call alone, a send held across a call change does not release the next call's send, and a spent claim cannot end a later send. [Send tests](../../../test/widgets/chat/composer/chat_send_race_test.dart)
+- Drafts and files that outlive the call are never sent with the next one. [Draft tests](../../../test/widgets/chat/composer/chat_draft_test.dart)
 
 Three things make these tests wrong or slow in ways that are easy to miss:
 

@@ -50,7 +50,7 @@ call on Bob's side fails with `CallAlreadyActive` until then.
 > [Offer Answers Were Not Scoped to Their Offer](offer-answers-not-scoped-to-their-offer-2026-12-18.md).
 
 - `Telepathy::end_call` records a **withdrawn offer** for the peer when it ends
-  a pending outgoing call (`WithdrawnOffers` in `core.rs`).
+  a pending outgoing call (`WithdrawnOffers` in `engine/directory/offers/withdrawn.rs`).
 - When the next session to that peer starts, it sends `Goodbye` first if a
   withdrawal is recorded and still inside the offer window. Sending a new
   `Hello` clears the record, because the new offer supersedes it.
@@ -85,7 +85,7 @@ session.
 ## Testing the ordering
 
 `offer_protocol_hang_up_between_sessions_is_withdrawn_on_the_replacement` in
-`call/offer_protocol.rs` forces the lost-hang-up ordering with a scripted callee.
+`call/offer_protocol/` forces the lost-hang-up ordering with a scripted callee.
 It ends the session that carried the offer, lets the caller hang up, and only then
 dials the replacement. The withdrawal must be the first thing the caller says on it,
 and the caller can join a room at once.

@@ -1,19 +1,17 @@
 //! The findings are in docs/findings/2026-12-18-network-race-audit/runtime.md.
-use crate::common::{
-    CallbackSpec, ManagerLifecycle, RecordingTelepathyHandle, SessionStatusProbe,
-    in_process_network_config, init_test_tracing, shared_address_lookup, shared_relay_map,
-    unstarted_handle,
+use crate::harness::{
+    CallbackSpec, Gate, ManagerLifecycle, RecordingTelepathyHandle, SESSION_ALPN,
+    SessionStatusProbe, bind_scripted_peer, in_process_network_config, init_test_tracing,
+    shared_address_lookup, shared_relay_map, unstarted_handle,
 };
-use crate::scripted_peer::{SESSION_ALPN, bind_scripted_peer};
-use crate::signals::Gate;
 use iroh::endpoint::presets;
 use iroh::{Endpoint, RelayMode, SecretKey};
 use std::future::poll_fn;
 use std::pin::Pin;
 use std::task::Poll;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::error::{Error, ErrorKind};
-use telepathy_core::internal::runtime::PreparedIdentitySwitch;
+use telepathy_core::engine::error::{Error, ErrorKind};
+use telepathy_core::engine::runtime::PreparedIdentitySwitch;
 use telepathy_core::types::NetworkConfig;
 use tokio::time::{Duration, Instant, timeout};
 use tokio_util::sync::CancellationToken;
@@ -175,7 +173,7 @@ async fn race_audit_runtime_cancelled_join_reports_call_already_active_after_rea
     let slot = handle.call_slot().snapshot();
     assert_eq!(
         slot.state,
-        telepathy_core::internal::call::slot::CallSlotState::Idle,
+        telepathy_core::engine::call::slot::CallSlotState::Idle,
         "runtime-2: the slot must be Idle once the prepared switch and the cancelled join are gone"
     );
 }

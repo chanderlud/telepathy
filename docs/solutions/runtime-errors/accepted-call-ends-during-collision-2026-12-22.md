@@ -17,11 +17,11 @@ symptoms:
 root_cause: async_timing
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/directory/continuity.rs
-  - rust/telepathy-core/src/internal/directory/state.rs
-  - rust/telepathy-core/src/internal/call/slot.rs
-  - rust/telepathy-core/src/internal/call/controller/mod.rs
-  - lib/core/utils/unseen_call.dart
+  - rust/telepathy-core/src/engine/directory/offers/
+  - rust/telepathy-core/src/engine/directory/calls.rs
+  - rust/telepathy-core/src/engine/call/slot/
+  - rust/telepathy-core/src/engine/call/controller/
+  - lib/core/calls/unseen_call.dart
 tags: [session-collision, glare, call-slot, call-state, re-drive]
 ---
 
@@ -77,7 +77,7 @@ it, so that happens once.
 ## Tests
 
 `a_call_moves_to_the_replacement_session_without_ending` and the `a_held_call_ends_once_*` tests in
-`call/accepted_offers.rs`, and `test/core/utils/unseen_call_test.dart`. The `setting_up` helper keeps
+`call/scripted_call/mod.rs`, and `test/core/calls/unseen_call_test.dart`. The `setting_up` helper keeps
 the callee in device setup while the test takes its session away. A scripted caller has to keep the old
 streams open when it replaces a session. Dropping them ends the old session first, which is another path.
 

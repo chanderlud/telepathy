@@ -1,11 +1,10 @@
-use super::dispatcher::{MAX_PARSE_LINE_LEN, truncate_line};
 use super::replies::{send_ack_ok, spawn_event_forwarder};
 use crate::frontend::Hub;
 use crate::protocol::{Event, OutputLine};
 use serde_json::{Value, json};
 use std::time::Duration;
 use telepathy_core::types::{
-    CallState, ChatFile, Contact, CoreEvent, IncomingCall, ReceivedChat, SessionStatus, Statistics,
+    CallState, ChatFile, CoreEvent, IncomingCall, ReceivedChat, SessionStatus, Statistics,
     VideoLifecycleEvent, VideoPhase, VideoRole, VideoSessionId, VideoSessionIdentity, VideoSource,
     VideoTerminalReason,
 };
@@ -29,16 +28,6 @@ fn chat_messages(count: usize) -> Vec<ReceivedChat> {
             }],
         })
         .collect()
-}
-
-#[test]
-fn echo_of_a_refused_line_is_cut_after_the_limit_in_characters() {
-    let at_limit = "é".repeat(MAX_PARSE_LINE_LEN);
-    assert_eq!(truncate_line(&at_limit), at_limit);
-    assert_eq!(truncate_line("{\"id\": 7}"), "{\"id\": 7}");
-
-    let over_limit = format!("{at_limit}tail");
-    assert_eq!(truncate_line(&over_limit), format!("{at_limit}..."));
 }
 
 fn video_event(session: u8, phase: VideoPhase, ended: Option<VideoTerminalReason>) -> CoreEvent {
@@ -366,46 +355,4 @@ async fn an_event_nobody_has_read_delays_no_line_behind_it() {
             .expect("the delivery ran")
             .expect("the handler succeeded");
     }
-}
-
-#[tokio::test]
-async fn accept_prompt_names_the_contact_of_the_calling_peer() {
-    const STRANGER: &str = "00dc1af0458067c2620394851aaf0f196153809a1577ab45600b131254928943";
-    let (event_tx, mut events) = unbounded_channel();
-    let hub = Hub::new(event_tx);
-    for (id, peer) in [("carol", CAROL_PEER), ("bob", BOB_PEER)] {
-        let contact =
-            Contact::from_parts(id.to_string(), format!("{id} 🎧"), peer.to_string(), 0.0)
-                .expect("valid contact");
-        hub.contacts.write().await.insert(id.to_string(), contact);
-    }
-    let on_event = hub.event_handler();
-
-    let mut prompts = Vec::new();
-    for (prompt_id, peer, ringtone) in [(7, BOB_PEER, Some(vec![1, 2, 3])), (8, STRANGER, None)] {
-        let shown = tokio::spawn(on_event(CoreEvent::IncomingCall(IncomingCall {
-            prompt_id,
-            peer_id: peer.to_string(),
-            ringtone,
-        })));
-        match events.recv().await {
-            Some(Event::AcceptCallPrompt {
-                request_id,
-                contact_id,
-                has_ringtone,
-                ..
-            }) => prompts.push((request_id, contact_id, has_ringtone)),
-            other => panic!("unexpected {other:?}"),
-        }
-        shown.await.unwrap().unwrap();
-    }
-
-    assert_eq!(
-        prompts,
-        [
-            ("7".to_string(), "bob".to_string(), true),
-            // A caller that is no contact is named by its peer id.
-            ("8".to_string(), STRANGER.to_string(), false)
-        ]
-    );
 }

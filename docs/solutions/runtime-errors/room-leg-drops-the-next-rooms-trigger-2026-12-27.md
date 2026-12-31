@@ -11,9 +11,9 @@ symptoms:
 root_cause: async_timing
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/session/mod.rs
-  - rust/telepathy-core/src/internal/session/room_handshake.rs
-  - rust/telepathy-core/src/internal/runtime/room_dials.rs
+  - rust/telepathy-core/src/engine/session/state/
+  - rust/telepathy-core/src/engine/session/room_handshake/mod.rs
+  - rust/telepathy-core/src/engine/runtime/room_dials/mod.rs
 tags: [rooms, rejoin, notify, generation, backoff]
 ---
 
@@ -43,5 +43,5 @@ alone decides, and the idle loop ignores a permit without one.
 
 ## Tests
 
-- `session::tests::a_room_that_ends_discards_only_a_request_to_offer_itself`
+- `engine::session::state::tests::a_room_that_ends_discards_only_a_request_to_offer_itself`
 - `runtime::room_dials::tests::an_admission_starts_the_rearm_backoff_over`

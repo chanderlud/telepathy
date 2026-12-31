@@ -1,7 +1,7 @@
 //! The system-test harness relies on the process exiting on its own, with stdin still
 //! open, once it acknowledged `shutdown`.
 
-use crate::harness::{COMMAND_BOUND, Cli, ack_ok, acks};
+use crate::harness::{COMMAND_BOUND, Cli, ack_ok, acks, start_running_audio_test};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, ExitStatus, Stdio};
@@ -45,7 +45,7 @@ fn sigint_while_idle_stops_the_manager_before_exiting() {
 fn race_audit_cli_sigint_is_ignored_while_audio_test_runs() {
     let mut cli = Cli::spawn();
     cli.bring_to_active();
-    crate::commands::start_running_audio_test(&mut cli);
+    start_running_audio_test(&mut cli);
 
     cli.interrupt();
     let (status, _) = cli.collect_until_exit(COMMAND_BOUND);

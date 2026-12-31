@@ -21,8 +21,8 @@ mod wav;
 pub use sea::{check_sea_file, wav_to_sea};
 
 use crate::devices::{CpalAudioHost, DeviceDirection, DeviceError};
+use crate::dsp::finite_gain;
 use crate::error::{Error, TaskError};
-use crate::internal::utils::finite_gain;
 use atomic_float::AtomicF32;
 use cpal::traits::{DeviceTrait, HostTrait};
 use cpal::{DeviceId, Host};

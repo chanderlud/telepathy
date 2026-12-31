@@ -92,5 +92,5 @@ itself awaited `get_contact` before taking the lock.
 ## Test coverage
 
 - `race_manager_dials_parked_connecting_dial_survives_manager_teardown`
-- `a_session_whose_scope_was_cancelled_is_not_published` in `directory/tests.rs`, for an accept
+- `a_session_whose_scope_was_cancelled_is_not_published` in `rust/telepathy-core/src/engine/directory/tests/task/answers.rs`, for an accept
   that reaches publication after its iteration ended

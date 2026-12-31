@@ -11,11 +11,6 @@
 
 #[cfg(target_family = "wasm")]
 mod wasm_benches {
-
-    mod common {
-        include!("common.rs");
-    }
-
     use audioadapter_buffers::direct::InterleavedSlice;
     use std::hint::black_box;
 
@@ -24,12 +19,10 @@ mod wasm_benches {
     use rubato::{FixedSync, Resampler};
     use wasm_bindgen_test::{Criterion, wasm_bindgen_bench};
 
-    use telepathy_audio::internal::utils::resampler_factory;
+    use telepathy_audio::dsp::resampler_factory;
     use telepathy_audio::sea::codec::file::SeaFileHeader;
     use telepathy_audio::sea::decoder::SeaDecoder;
     use telepathy_audio::sea::encoder::{EncoderSettings, SeaEncoder};
-
-    use self::common::{dummy_float_frame, dummy_int_frame};
 
     #[wasm_bindgen_bench]
     pub fn bench_encode(c: &mut Criterion) {
@@ -150,6 +143,23 @@ mod wasm_benches {
                 }
             })
         });
+    }
+
+    pub fn dummy_float_frame() -> [f32; 4096] {
+        let mut frame = [0_f32; 4096];
+        for (i, x) in frame.iter_mut().enumerate() {
+            // Deterministic pattern – no RNG so the benchmark is reproducible on WASM
+            *x = ((i as f32 / 4096.0) * 2.0 - 1.0) * 0.9;
+        }
+        frame
+    }
+
+    pub fn dummy_int_frame() -> [i16; 4096] {
+        let mut frame = [0_i16; 4096];
+        for (i, x) in frame.iter_mut().enumerate() {
+            *x = ((i as f32 / 4096.0) * 2.0 - 1.0) as i16 * 16000;
+        }
+        frame
     }
 }
 

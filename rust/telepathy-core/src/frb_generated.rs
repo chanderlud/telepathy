@@ -45,7 +45,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1525850477;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 107220914;
 
 // Section: executor
 
@@ -4750,7 +4750,7 @@ fn wire__crate__flutter__logging__create_log_stream_impl(
         },
     )
 }
-fn wire__crate__flutter__utils__generate_keys_impl(
+fn wire__crate__flutter__peer_ids__generate_keys_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -4773,7 +4773,7 @@ fn wire__crate__flutter__utils__generate_keys_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             deserializer.end();
             transform_result_sse::<_, ()>((move || {
-                let output_ok = Ok::<_, ()>(crate::flutter::utils::generate_keys())?;
+                let output_ok = Ok::<_, ()>(crate::flutter::peer_ids::generate_keys())?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -4911,7 +4911,7 @@ fn wire__crate__types__network__network_settings_default_impl(
         },
     )
 }
-fn wire__crate__flutter__utils__peer_id_from_key_impl(
+fn wire__crate__flutter__peer_ids__peer_id_from_key_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -4935,13 +4935,13 @@ fn wire__crate__flutter__utils__peer_id_from_key_impl(
             let api_key = <Vec<u8>>::sse_decode(&mut deserializer);
             deserializer.end();
             transform_result_sse::<_, crate::types::error::DartError>((move || {
-                let output_ok = crate::flutter::utils::peer_id_from_key(api_key)?;
+                let output_ok = crate::flutter::peer_ids::peer_id_from_key(api_key)?;
                 std::result::Result::Ok(output_ok)
             })())
         },
     )
 }
-fn wire__crate__flutter__utils__room_hash_impl(
+fn wire__crate__flutter__peer_ids__room_hash_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -4965,7 +4965,7 @@ fn wire__crate__flutter__utils__room_hash_impl(
             let api_peers = <Vec<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             transform_result_sse::<_, crate::types::error::DartError>((move || {
-                let output_ok = crate::flutter::utils::room_hash(api_peers)?;
+                let output_ok = crate::flutter::peer_ids::room_hash(api_peers)?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -5034,7 +5034,7 @@ fn wire__crate__types__event__statistics_default_impl(
         },
     )
 }
-fn wire__crate__flutter__utils__validate_peer_id_impl(
+fn wire__crate__flutter__peer_ids__validate_peer_id_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
@@ -5058,7 +5058,8 @@ fn wire__crate__flutter__utils__validate_peer_id_impl(
             let api_peer_id = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             transform_result_sse::<_, ()>((move || {
-                let output_ok = Ok::<_, ()>(crate::flutter::utils::validate_peer_id(api_peer_id))?;
+                let output_ok =
+                    Ok::<_, ()>(crate::flutter::peer_ids::validate_peer_id(api_peer_id))?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -6402,13 +6403,13 @@ fn pde_ffi_dispatcher_sync_impl(
         86 => wire__crate__flutter__Telepathy_unblock_peer_impl(ptr, rust_vec_len, data_len),
         87 => wire__crate__flutter__Telepathy_update_contact_impl(ptr, rust_vec_len, data_len),
         89 => wire__crate__flutter__logging__create_log_stream_impl(ptr, rust_vec_len, data_len),
-        90 => wire__crate__flutter__utils__generate_keys_impl(ptr, rust_vec_len, data_len),
+        90 => wire__crate__flutter__peer_ids__generate_keys_impl(ptr, rust_vec_len, data_len),
         91 => wire__crate__types__network__is_allowed_server_url_impl(ptr, rust_vec_len, data_len),
         93 => wire__crate__flutter__logging__log_frontend_impl(ptr, rust_vec_len, data_len),
-        95 => wire__crate__flutter__utils__peer_id_from_key_impl(ptr, rust_vec_len, data_len),
-        96 => wire__crate__flutter__utils__room_hash_impl(ptr, rust_vec_len, data_len),
+        95 => wire__crate__flutter__peer_ids__peer_id_from_key_impl(ptr, rust_vec_len, data_len),
+        96 => wire__crate__flutter__peer_ids__room_hash_impl(ptr, rust_vec_len, data_len),
         97 => wire__crate__flutter__logging__rust_set_up_impl(ptr, rust_vec_len, data_len),
-        99 => wire__crate__flutter__utils__validate_peer_id_impl(ptr, rust_vec_len, data_len),
+        99 => wire__crate__flutter__peer_ids__validate_peer_id_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

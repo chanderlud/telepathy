@@ -12,10 +12,10 @@ symptoms:
 root_cause: async_timing
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/directory/state.rs
-  - rust/telepathy-core/src/internal/directory/continuity.rs
-  - rust/telepathy-core/src/internal/runtime/manager/iteration.rs
-  - rust/telepathy-core/src/internal/session/connect.rs
+  - rust/telepathy-core/src/engine/directory/mod.rs
+  - rust/telepathy-core/src/engine/directory/offers/
+  - rust/telepathy-core/src/engine/runtime/manager/iteration/mod.rs
+  - rust/telepathy-core/src/engine/session/connect.rs
 tags: [session-directory, direct-attempt, dial, reconnect, race]
 ---
 

@@ -1,7 +1,7 @@
 use super::{DartError, VideoCapabilities, VideoSource, VideoUnavailable};
-use crate::internal::error::{Error, ErrorKind};
-use crate::internal::video::platform::{self, Decoder, Device, Encoder};
-use crate::internal::video::{MAX_VIDEO_DIMENSION, VideoMediaDescriptor};
+use crate::engine::error::{Error, ErrorKind};
+use crate::engine::video::platform::{self, Decoder, Device, Encoder};
+use crate::engine::video::{MAX_VIDEO_DIMENSION, VideoMediaDescriptor};
 use speedy::{Readable, Writable};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
@@ -51,7 +51,7 @@ impl ScreenshareConfig {
             .unwrap_or_default();
         // Warm the probe so the first share or incoming offer does not wait for FFmpeg.
         let capabilities = Arc::clone(&config.capabilities);
-        crate::internal::spawn_task(async move {
+        crate::engine::spawn_task(async move {
             capabilities.current().await;
         });
         config

@@ -10,6 +10,8 @@ use tokio::runtime::{Builder, Runtime};
 
 pub(crate) const COMMAND_BOUND: Duration = Duration::from_secs(10);
 pub(crate) const STARTUP_BOUND: Duration = Duration::from_secs(30);
+/// A malformed command is rejected locally, so a correct CLI answers at once.
+pub(crate) const REPLY_BOUND: Duration = Duration::from_secs(5);
 
 pub(crate) struct Cli {
     child: Child,
@@ -309,4 +311,14 @@ pub(crate) fn acks(lines: &[Value]) -> Vec<Value> {
         .filter(|line| line["kind"] == "ack")
         .cloned()
         .collect()
+}
+
+pub(crate) fn start_running_audio_test(cli: &mut Cli) {
+    cli.send(json!({"id": "audio-1", "cmd": "audio_test"}));
+    cli.wait_for_unless_rejected(
+        "statistics from the running audio test",
+        STARTUP_BOUND,
+        Some("audio-1"),
+        |value| value["type"] == "statistics",
+    );
 }

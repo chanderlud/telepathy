@@ -5,7 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
-import 'package:telepathy/core/utils/index.dart';
+import 'package:telepathy/core/updates/update_checker.dart';
+import 'package:telepathy/core/updates/update_dialog.dart';
 import 'package:telepathy/screens/terms/legal_link.dart';
 import 'package:telepathy/ui/ui.dart';
 

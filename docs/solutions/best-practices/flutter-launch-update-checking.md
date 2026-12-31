@@ -11,11 +11,11 @@ applies_when:
   - "Adding any network call that runs during app startup"
   - "Comparing semantic versions across tag formats (v-prefix, pre-release suffixes)"
 related_components:
-  - lib/core/utils/update_checker.dart
-  - lib/core/utils/dialog_utils.dart
+  - lib/core/updates/update_checker.dart
+  - lib/widgets/dialogs.dart
   - lib/controllers/preferences_controller.dart
   - lib/screens/settings/sections/general.dart
-  - lib/app.dart
+  - lib/app/app.dart
 tags: [update-check, version-compare, github-releases, startup, preferences, flutter]
 ---
 
@@ -38,7 +38,7 @@ misfiring on version strings that carry `v` prefixes or pre-release suffixes.
 
 The implementation has four parts, each with a deliberate shape:
 
-**1. A result type, never a thrown exception** (`lib/core/utils/update_checker.dart`).
+**1. A result type, never a thrown exception** (`lib/core/updates/update_checker.dart`).
 `UpdateChecker.check()` returns an `UpdateCheckResult` that is one of
 `upToDate`, `updateAvailable`, or `failed`. Every failure path — non-200
 status, malformed JSON, missing `tag_name`,
@@ -64,7 +64,7 @@ pulling in a full semver package for a comparison the project's own tag
 format controls.
 
 **4. A preference-gated, post-frame launch hook.**
-In `lib/app.dart`, `_TelepathyAppState.initState` schedules the check with
+In `lib/app/app.dart`, `_TelepathyAppState.initState` schedules the check with
 `WidgetsBinding.instance.addPostFrameCallback`, so first paint never waits on
 HTTP. The check reads `PreferencesController.automaticUpdateChecks`
 (persisted via the options store, default `true`) and shows
@@ -107,7 +107,7 @@ implementation — a fix to any of them applies everywhere.
 
 ## Examples
 
-Launch hook in `lib/app.dart`:
+Launch hook in `lib/app/app.dart`:
 
 ```dart
 WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -129,7 +129,7 @@ Future<void> _checkForUpdates() async {
 }
 ```
 
-Test seam in `test/core/utils/update_checker_test.dart`:
+Test seam in `test/core/updates/update_checker_test.dart`:
 
 ```dart
 final checker = UpdateChecker(

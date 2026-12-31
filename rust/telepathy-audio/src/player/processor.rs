@@ -1,7 +1,7 @@
 use super::source::AudioFrameSource;
+use crate::dsp::multiply;
+use crate::dsp::resampler_factory;
 use crate::error::{ChannelError, Error};
-use crate::internal::processing::multiply;
-use crate::internal::utils::resampler_factory;
 use atomic_float::AtomicF32;
 use audioadapter_buffers::direct::InterleavedSlice;
 use nnnoiseless::FRAME_SIZE;

@@ -11,7 +11,7 @@ symptoms:
 root_cause: missing_error_handling
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/video/call/mod.rs
+  - rust/telepathy-core/src/engine/video/call/
 tags: [video, screenshare, ffmpeg, logging]
 ---
 
@@ -32,5 +32,5 @@ limit.
 
 ## Test coverage
 
-`a_capture_that_is_killed_fails_the_share_for_both_peers` in `video/call/tests/shares.rs` kills the
+`a_capture_that_is_killed_fails_the_share_for_both_peers` in `rust/telepathy-core/src/engine/video/call/tests/shares/mod.rs` kills the
 capture process and reads the record.

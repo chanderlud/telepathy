@@ -15,12 +15,12 @@ symptoms:
 root_cause: thread_violation
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/media/device_thread.rs
-  - rust/telepathy-core/src/internal/media/audio.rs
-  - rust/telepathy-core/src/internal/media/call_audio.rs
-  - rust/telepathy-core/src/internal/call/controller/mod.rs
-  - rust/telepathy-core/src/internal/room/controller.rs
-  - rust/telepathy-core/src/internal/session/room_handshake.rs
+  - rust/telepathy-core/src/engine/media/devices/thread/mod.rs
+  - rust/telepathy-core/src/engine/media/devices/
+  - rust/telepathy-core/src/engine/media/call_audio/mod.rs
+  - rust/telepathy-core/src/engine/call/controller/
+  - rust/telepathy-core/src/engine/room/controller/
+  - rust/telepathy-core/src/engine/session/room_handshake/mod.rs
 tags: [audio-devices, cpal, blocking, hang-up, timeout, device-thread, ios-audio-session, rooms, audio-test]
 ---
 
@@ -40,7 +40,7 @@ microphone's rate and the close of a stream ran on the same tasks.
 ## Solution
 
 One thread makes these driver calls, one after the other (`DeviceThread` in
-`media/device_thread.rs`). The task that asked waits for the answer without blocking.
+`rust/telepathy-core/src/engine/media/devices/thread/mod.rs`). The task that asked waits for the answer without blocking.
 
 - The direct call, the audio test and the room select on their end while a device opens. The
   direct call ends as it would just after the devices had opened, so the peer gets the goodbye and

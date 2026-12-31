@@ -7,8 +7,8 @@ use telepathy_audio::Error;
 use telepathy_audio::devices::{
     AudioDeviceList, AudioHost, DeviceDirection, DeviceError, MockAudioHost,
 };
-use telepathy_audio::internal::traits::{AudioInput, AudioOutput};
 use telepathy_audio::io::StreamErrorCallback;
+use telepathy_audio::processor::{AudioInput, AudioOutput};
 
 const SAMPLE_RATE: u32 = 48_000;
 const FRAME_STEP: f32 = 1.0 / 4096.0;

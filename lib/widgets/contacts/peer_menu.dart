@@ -4,7 +4,10 @@ import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/flutter.dart';
-import 'package:telepathy/core/utils/index.dart';
+import 'package:telepathy/core/calls/sound_effects.dart';
+import 'package:telepathy/core/formatting.dart';
+import 'package:telepathy/core/logging/console.dart';
+import 'package:telepathy/widgets/dialogs.dart';
 import 'package:telepathy/ui/ui.dart';
 
 /// What the user can do about a person, who need not be a contact.

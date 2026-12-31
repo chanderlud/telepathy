@@ -50,3 +50,14 @@ Future<void> pumpPageInShell(
     navigatorKey: navigatorKey,
   );
 }
+
+/// Pumps a plain home page and returns a context on the app's navigator.
+Future<BuildContext> pumpHomeContext(WidgetTester tester) async {
+  final navigatorKey = GlobalKey<NavigatorState>();
+  await pumpInShell(
+    tester,
+    const TestPage(child: Text('Telepathy home')),
+    navigatorKey: navigatorKey,
+  );
+  return navigatorKey.currentContext!;
+}

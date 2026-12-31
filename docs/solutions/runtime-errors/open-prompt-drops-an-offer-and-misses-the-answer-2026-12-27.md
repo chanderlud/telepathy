@@ -13,8 +13,8 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/session/negotiation/incoming.rs
-  - rust/telepathy-core/src/internal/session/control_reader.rs
+  - rust/telepathy-core/src/engine/session/negotiation/incoming/
+  - rust/telepathy-core/src/engine/session/control/reader.rs
 tags: [offer, hello, accept-prompt, select, starvation, scripted-peer, mutation-campaign]
 ---
 
@@ -55,7 +55,7 @@ the stop of the session, and a message from the caller that interrupts the promp
 
 ## Test coverage
 
-In `call/accepted_offers.rs`:
+In `call/scripted_call/prompts.rs`:
 
 - `ms_calls_03_an_offer_that_follows_an_open_prompt_asks_the_user`
 - `ms_calls_05_an_accept_is_answered_while_the_caller_keeps_writing`

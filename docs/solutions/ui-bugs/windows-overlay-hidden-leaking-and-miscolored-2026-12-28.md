@@ -13,7 +13,7 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/overlay.rs
+  - rust/telepathy-core/src/overlay/mod.rs
   - rust/telepathy-core/src/overlay/windows.rs
   - rust/telepathy-core/src/overlay/color.rs
 tags: [windows, overlay, gdiplus, memory-leak, wine]

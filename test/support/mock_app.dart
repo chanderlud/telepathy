@@ -8,7 +8,7 @@ import 'package:provider/single_child_widget.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
-import 'package:telepathy/app_providers.dart';
+import 'package:telepathy/app/app_providers.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/constants/audio_constants.dart';
 import 'package:telepathy/core/rust/lib.dart';

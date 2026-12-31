@@ -1,13 +1,13 @@
 //! AUDIO-01: an audio processor thread that dies during a call ends the call
 //! with an error, and one that ends because its stream was closed does not.
-use crate::common::*;
+use crate::harness::*;
 use iroh::SecretKey;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{AudioDeviceList, AudioHost, DeviceError};
-use telepathy_audio::internal::traits::{AudioInput, AudioOutput};
 use telepathy_audio::io::StreamErrorCallback;
+use telepathy_audio::processor::{AudioInput, AudioOutput};
 use telepathy_audio::{ChannelError, Error};
 use telepathy_core::types::{CallState, CodecConfig, Contact};
 

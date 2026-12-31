@@ -15,15 +15,15 @@ symptoms:
 root_cause: async_timing
 resolution_type: code_fix
 related_components:
-  - lib/core/core_event_handler.dart
-  - lib/controllers/audio_settings_controller.dart
-  - lib/controllers/audio_devices_controller.dart
+  - lib/app/core_event_handler.dart
+  - lib/controllers/audio/audio_settings_controller.dart
+  - lib/controllers/audio/audio_devices_controller.dart
   - lib/controllers/preferences_controller.dart
   - lib/controllers/interface_controller.dart
   - lib/controllers/network_settings_controller.dart
-  - lib/core/utils/turn_queue.dart
+  - lib/controllers/turn_queue.dart
   - lib/widgets/call/call_controls.dart
-  - lib/widgets/contacts/add_entry_dialog.dart
+  - lib/widgets/contacts/add_entry/
   - lib/screens/settings/sections/screenshare_settings.dart
   - lib/screens/settings/sections/overlay/overlay_settings.dart
   - lib/screens/settings/sections/profiles.dart
@@ -71,7 +71,7 @@ Each of these waited on something outside the widget tree and then acted as if n
 
 - **Act before the wait when the action does not depend on it.** The reason a call ended is shown as soon as the call has ended, and a slider value goes to the backend before it is saved. `AudioSettingsController` notifies as soon as a value changes and logs a write that fails.
 - **Look again after every wait.** The connected and call-ended sounds are checked against the screen once their asset has loaded and again once playback has started, and a sound that is stale by then is cancelled. `_incomingCallClosed` completes a completer only once. `AudioDevices` returns after `listDevices` when it was disposed. The dialogs and settings sections check `mounted` before they touch a controller or call `setState`, and still store what the backend already took.
-- **Give operations on one resource a turn.** `TurnQueue` in `lib/core/utils/turn_queue.dart` runs operations in the order they were added. The custom ringtone, the audio settings, the preference switches, the accent, the codec and overlay settings and the saves of the network settings each use one. A store promises no order for two writes that are out at once, and a guard in a widget's State lasts only as long as its page.
+- **Give operations on one resource a turn.** `TurnQueue` in `lib/controllers/turn_queue.dart` runs operations in the order they were added. The custom ringtone, the audio settings, the preference switches, the accent, the codec and overlay settings and the saves of the network settings each use one. A store promises no order for two writes that are out at once, and a guard in a widget's State lasts only as long as its page.
 - **Keep an urgent operation out of the queue of slow ones.** A block of a peer waited behind saves of contacts and rooms (MS-FLUTTER-74). What the backend admits now changes in a queue of its own.
 - **Report a failed save where the user still is.** A profile that could not be created shows a toast on the profiles page, because its dialog has closed by then.
 - **Let one place report the end of an operation.** A sound test reports its own end. End Test only asks the backend to stop it.
@@ -91,4 +91,4 @@ Each reproduction holds the awaited step open with a `Completer`, makes the chan
 - A controller method that reads and replaces a file, a setting and backend state in several steps needs one queue for all of its callers. A flag in a widget's State guards only that State.
 - Give the backend a live value first and save it afterwards. A failed save then costs the setting at the next start and nothing during the call.
 - To show that two operations take turns, assert on something the second one does with no wait before it. A removal that has not cleared its setting while the first operation is out proves the turn. A timeout proves only that the second one was slow.
-- Test a setting with a store that finishes writes in the order the test picks. `test/support/parked_preferences.dart` holds each write until the test lets it through. Finish them in the order a real store would. Two rounds of code went into guarding a phone against an order that its store cannot produce.
+- Test a setting with a store that finishes writes in the order the test picks. `test/support/preferences/parked_preferences.dart` holds each write until the test lets it through. Finish them in the order a real store would. Two rounds of code went into guarding a phone against an order that its store cannot produce.

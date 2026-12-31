@@ -86,7 +86,7 @@ with a run on macOS and iOS. The table of findings covers all seven.
 | MS-TOOLING-52 | Bug | Low | `stop-command.sh` | A process that the tests of an interrupted launcher leave running outlives it | Fixed |
 | MS-TOOLING-53 | Bug | Low | `run-in-user-namespace.sh` | A `slirp4netns` that ignores SIGTERM holds the launcher for good | Fixed |
 | MS-TOOLING-54 | Missing test | - | `telepathy-cli` `runner.rs` | Nine audio commands are sent by no test, and `set_muted` and `stop_session` by none that checks what they do | Added |
-| MS-TOOLING-55 | Bug | High | `android/app/src/main`, `lib/core/utils/mobile_call.dart` | On Android 16 a call or room ended about 40 seconds after the app left the front | Fixed |
+| MS-TOOLING-55 | Bug | High | `android/app/src/main`, `lib/core/calls/mobile_call.dart` | On Android 16 a call or room ended about 40 seconds after the app left the front | Fixed |
 | MS-TOOLING-56 | Bug | Medium | `android/app/src/main/AndroidManifest.xml` | A change of the system's font weight recreates the activity and ends a call | Fixed |
 | MS-TOOLING-70 | Bug | Low | `telepathy-cli` `runner.rs` | A server URL that is refused at the start is not named | Fixed |
 | MS-TOOLING-80 | Missing test | - | `system-tests/tests` | No system test shows that a contact is looked up on the PKARR server alone | Added |
@@ -1691,7 +1691,7 @@ the peer printed, on the host's clock.
 
 ### MS-TOOLING-55: a call ends about 40 seconds after the app leaves the front
 
-Bug, high. `android/app/src/main` and `lib/core/utils/mobile_call.dart`. Fixed in `041009a1`, `1c6f92f2`, `548c4fc1`, `126eb518` and `e3346226`, for
+Bug, high. `android/app/src/main` and `lib/core/calls/mobile_call.dart`. Fixed in `041009a1`, `1c6f92f2`, `548c4fc1`, `126eb518` and `e3346226`, for
 [#195](https://github.com/chanderlud/telepathy/issues/195), which describes it from the code.
 
 **Mechanism.** The app had no foreground service. Android 15 and later block the network of an app
@@ -1762,7 +1762,7 @@ picture.
   not let it resume, and allows a Bluetooth headset. That part ran in the iOS Simulator, see below, and on
   no iPhone.
 
-**Tests.** In `core_event_handler_test.dart`, `contacts_call_target_test.dart` and
+**Tests.** In `core_event_handler_test.dart`, `call_target/call_service_test.dart` and
 `state_controller_announces_test.dart`: a failed start of the service never opens the microphone, a call
 accepted while the service cannot start is declined, a call starts with notifications refused, refused for
 good, allowed and not asked for, a hang-up from the notification ends a call and a room, a late one does not

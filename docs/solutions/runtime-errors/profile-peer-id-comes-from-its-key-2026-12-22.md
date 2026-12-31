@@ -11,7 +11,7 @@ symptoms:
 root_cause: missing_validation
 resolution_type: code_fix
 related_components:
-  - lib/controllers/profiles_controller.dart
+  - lib/controllers/profiles/
 tags: [flutter, profiles, identity, secure-storage]
 ---
 
@@ -29,4 +29,4 @@ Loading derives the ID with `peer_id_from_key` and ignores the stored one. Rejec
 
 ## Tests
 
-`test/controllers/profiles_controller_test.dart`.
+`test/controllers/profiles/`.

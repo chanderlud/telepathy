@@ -13,7 +13,7 @@ root_cause: thread_violation
 resolution_type: code_fix
 related_components:
   - rust/telepathy-audio/src/devices/mod.rs
-  - rust/telepathy-core/src/internal/media/audio.rs
+  - rust/telepathy-core/src/engine/media/devices/
 tags: [audio, ios, avaudiosession, coreaudio, deadlock, player, simulator]
 ---
 

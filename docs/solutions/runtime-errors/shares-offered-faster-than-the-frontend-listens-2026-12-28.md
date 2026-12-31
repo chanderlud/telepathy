@@ -12,8 +12,8 @@ symptoms:
 root_cause: missing_validation
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/video/mod.rs
-  - rust/telepathy-core/src/internal/video/call/mod.rs
+  - rust/telepathy-core/src/engine/video/sessions/mod.rs
+  - rust/telepathy-core/src/engine/video/call/
 tags: [video, screenshare, limits, frontend-events, peer-input]
 ---
 
@@ -49,7 +49,7 @@ a stop, as it does for a running session.
 
 ## Test coverage
 
-- `a_peer_that_keeps_offering_shares_fills_no_queue_behind_a_stalled_frontend` in `video/call/tests.rs`.
-- `the_sessions_a_call_moves_through_share_one_limit_of_waiting_events` in `video/call/tests/shares.rs`, over the
+- `a_peer_that_keeps_offering_shares_fills_no_queue_behind_a_stalled_frontend` in `rust/telepathy-core/src/engine/video/call/tests/remote_offers.rs`.
+- `the_sessions_a_call_moves_through_share_one_limit_of_waiting_events` in `rust/telepathy-core/src/engine/video/call/tests/shares/mod.rs`, over the
   wire.
-- `an_unreadable_control_ends_a_share_that_is_still_being_prepared` in `video/call/tests.rs`.
+- `an_unreadable_control_ends_a_share_that_is_still_being_prepared` in `rust/telepathy-core/src/engine/video/call/tests/unreadable_controls.rs`.

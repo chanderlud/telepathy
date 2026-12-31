@@ -13,8 +13,8 @@ symptoms:
 root_cause: missing_validation
 resolution_type: code_fix
 related_components:
-  - lib/core/utils/file_name.dart
-  - lib/core/utils/file_utils_native.dart
+  - lib/core/files/file_name.dart
+  - lib/core/files/saved_files_native.dart
   - macos/Runner/Info.plist
 tags: [macos, attachments, quarantine, gatekeeper, fileloc, file-names]
 ---

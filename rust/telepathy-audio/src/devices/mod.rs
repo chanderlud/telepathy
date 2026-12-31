@@ -6,10 +6,10 @@ mod error;
 mod mock_host;
 mod streams;
 
-#[cfg(not(target_family = "wasm"))]
-use crate::internal::traits::AudioInput;
-use crate::internal::traits::AudioOutput;
 use crate::io::StreamErrorCallback;
+#[cfg(not(target_family = "wasm"))]
+use crate::processor::AudioInput;
+use crate::processor::AudioOutput;
 use cpal::Device;
 use cpal::traits::DeviceTrait;
 pub use cpal_host::CpalAudioHost;

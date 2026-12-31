@@ -11,8 +11,8 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/room/registry.rs
-  - rust/telepathy-core/src/internal/runtime/manager/iteration.rs
+  - rust/telepathy-core/src/engine/room/registry/
+  - rust/telepathy-core/src/engine/runtime/manager/iteration/mod.rs
 tags: [rooms, session-manager, call-ended, drain]
 ---
 
@@ -41,7 +41,7 @@ controller cleans up, and find it cancelled by the first reset.
 
 ## Tests
 
-- `room::lifecycle::a_room_that_ends_with_its_manager_lifetime_is_reported`
-- `room::lifecycle::a_room_that_closes_slowly_reports_its_end_once_at_shutdown`
+- `room::ending::shutdown::a_room_that_ends_with_its_manager_lifetime_is_reported`
+- `room::ending::shutdown::a_room_that_closes_slowly_reports_its_end_once_at_shutdown`
 - `room::registry::tests::a_room_reports_its_end_once_unless_the_user_hung_up_first`
 - `room::registry::tests::handshake_rechecks_active_membership_after_revocation_and_publication`

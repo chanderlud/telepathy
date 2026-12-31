@@ -1,22 +1,21 @@
 //! Race-hunt reproductions: call_negotiation scope.
 //! See docs/findings/2026-12-01-core-race-hunt/call_negotiation.md
 
-use crate::common::{
+use crate::harness::{
     CallbackCapturingAudioHost, CallbackSpec, DEFAULT_SAMPLE_RATE, OutputOpenGate,
-    PendingAcceptProbe, StreamErrorProbe, TwoClientShutdownGuard, assert_call_slot_idle,
-    build_client, build_client_with, build_client_with_accept_probe, call_state_snapshot,
-    init_test_tracing, log_lines_containing, shared_relay_map, wait_for_connected,
-    wait_for_initial_sessions, wait_for_log_line, wait_for_log_line_count, wait_for_sessions,
-    wait_for_stable_session_pair,
+    PendingAcceptProbe, ScriptedFrame, ScriptedPeer, StreamErrorProbe, TwoClientShutdownGuard,
+    assert_call_slot_idle, build_client, build_client_with, build_client_with_accept_probe,
+    call_state_snapshot, init_test_tracing, log_lines_containing, shared_relay_map,
+    wait_for_connected, wait_for_initial_sessions, wait_for_log_line, wait_for_log_line_count,
+    wait_for_sessions, wait_for_stable_session_pair,
 };
-use crate::scripted_peer::{ScriptedFrame, ScriptedPeer};
 use iroh::SecretKey;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::call::slot::CallSlotState;
+use telepathy_core::engine::call::slot::CallSlotState;
 use telepathy_core::types::Contact;
 use telepathy_core::types::{CallState, CodecConfig, SessionStatus};
 

@@ -13,10 +13,10 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/session/idle.rs
-  - rust/telepathy-core/src/internal/session/negotiation/outgoing.rs
-  - rust/telepathy-core/src/internal/session/negotiation/incoming.rs
-  - rust/telepathy-core/src/internal/call/controller/mod.rs
+  - rust/telepathy-core/src/engine/session/idle.rs
+  - rust/telepathy-core/src/engine/session/negotiation/outgoing/
+  - rust/telepathy-core/src/engine/session/negotiation/incoming/
+  - rust/telepathy-core/src/engine/call/controller/
 tags: [block-list, contact-removal, goodbye, session-stopped, held-call, hang-up, crossing-goodbye, scripted-peer, mutation-campaign]
 ---
 
@@ -90,7 +90,7 @@ that reads nothing keeps its connection for `FINISH_TIMEOUT`, one second, as bef
 
 ## Test coverage
 
-With a scripted peer, in `call/offer_protocol.rs`:
+With a scripted peer, in `call/offer_protocol/held_answer.rs`:
 
 - `ms_calls_24_blocking_a_peer_whose_answer_is_held_hangs_up_on_it`
 - `ms_calls_24_removing_a_contact_whose_answer_is_held_hangs_up_on_it`

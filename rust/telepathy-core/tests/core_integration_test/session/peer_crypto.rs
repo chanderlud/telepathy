@@ -1,4 +1,6 @@
-use crate::common::{DEFAULT_SAMPLE_RATE, build_client, shared_address_lookup, shared_relay_map};
+use crate::harness::{
+    DEFAULT_SAMPLE_RATE, SESSION_ALPN, build_client, shared_address_lookup, shared_relay_map,
+};
 use iroh::endpoint::{ConnectingError, Connection, ConnectionError, presets};
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 use rustls::crypto::aws_lc_rs::{self, kx_group};
@@ -7,8 +9,6 @@ use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::types::{CodecConfig, Contact, SessionStatus};
 use tokio::time::timeout;
-
-use crate::scripted_peer::SESSION_ALPN;
 
 async fn assert_hybrid_required(result: Result<Connection, ConnectingError>) {
     // The close frame can arrive before or after iroh returns the connection.

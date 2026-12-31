@@ -12,8 +12,8 @@ symptoms:
 root_cause: async_error_handling
 resolution_type: code_fix
 related_components:
-  - lib/core/utils/dialog_utils.dart
-  - lib/widgets/contacts/add_entry_dialog.dart
+  - lib/widgets/dialogs.dart
+  - lib/widgets/contacts/add_entry/
   - lib/widgets/contacts/contact_widget.dart
   - lib/widgets/contacts/contacts_list.dart
 tags: [flutter, futures, session-manager, error-dialog, widget-test]

@@ -7,6 +7,8 @@ date: 2026-12-12
 
 # Decompose Telepathy Core into actors
 
+The plan is completed. Its links name the files of that time, and many have moved since.
+
 **Protect the existing race tests first.** Then extract the call slot and manager policies and move ownership one lifecycle at a time. Reuse the manager, peer and room tasks. Add one new serialization point per manager iteration for session publication and replacement. This directory is the only new long-lived task on the normal direct-call path.
 
 A developer should be able to test changes to room dial backoff with a sequence of events and a clock, without starting audio, a relay or a Flutter runtime. A change to chat admission should stay in the direct call and its tests. Keep real two-peer and room coverage for the behavior at those boundaries.

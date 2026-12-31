@@ -2,16 +2,13 @@
 //! scripted contact gives the stream a receive window of a few bytes, so a real session's
 //! write stalls until the test reads.
 
-use crate::common::{
+use crate::harness::{
     ClientHarness, DEFAULT_SAMPLE_RATE, PromptAnswers, RecordingEvents, RecordingTelepathyHandle,
-    build_client, call_state_snapshot, in_process_network_config, init_test_tracing, observe,
-    shared_relay_map, start_ready_manager, wait_for_connected, wait_for_log_line,
-    wait_for_room_join_count,
-};
-use crate::scripted_peer::{
     SESSION_ALPN, ScriptedControl, ScriptedRecv, ScriptedRejectReason, ScriptedSend,
-    bind_scripted_peer, open_scripted_session_with_window, open_scripted_stream,
-    read_scripted_control, send_scripted_control,
+    bind_scripted_peer, build_client, call_state_snapshot, in_process_network_config,
+    init_test_tracing, observe, open_scripted_session_with_window, open_scripted_stream,
+    read_scripted_control, send_scripted_control, shared_relay_map, start_ready_manager,
+    wait_for_connected, wait_for_log_line, wait_for_room_join_count,
 };
 use futures_util::{SinkExt, StreamExt};
 use iroh::endpoint::Connection;
@@ -20,8 +17,8 @@ use speedy::Writable;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::TelepathyHandle;
-use telepathy_core::internal::call::slot::CallSlotState;
+use telepathy_core::engine::TelepathyHandle;
+use telepathy_core::engine::call::slot::CallSlotState;
 use telepathy_core::overlay::Overlay;
 use telepathy_core::types::{
     CallState, CodecConfig, Contact, ManagerState, ScreenshareConfig, SessionStatus,
@@ -37,7 +34,7 @@ const STALLING_WINDOW: u32 = 4;
 const OPEN_WINDOW: u32 = 64 * 1024;
 
 /// How long the caller waits for an answer (`HELLO_TIMEOUT` and `OFFER_ANSWER_MARGIN`
-/// in `internal.rs`), and a little more.
+/// in `engine/mod.rs`), and a little more.
 const PAST_THE_OFFER_WINDOW: Duration = Duration::from_millis(12_500);
 
 /// Bound on anything the client does without waiting for the peer.

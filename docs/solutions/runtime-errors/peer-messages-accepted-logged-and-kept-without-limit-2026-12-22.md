@@ -15,12 +15,12 @@ symptoms:
 root_cause: missing_validation
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/call/chat.rs
-  - rust/telepathy-core/src/internal/room/join.rs
-  - rust/telepathy-core/src/internal/messages.rs
-  - rust/telepathy-core/src/flutter/logging.rs
-  - lib/core/utils/console.dart
-  - lib/widgets/contacts/add_entry_dialog.dart
+  - rust/telepathy-core/src/engine/call/chat/mod.rs
+  - rust/telepathy-core/src/engine/room/join/mod.rs
+  - rust/telepathy-core/src/engine/session/messages/mod.rs
+  - rust/telepathy-core/src/flutter/logging/mod.rs
+  - lib/core/logging/console.dart
+  - lib/widgets/contacts/add_entry/
 tags: [chat, attachments, rooms, limits, logging, tracing, privacy, retention]
 ---
 

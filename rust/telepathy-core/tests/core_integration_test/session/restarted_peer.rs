@@ -2,14 +2,12 @@
 //! that is started again. Its contact still holds the session of the process that is gone, and
 //! must tell that session from a slow one.
 
-use crate::common::{
-    ClientHarness, DEFAULT_SAMPLE_RATE, PendingAcceptProbe, build_client,
-    build_client_with_accept_probe, call_state_snapshot, init_test_tracing, log_lines_containing,
-    shared_relay_map, wait_for_connected, wait_for_log_line, wait_for_log_line_count,
-};
-use crate::scripted_peer::{
-    ScriptedControl, ScriptedRecv, ScriptedSend, bind_scripted_peer, open_scripted_session,
-    send_scripted_control,
+use crate::harness::{
+    ClientHarness, DEFAULT_SAMPLE_RATE, PendingAcceptProbe, ScriptedControl, ScriptedRecv,
+    ScriptedSend, bind_scripted_peer, build_client, build_client_with_accept_probe,
+    call_state_snapshot, init_test_tracing, log_lines_containing, open_scripted_session,
+    send_scripted_control, shared_relay_map, wait_for_connected, wait_for_log_line,
+    wait_for_log_line_count,
 };
 use iroh::endpoint::Connection;
 use iroh::{Endpoint, PublicKey, SecretKey};

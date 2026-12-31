@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from harness.evidence import sanitize_nodeid
 from harness.process import CliProcess, kill_leftover_cli_processes
 from harness.topology import TopologyManager
 
@@ -260,16 +261,6 @@ def pytest_report_header(config: pytest.Config) -> list[str]:
     return []
 
 
-def _sanitize_nodeid(nodeid: str) -> str:
-    safe = []
-    for char in nodeid:
-        if char.isalnum() or char in ("-", "_", "."):
-            safe.append(char)
-        else:
-            safe.append("_")
-    return "".join(safe)
-
-
 def _serialize_topology(topology: TopologyManager) -> dict[str, Any]:
     discovery: dict[str, dict[str, str]] = {}
     for namespace in topology.client_namespaces:
@@ -369,7 +360,7 @@ def _record_test_artifacts(item: pytest.Item, teardown_error: BaseException | No
 
     artifacts_root = getattr(config, "_system_test_artifacts_dir", SYSTEM_TEST_ROOT / "artifacts")
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    test_dir = artifacts_root / f"{_sanitize_nodeid(item.nodeid)}__{timestamp}"
+    test_dir = artifacts_root / f"{sanitize_nodeid(item.nodeid)}__{timestamp}"
     test_dir.mkdir(parents=True, exist_ok=True)
 
     payload = _build_debug_artifact_payload(

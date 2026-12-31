@@ -7,6 +7,8 @@ description: Regenerate and commit the Flutter Rust Bridge bindings. Use after c
 
 CI regenerates the bindings and fails on any difference. They include the doc comments of public members. The output depends on the codegen version and the Rust toolchain, so match both to CI. Never edit the generated files by hand.
 
+The generator writes one Dart file for each Rust module that defines a public item, so moving an item changes the Dart import. The app imports the types through `lib/core/types.dart`: export the file of a new module under `types` there.
+
 ## Regenerate
 
 ```sh

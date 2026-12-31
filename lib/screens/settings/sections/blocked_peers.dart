@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
-import 'package:telepathy/core/utils/format_utils.dart';
+import 'package:telepathy/core/formatting.dart';
 import 'package:telepathy/ui/ui.dart';
 import 'package:telepathy/widgets/contacts/peer_menu.dart';
 

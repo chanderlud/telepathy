@@ -3,8 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:telepathy/core/terms.dart';
-import 'package:telepathy/core/utils/format_utils.dart';
+import 'package:telepathy/screens/terms/terms.dart';
+import 'package:telepathy/core/formatting.dart';
 import 'package:telepathy/screens/terms/legal_link.dart';
 import 'package:telepathy/ui/ui.dart';
 

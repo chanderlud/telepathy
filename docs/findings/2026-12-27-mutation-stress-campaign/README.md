@@ -35,6 +35,22 @@ The high ones:
 
 What a peer could do to an app that does not answer events, for example a phone app in the background, is bounded now. MS-ROOMS-14, 20, 21 and 22 and MS-VIDEO-02 cover it, and the table under MS-ROOMS-20 lists every event with its bound.
 
+## File names in the records
+
+The records name each file as it was when they were written. After them the code was divided into smaller modules, without a change in what it does, so many files have moved since `a5caf95d`:
+
+| In the records | Now |
+| --- | --- |
+| `rust/telepathy-core/src/internal/` | `src/engine/`, with a folder for what was one long file, for example `call/slot/` and `room/controller/` |
+| `internal.rs`, `callbacks.rs` | `engine/handle/`, `engine/frontend_events/` |
+| `media/audio.rs`, `media/device_thread.rs`, `messages.rs` | `engine/media/devices/`, `engine/session/messages/` |
+| `rust/telepathy-audio/src/internal/` | `src/dsp/`, `src/processor/` |
+| `core_integration_test/common.rs`, `room/lifecycle.rs`, `call/lifecycle.rs`, `call/accepted_offers.rs` | `harness/`, `room/`, `call/start/` and `call/glare/`, `call/scripted_call/` |
+| `lib/core/utils/` | `lib/core/` by subject, `lib/widgets/`, `lib/controllers/` |
+| `system-tests/tests/test_scenarios.py` | `tests/calls/`, `tests/rooms/`, `tests/sessions/`, and `harness/clients/` for the helpers |
+
+A test kept its name when it moved, so `git grep <test name>` finds it.
+
 ## Mutants
 
 | Area | Mutants | Caught, including timeouts | Do not compile or run here | Left, each with a class and a reason |
@@ -51,18 +67,18 @@ The runs were made at the commit each record names. Later fixes were checked wit
 
 ## Tests
 
-Run on Linux with retries and reruns turned off. The last column is the code of 2026-12-30 with `master` merged up to `373d1b08` and the fixes that followed. The coverage was measured at `a2bf2e91`, before `master` was merged.
+Run on Linux with retries and reruns turned off. The last column is the code of 2026-12-30 with `master` merged up to `373d1b08` and the fixes and the division into smaller modules that followed. That division moved 14 tests and the two skipped ones from the main suite to the core integration suite. The coverage was measured at `a2bf2e91`, before `master` was merged.
 
 | Suite | At `a485f97b` | At the end |
 | --- | --- | --- |
-| Rust main suite | 474 passed, 2 skipped | 815 passed, 2 skipped |
-| Core integration suite | 345 passed | 464 passed, in each of 10 rounds |
+| Rust main suite | 474 passed, 2 skipped | 801 passed |
+| Core integration suite | 345 passed | 478 passed, in each of 10 rounds, 2 skipped |
 | Flutter tests | 611 passed, 2 skipped | 1,250 passed |
 | Line coverage of `lib/` | 90.0% | 96.5% |
 | Line coverage of the Rust production code | not measured | 96.9% |
 | System tests | 124 passed, 3 skipped | 316 passed, 51 skipped |
 | Browser tests | 24 passed | 67 passed |
-| Script tests | 19 passed | 43 passed |
+| Script tests | 19 passed | 55 passed |
 
 The system tests ran as a normal user through `run-in-user-namespace.sh`. The 51 that are skipped there test the launchers themselves or make namespaces of their own, and they passed outside it. The baselines of the system and browser tests were taken after the first fixes of the CLI, before the harness changed. `cargo fmt`, Clippy for the three packages with all targets and features, `dart format` and `flutter analyze` are clean, apart from seven older Clippy warnings in the tests and an example of `telepathy-audio`. The generated bindings match the code.
 

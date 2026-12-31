@@ -2,11 +2,7 @@
 //! the identity it runs, so neither a stalled frontend nor a prepared profile
 //! switch has a say, and strangers cannot use up the room contacts need.
 
-use crate::common::*;
-use crate::scripted_peer::{
-    SESSION_ALPN, ScriptedControl, ScriptedRejectReason, bind_scripted_peer, open_scripted_session,
-    read_scripted_control, send_scripted_control,
-};
+use crate::harness::*;
 use iroh::endpoint::{ConnectionError, presets};
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 use std::future::pending;
@@ -14,8 +10,8 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::TelepathyHandle;
-use telepathy_core::internal::call::slot::CallSlotState;
+use telepathy_core::engine::TelepathyHandle;
+use telepathy_core::engine::call::slot::CallSlotState;
 use telepathy_core::overlay::Overlay;
 use telepathy_core::types::{CallState, CodecConfig, Contact, ScreenshareConfig};
 use tokio::net::UdpSocket;
@@ -24,7 +20,7 @@ use tokio::time::{Instant, sleep, timeout};
 
 /// How long any step may take once its trigger happened.
 const BOUND: Duration = Duration::from_secs(10);
-/// `MAX_INCOMING_HANDSHAKES` in `iteration.rs`.
+/// `MAX_INCOMING_HANDSHAKES` in `runtime/manager/iteration/mod.rs`.
 const MAX_INCOMING_HANDSHAKES: usize = 64;
 
 type Host = MockAudioHost<MockAudioInput, MockAudioOutput>;

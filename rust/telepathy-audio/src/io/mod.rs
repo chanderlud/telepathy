@@ -1,5 +1,6 @@
 //! Audio capture and playback streams.
 
+pub mod adapters;
 pub mod input;
 pub mod output;
 pub mod traits;

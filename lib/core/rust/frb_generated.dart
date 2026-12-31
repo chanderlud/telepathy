@@ -7,7 +7,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'flutter.dart';
 import 'flutter/logging.dart';
-import 'flutter/utils.dart';
+import 'flutter/peer_ids.dart';
 import 'frb_generated.dart';
 import 'frb_generated.io.dart'
     if (dart.library.js_interop) 'frb_generated.web.dart';
@@ -81,7 +81,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 1525850477;
+  int get rustContentHash => 107220914;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -373,7 +373,7 @@ abstract class RustLibApi extends BaseApi {
 
   Stream<String> crateFlutterLoggingCreateLogStream();
 
-  (String, Uint8List) crateFlutterUtilsGenerateKeys();
+  (String, Uint8List) crateFlutterPeerIdsGenerateKeys();
 
   bool crateTypesNetworkIsAllowedServerUrl({required String url});
 
@@ -384,15 +384,15 @@ abstract class RustLibApi extends BaseApi {
 
   Future<NetworkSettings> crateTypesNetworkNetworkSettingsDefault();
 
-  String crateFlutterUtilsPeerIdFromKey({required List<int> key});
+  String crateFlutterPeerIdsPeerIdFromKey({required List<int> key});
 
-  String crateFlutterUtilsRoomHash({required List<String> peers});
+  String crateFlutterPeerIdsRoomHash({required List<String> peers});
 
   void crateFlutterLoggingRustSetUp();
 
   Future<Statistics> crateTypesEventStatisticsDefault();
 
-  bool crateFlutterUtilsValidatePeerId({required String peerId});
+  bool crateFlutterPeerIdsValidatePeerId({required String peerId});
 
   RustArcIncrementStrongCountFnType get rust_arc_increment_strong_count_ArcHost;
 
@@ -2995,7 +2995,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  (String, Uint8List) crateFlutterUtilsGenerateKeys() {
+  (String, Uint8List) crateFlutterPeerIdsGenerateKeys() {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -3005,13 +3005,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_record_string_list_prim_u_8_strict,
         decodeErrorData: null,
       ),
-      constMeta: kCrateFlutterUtilsGenerateKeysConstMeta,
+      constMeta: kCrateFlutterPeerIdsGenerateKeysConstMeta,
       argValues: [],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateFlutterUtilsGenerateKeysConstMeta =>
+  TaskConstMeta get kCrateFlutterPeerIdsGenerateKeysConstMeta =>
       const TaskConstMeta(
         debugName: 'generate_keys',
         argNames: [],
@@ -3116,7 +3116,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  String crateFlutterUtilsPeerIdFromKey({required List<int> key}) {
+  String crateFlutterPeerIdsPeerIdFromKey({required List<int> key}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -3127,20 +3127,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_String,
         decodeErrorData: sse_decode_dart_error,
       ),
-      constMeta: kCrateFlutterUtilsPeerIdFromKeyConstMeta,
+      constMeta: kCrateFlutterPeerIdsPeerIdFromKeyConstMeta,
       argValues: [key],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateFlutterUtilsPeerIdFromKeyConstMeta =>
+  TaskConstMeta get kCrateFlutterPeerIdsPeerIdFromKeyConstMeta =>
       const TaskConstMeta(
         debugName: 'peer_id_from_key',
         argNames: ['key'],
       );
 
   @override
-  String crateFlutterUtilsRoomHash({required List<String> peers}) {
+  String crateFlutterPeerIdsRoomHash({required List<String> peers}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -3151,13 +3151,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_String,
         decodeErrorData: sse_decode_dart_error,
       ),
-      constMeta: kCrateFlutterUtilsRoomHashConstMeta,
+      constMeta: kCrateFlutterPeerIdsRoomHashConstMeta,
       argValues: [peers],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateFlutterUtilsRoomHashConstMeta => const TaskConstMeta(
+  TaskConstMeta get kCrateFlutterPeerIdsRoomHashConstMeta =>
+      const TaskConstMeta(
         debugName: 'room_hash',
         argNames: ['peers'],
       );
@@ -3210,7 +3211,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  bool crateFlutterUtilsValidatePeerId({required String peerId}) {
+  bool crateFlutterPeerIdsValidatePeerId({required String peerId}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -3221,13 +3222,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_bool,
         decodeErrorData: null,
       ),
-      constMeta: kCrateFlutterUtilsValidatePeerIdConstMeta,
+      constMeta: kCrateFlutterPeerIdsValidatePeerIdConstMeta,
       argValues: [peerId],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateFlutterUtilsValidatePeerIdConstMeta =>
+  TaskConstMeta get kCrateFlutterPeerIdsValidatePeerIdConstMeta =>
       const TaskConstMeta(
         debugName: 'validate_peer_id',
         argNames: ['peerId'],

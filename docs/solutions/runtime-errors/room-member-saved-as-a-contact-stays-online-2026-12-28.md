@@ -12,8 +12,8 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/session/bootstrap.rs
-  - rust/telepathy-core/src/internal/session/idle.rs
+  - rust/telepathy-core/src/engine/session/bootstrap.rs
+  - rust/telepathy-core/src/engine/session/idle.rs
 tags: [rooms, contacts, session-status, placeholder]
 ---
 
@@ -34,4 +34,4 @@ The session asks for the contact as it is now, which it already did for the cont
 
 ## Tests
 
-`room::lifecycle::a_member_saved_during_the_room_keeps_its_session_and_shows_its_end`
+`room::members::unsaved_member::a_member_saved_during_the_room_keeps_its_session_and_shows_its_end`

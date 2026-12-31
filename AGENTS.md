@@ -12,6 +12,7 @@ Nothing loads these files automatically. Read the ones that match the task befor
 
 | When | Read |
 | --- | --- |
+| Adding code to a file, adding, moving or splitting a file or module, or reviewing such a change | `.agents/rules/code-layout.md` |
 | Writing, changing or reviewing a test | `.agents/rules/testing.md` |
 | Writing a comment longer than two lines, or reviewing or trimming comments | `.agents/rules/comments.md` |
 | Adding or changing a Rust type, its fields or a public API | `.agents/rules/rust-api-design.md` |
@@ -42,6 +43,12 @@ Skills are in `.agents/skills/<name>/SKILL.md`:
 
 ## Checks
 
+After adding code or files in any language:
+
+```sh
+python3 .github/scripts/check_layout.py
+```
+
 After Rust edits, where the package is `telepathy_core`, `telepathy-audio` or `telepathy-cli`:
 
 ```sh
@@ -51,7 +58,7 @@ cargo clippy --manifest-path rust/Cargo.toml -p <package> --all-targets --all-fe
 
 Clippy reports most items that are out of order. Move the item instead of allowing the lint.
 
-After Dart edits:
+After Dart edits. In a new worktree run `flutter pub get` first, because without it `dart format` uses another style and changes hundreds of files:
 
 ```sh
 dart format .
@@ -64,6 +71,12 @@ Some Flutter tests load the debug `telepathy_core` library, so build it before `
 
 ## Code Review Rules
 
+- Apply `.agents/rules/code-layout.md` to the files and folders as the change leaves them, not only to the added lines. Ask for a fix in the same pull request when:
+  - a file now covers a second subject, or its name no longer says what is in it, even if CI's size limits still pass
+  - a new file is in a folder it doesn't belong to, or a module has a name that fits anything
+  - unit tests are added inline to a file that already has more than a few, or could run through the public API as integration tests
+  - a limit in `check_layout.py` is raised, or a file is excluded from it
+  - a fixture, a test double or test-only code is added to a production module
 - Flag Rust items that break the order under Conventions, and ask for a fix before approving. CI runs Clippy only on library and binary code for Linux, so check these in the diff:
   - items in tests, benches, examples and code for other platforms
   - an `impl` block that is not directly after its type or trait

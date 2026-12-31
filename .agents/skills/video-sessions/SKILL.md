@@ -12,12 +12,13 @@ The reasoning behind these rules is in
 
 ## Map
 
-- `internal/video/mod.rs`: `VideoSessions` (per-peer session table), wire types, `VideoEnvelope`.
-- `internal/video/call/mod.rs`: `CallVideo`, the per-call coordinator driven by the direct call controller, the per-session `session_video` table, and the video start and stop requests on `CallPorts`.
-- `internal/call/port.rs`: the call's port and `CallPorts`, which public requests use to find it. Video requests reach `CallVideo` only through the port of the call that owns the slot.
-- `internal/video/transport/mod.rs`: media streams, preambles, and `InboundStreams` routing.
-- `internal/video/platform/mod.rs` + `desktop_ffmpeg.rs` / `unsupported.rs`: the compile-time adapter, `CapabilityCache`, decoder preference.
-- `internal/call/controller/tests.rs` covers native direct calls that need private session setup. It builds a real `TelepathyHandle` and runs one session through the handle's `Sessions`.
+- `engine/video/sessions/`: `VideoSessions`, the per-peer session table.
+- `engine/video/control.rs`: the wire types and `VideoEnvelope`. `preamble.rs` and `descriptor.rs` hold the start of a media stream and its format.
+- `engine/video/call/`: `CallVideo`, the per-call coordinator driven by the direct call controller. `requests.rs` holds the video start and stop requests on `CallPorts`.
+- `engine/call/port.rs`: the call's port and `CallPorts`, which public requests use to find it. Video requests reach `CallVideo` only through the port of the call that owns the slot.
+- `engine/video/transport/mod.rs`: media streams, preambles, and `InboundStreams` routing.
+- `engine/video/platform/`: the compile-time adapter (`desktop_ffmpeg/` or `unsupported.rs`), `CapabilityCache`, decoder preference.
+- `engine/call/controller/tests/` covers native direct calls that need private session setup. It builds a real `TelepathyHandle` and runs one session through the handle's `Sessions`.
 - Flutter: `StateController.videoLifecycle` and `CallControls`.
 
 ## Invariants
@@ -46,8 +47,8 @@ The reasoning behind these rules is in
 
 ## Conventions
 
-- Import video types at the top of the file (`use crate::internal::video::VideoWorkerStartup;`) instead of spelling
-  inline paths such as `crate::internal::video::VideoWorkerStartup::Failed`. Rename an import only to resolve a conflict.
+- Import video types at the top of the file (`use crate::engine::video::VideoWorkerStartup;`) instead of spelling
+  inline paths such as `crate::engine::video::VideoWorkerStartup::Failed`. Rename an import only to resolve a conflict.
 - Keep video modules `pub(crate)`; test internals with in-crate tests, not feature-gated visibility.
 
 ## Tests

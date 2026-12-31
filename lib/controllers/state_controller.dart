@@ -1,8 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:telepathy/core/utils/index.dart';
-import 'package:telepathy/core/utils/mobile_call.dart';
+import 'package:telepathy/core/calls/mobile_call.dart';
+import 'package:telepathy/core/calls/sound_effects.dart';
+import 'package:telepathy/core/formatting.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/types.dart';
 import 'package:telepathy/models/index.dart';

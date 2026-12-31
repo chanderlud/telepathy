@@ -1,8 +1,7 @@
 //! A frontend that stops answering holds no call slot, device, session worker or shutdown.
 //! C1 to C5 are coverage rows of phase 1 of
 //! docs/plans/2026-12-18-002-fix-network-race-audit-findings-plan.md.
-use crate::common::*;
-use crate::scripted_peer::{ScriptedControl, ScriptedFrame, ScriptedPeer};
+use crate::harness::*;
 use iroh::{PublicKey, SecretKey};
 use std::future::Future;
 use std::sync::atomic::Ordering::Relaxed;
@@ -10,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::call::slot::{CallSlot, CallSlotState};
+use telepathy_core::engine::call::slot::{CallSlot, CallSlotState};
 use telepathy_core::types::{
     CallState, CodecConfig, Contact, IncomingCall, ReceivedChat, SessionStatus, Statistics,
 };

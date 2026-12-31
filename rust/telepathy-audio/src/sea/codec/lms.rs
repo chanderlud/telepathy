@@ -105,6 +105,11 @@ impl SeaLMS {
     }
 }
 
+#[inline(always)]
+pub fn clamp_i16(v: i32) -> i16 {
+    v.clamp(i16::MIN as i32, i16::MAX as i32) as i16
+}
+
 #[cfg(test)]
 mod tests {
     use super::SeaLMS;

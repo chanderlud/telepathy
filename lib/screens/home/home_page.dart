@@ -2,7 +2,7 @@ import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/constants/app_constants.dart';
-import 'package:telepathy/core/utils/index.dart';
+import 'package:telepathy/widgets/home/layout_context.dart';
 import 'package:telepathy/widgets/call/call.dart';
 import 'package:telepathy/widgets/chat/chat.dart';
 import 'package:telepathy/widgets/contacts/contacts.dart';

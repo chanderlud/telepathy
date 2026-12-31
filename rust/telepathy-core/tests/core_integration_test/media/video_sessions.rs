@@ -1,4 +1,4 @@
-use crate::common::{
+use crate::harness::{
     CallbackSpec, DEFAULT_SAMPLE_RATE, TwoClientShutdownGuard, build_client_with,
     init_test_tracing, shared_relay_map, wait_for_connected, wait_for_initial_sessions,
 };
@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::call::slot::CallSlotState;
+use telepathy_core::engine::call::slot::CallSlotState;
 use telepathy_core::types::{
     CallState, CodecConfig, Contact, VideoCapabilityAvailability, VideoSource, VideoStartOutcome,
     VideoUnavailable,

@@ -37,7 +37,7 @@ An uncoordinated collision test was also insufficient: remote bootstrap could wi
 
 ## Solution
 
-The deferred listener now races candidate cancellation and connection closure against stream acceptance in [`bootstrap.rs`](../../../rust/telepathy-core/src/internal/session/bootstrap.rs):
+The deferred listener now races candidate cancellation and connection closure against stream acceptance in [`bootstrap.rs`](../../../rust/telepathy-core/src/engine/session/bootstrap.rs):
 
 ```rust
 select! {
@@ -50,7 +50,7 @@ select! {
 }
 ```
 
-The integration regression [`shutdown_cancels_deferred_listener_candidate_before_stream_bootstrap`](../../../rust/telepathy-core/tests/core_integration_test/session/lifecycle.rs) locks the remote session map before releasing its connecting callback. It waits for deferred-candidate registration, bounds target shutdown, releases the lock before cleanup, then verifies both clients shut down and the target call slot is idle.
+The integration regression [`shutdown_cancels_deferred_listener_candidate_before_stream_bootstrap`](../../../rust/telepathy-core/tests/core_integration_test/session/deferred_candidate.rs) locks the remote session map before releasing its connecting callback. It waits for deferred-candidate registration, bounds target shutdown, releases the lock before cleanup, then verifies both clients shut down and the target call slot is idle.
 
 ## Why This Works
 
