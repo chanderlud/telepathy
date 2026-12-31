@@ -233,18 +233,6 @@ async fn start_capture() -> Result<AudioInputHandle<Stream>, Error> {
 The microphone runs at 48 kHz if the browser allows it, and otherwise at the browser's own
 rate. Set `output_sample_rate` if you need a fixed one.
 
-## Faster noise suppression
-
-Telepathy builds with a [fork of nnnoiseless](https://github.com/chanderlud/nnnoiseless/tree/wasm-optimization)
-that has SIMD code for x86-64, ARM64 and WebAssembly. A crate on crates.io cannot depend on
-a git repository, so you get the original unless you add this to the `Cargo.toml` of your
-workspace. The fork needs Rust 1.98.
-
-```toml
-[patch.crates-io]
-nnnoiseless = { git = "https://github.com/chanderlud/nnnoiseless", branch = "wasm-optimization" }
-```
-
 ## Examples
 
 Run them from a [checkout](https://github.com/chanderlud/telepathy/tree/master/rust/telepathy-audio/examples)

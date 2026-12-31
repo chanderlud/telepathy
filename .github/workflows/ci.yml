@@ -113,7 +113,7 @@ jobs:
       - name: Lint with flutter analyze
         run: flutter analyze --fatal-infos --fatal-warnings
 
-  # Other apps build telepathy-audio from crates.io, without the workspace's patches.
+  # Builds telepathy-audio outside the workspace, as other apps do.
   check_audio_crate:
     needs: select_jobs
     if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'check_audio_crate') }}

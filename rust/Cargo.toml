@@ -10,11 +10,6 @@ resolver = "2"
 arbitrary_source_item_ordering = "warn"
 self_named_module_files = "warn"
 
-# The app builds with a faster fork that crates.io cannot reference. Users of the
-# published telepathy-audio get the upstream release instead.
-[patch.crates-io]
-nnnoiseless = { git = "https://github.com/chanderlud/nnnoiseless", branch = "wasm-optimization" }
-
 [profile.release]
 opt-level = 3
 lto = true

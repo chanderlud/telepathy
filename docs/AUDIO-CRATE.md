@@ -42,13 +42,6 @@ updates in the repository's latest release, and would offer the crate as a new a
 A published version is permanent. `cargo yank --version <version> telepathy-audio` stops new
 projects from choosing it, and existing ones keep working. Then release a fixed version.
 
-## Dependencies
-
-crates.io has no git dependencies. `rust/Cargo.toml` therefore patches `nnnoiseless` with our
-fork for the app, while users of the crate get the upstream release. The `Check Audio Crate`
-job builds the package without the patch, so it fails when the crate needs something that only
-the fork has.
-
 ## Settings
 
 The workflow has no secret. crates.io trusts it through these values, under the crate's
