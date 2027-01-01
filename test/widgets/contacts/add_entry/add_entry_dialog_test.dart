@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
 import 'package:telepathy/controllers/profiles/profiles_controller.dart';
 import 'package:telepathy/controllers/state_controller.dart';
+import 'package:telepathy/controllers/statistics_controller.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/types.dart';
@@ -37,6 +38,8 @@ void main() {
   List<SingleChildWidget> providersFor(Harness harness) => [
         ChangeNotifierProvider<ProfilesController>.value(
             value: harness.profilesController),
+        ChangeNotifierProvider<StatisticsController>(
+            create: (_) => StatisticsController()),
         ChangeNotifierProvider<StateController>.value(
             value: harness.stateController),
         Provider<Telepathy>.value(value: _TestTelepathy()),
@@ -729,8 +732,7 @@ void main() {
 
     expect(find.text('Weekend Gaming'), findsOneWidget);
     expect(find.text('3/4 online'), findsOneWidget);
-    expect(find.text('3 online'), findsOneWidget);
-    expect(find.text('1 offline'), findsOneWidget);
+    expect(find.text('Offline'), findsOneWidget);
     expect(find.text('You'), findsOneWidget);
     expect(find.text('Ada'), findsOneWidget);
     expect(find.text('Grace'), findsOneWidget);

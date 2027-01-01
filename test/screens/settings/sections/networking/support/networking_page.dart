@@ -168,6 +168,10 @@ class FakeTelepathy implements Telepathy {
   void setContactOutputVolume({required Contact contact}) {}
 
   @override
+  void setMemberOutputVolume(
+      {required String peerId, required double decibel}) {}
+
+  @override
   void setDeafened({required bool deafened}) {}
 
   @override

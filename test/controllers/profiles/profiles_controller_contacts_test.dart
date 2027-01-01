@@ -95,17 +95,94 @@ void main() {
         await fixture.storage.read(key: 'alpha-contacts'), contains(colleague));
   });
 
-  group('blocked peers', () {
-    Future<ProfilesController> reload() async {
-      final ProfilesController controller = ProfilesController(
-        storage: const FlutterSecureStorage(),
-        options: SharedPreferencesAsync(),
-        roomHasher: joinedRoomHash,
-      );
-      await controller.init(const <String>[]);
-      return controller;
-    }
+  Future<ProfilesController> reload() async {
+    final ProfilesController controller = ProfilesController(
+      storage: const FlutterSecureStorage(),
+      options: SharedPreferencesAsync(),
+      roomHasher: joinedRoomHash,
+    );
+    await controller.init(const <String>[]);
+    return controller;
+  }
 
+  group('the volume of a room member', () {
+    test('outlives a restart and reaches the backend before the room',
+        () async {
+      final fixture = await profilesFixture();
+      final ProfilesController controller = fixture.controller;
+      final ScriptedTelepathy telepathy = fixture.telepathy;
+      final String friend = generateKeys().$1;
+      final String stranger = generateKeys().$1;
+      final String unheard = generateKeys().$1;
+      controller.addContact('Zoë Okafor-Ståhl', friend, telepathy: telepathy);
+      int changes = 0;
+      controller.volumeChanges.addListener(() => changes++);
+
+      controller.setVolumeOf(friend, 3, telepathy: telepathy);
+      controller.setVolumeOf(stranger, -9, telepathy: telepathy);
+      expect(changes, 2);
+      expect(telepathy.contactVolumes, <(String, double)>[(friend, 3)]);
+      expect(telepathy.memberVolumes, <(String, double)>[(stranger, -9)]);
+      await controller.saveVolumeOf(friend, telepathy: telepathy);
+      await controller.saveVolumeOf(stranger, telepathy: telepathy);
+
+      final ProfilesController restarted = await reload();
+      expect(restarted.volumeOf(friend), 3);
+      expect(restarted.volumeOf(stranger), -9);
+      expect(restarted.volumeOf(unheard), 0);
+
+      telepathy.memberVolumes.clear();
+      final Room room = restarted.addRoom('Friday Retro',
+          <String>[restarted.peerId, friend, _base32(stranger), unheard]);
+      restarted.applyMemberVolumes(room, telepathy: telepathy);
+      expect(telepathy.memberVolumes,
+          <(String, double)>[(stranger, -9), (unheard, 0)],
+          reason: 'the backend has the volumes of contacts already');
+    });
+
+    test('goes to the contact they become', () async {
+      final fixture = await profilesFixture();
+      final ProfilesController controller = fixture.controller;
+      final String stranger = generateKeys().$1;
+      controller.setVolumeOf(stranger, -9, telepathy: fixture.telepathy);
+      await controller.saveVolumeOf(stranger, telepathy: fixture.telepathy);
+
+      final Contact contact = controller.addContact('Tomás Ortega', stranger,
+          telepathy: fixture.telepathy);
+      await controller.settled();
+
+      expect(contact.outputVolume(), -9);
+      final ProfilesController restarted = await reload();
+      expect(restarted.volumeOf(stranger), -9);
+      expect(restarted.currentProfile.memberVolumes, isEmpty);
+    });
+
+    test('is ignored when what was stored is no volume', () async {
+      final fixture = await profilesFixture();
+      await fixture.storage.write(
+          key: 'alpha-memberVolumes',
+          value: jsonEncode(<String, Object?>{
+            'loud': 400,
+            'text': 'full',
+            'missing': null,
+            'quiet': -4.5,
+          }));
+
+      final ProfilesController restarted = await reload();
+
+      expect(<double>[
+        for (final String id in <String>['loud', 'text', 'missing', 'quiet'])
+          restarted.volumeOf(id),
+      ], <double>[
+        0,
+        0,
+        0,
+        -4.5
+      ]);
+    });
+  });
+
+  group('blocked peers', () {
     test('a block outlives a restart and stays with its profile', () async {
       final fixture = await profilesFixture();
       final ProfilesController controller = fixture.controller;

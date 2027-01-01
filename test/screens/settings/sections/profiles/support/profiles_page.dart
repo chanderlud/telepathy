@@ -128,6 +128,7 @@ class FakeProfilesController extends ProfilesController {
       contacts: <String, Contact>{},
       rooms: <String, Room>{},
       blocked: <String, String?>{},
+      memberVolumes: <String, double>{},
     );
     _activeProfile = _activeProfile.isEmpty ? id : _activeProfile;
     notifyListeners();

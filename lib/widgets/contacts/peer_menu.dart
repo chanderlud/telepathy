@@ -20,11 +20,17 @@ class PeerMenu extends StatelessWidget {
   /// Runs once the peer was blocked from this menu.
   final VoidCallback? onBlocked;
 
+  /// What the menu shows above its actions.
+  final List<Widget> details;
+  final double minWidth;
+
   const PeerMenu({
     super.key,
     required this.peerId,
     required this.builder,
     this.onBlocked,
+    this.details = const <Widget>[],
+    this.minWidth = 140,
   });
 
   @override
@@ -34,7 +40,9 @@ class PeerMenu extends StatelessWidget {
         .blockedAmong(<String>[peerId]).isNotEmpty;
 
     return TpContextMenu(
+      minWidth: minWidth,
       menuChildren: <Widget>[
+        ...details,
         if (blocked)
           TpMenuItem(
             label: 'Unblock',

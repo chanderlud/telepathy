@@ -118,6 +118,7 @@ void main() {
         'gamma-contacts',
         'gamma-rooms',
         'gamma-blocked',
+        'gamma-memberVolumes',
         'gamma-nickname',
       ],
     );

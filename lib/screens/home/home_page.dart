@@ -148,7 +148,8 @@ class HomePage extends StatelessWidget {
                         Expanded(
                             child: SizedBox.expand(
                                 child: inRoom
-                                    ? const RoomDetailsWidget()
+                                    ? const RoomDetailsWidget(
+                                        showsStatistics: true)
                                     : contactsList))
                       else
                         Container(
@@ -156,7 +157,8 @@ class HomePage extends StatelessWidget {
                           child: inRoom
                               ? SizedBox(
                                   height: topHeight,
-                                  child: const RoomDetailsWidget())
+                                  child: const RoomDetailsWidget(
+                                      showsStatistics: true))
                               : contactsList,
                         ),
                       SizedBox.square(dimension: isCompact ? 10 : 20),

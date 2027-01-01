@@ -87,6 +87,10 @@ class FakeTelepathy implements Telepathy {
       );
 
   @override
+  void setMemberOutputVolume(
+      {required String peerId, required double decibel}) {}
+
+  @override
   Future<void> sendChat({required ChatMessage message}) async {
     sentChats.add(message);
   }

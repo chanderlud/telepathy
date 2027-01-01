@@ -190,6 +190,7 @@ class _StoredProfiles extends ProfilesController {
         },
         rooms: <String, Room>{},
         blocked: <String, String?>{'peer-spam': 'Gewinnspiel'},
+        memberVolumes: <String, double>{},
       ),
     };
   }

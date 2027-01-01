@@ -16,6 +16,8 @@ class TpSlider extends StatefulWidget {
     this.divisions,
     this.label,
     this.semanticLabel,
+    this.formatValue,
+    this.adjustsVertically = true,
     this.onChangeStart,
     this.onChangeEnd,
     this.focusNode,
@@ -37,6 +39,13 @@ class TpSlider extends StatefulWidget {
 
   /// Accessible name of the slider.
   final String? semanticLabel;
+
+  /// Writes a value the way it is announced. Without it, [label] is announced
+  /// for the current value and a percentage for those next to it.
+  final String Function(double value)? formatValue;
+
+  /// Whether the up and down arrow keys adjust the slider too.
+  final bool adjustsVertically;
   final ValueChanged<double>? onChangeStart;
   final ValueChanged<double>? onChangeEnd;
   final FocusNode? focusNode;
@@ -148,10 +157,13 @@ class _TpSliderState extends State<TpSlider>
     return <ShortcutActivator, Intent>{
       const SingleActivator(LogicalKeyboardKey.arrowRight):
           const _AdjustIntent(1),
-      const SingleActivator(LogicalKeyboardKey.arrowUp): const _AdjustIntent(1),
+      if (widget.adjustsVertically) ...<ShortcutActivator, Intent>{
+        const SingleActivator(LogicalKeyboardKey.arrowUp):
+            const _AdjustIntent(1),
+        const SingleActivator(LogicalKeyboardKey.arrowDown):
+            const _AdjustIntent(-1),
+      },
       const SingleActivator(LogicalKeyboardKey.arrowLeft):
-          const _AdjustIntent(-1),
-      const SingleActivator(LogicalKeyboardKey.arrowDown):
           const _AdjustIntent(-1),
       const SingleActivator(LogicalKeyboardKey.pageUp): _AdjustIntent(page),
       const SingleActivator(LogicalKeyboardKey.pageDown): _AdjustIntent(-page),
@@ -164,6 +176,8 @@ class _TpSliderState extends State<TpSlider>
 
   String _describe(double fraction) {
     final double v = _valueFor(fraction);
+    final String Function(double)? formatValue = widget.formatValue;
+    if (formatValue != null) return formatValue(v);
     if (widget.label != null && v == widget.value) return widget.label!;
     return '${(_snap(fraction) * 100).round()}%';
   }
@@ -239,7 +253,7 @@ class _TpSliderState extends State<TpSlider>
       slider: true,
       label: widget.semanticLabel,
       enabled: _enabled,
-      value: _describe(fraction),
+      value: widget.formatValue?.call(widget.value) ?? _describe(fraction),
       increasedValue: _describe(fraction + _step),
       decreasedValue: _describe(fraction - _step),
       onIncrease: _enabled ? () => _keyboardAdjust(_step) : null,

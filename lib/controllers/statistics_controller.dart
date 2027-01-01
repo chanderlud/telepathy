@@ -9,6 +9,7 @@ class StatisticsController extends ChangeNotifier {
   static const int lossWindowSize = 100;
 
   Statistics? _statistics;
+  Map<String, MemberStatistics> _members = const <String, MemberStatistics>{};
   final ListQueue<int> _lossWindow = ListQueue<int>(lossWindowSize)
     ..addAll(List<int>.filled(lossWindowSize, 0));
 
@@ -22,6 +23,16 @@ class StatisticsController extends ChangeNotifier {
   int get lossWindowMax => _cachedLossWindowMax;
 
   int get latency => _statistics?.latency.toInt() ?? 0;
+
+  /// The connection to a member of the current room, and null for one who is
+  /// not connected.
+  MemberStatistics? member(String peerId) => _members[peerId];
+
+  /// The highest latency of a room's members, and null until one was measured.
+  int? get roomLatency =>
+      _members.values.any((MemberStatistics m) => m.latency != null)
+          ? latency
+          : null;
 
   double get inputLevel => _statistics?.inputLevel ?? 0;
 
@@ -45,6 +56,10 @@ class StatisticsController extends ChangeNotifier {
 
     _lossWindowVersion++;
     _statistics = statistics;
+    _members = <String, MemberStatistics>{
+      for (final MemberStatistics member in statistics.members)
+        member.peerId: member,
+    };
     notifyListeners();
   }
 }

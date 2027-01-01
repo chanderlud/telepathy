@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/profiles/profiles_controller.dart';
 import 'package:telepathy/controllers/state_controller.dart';
+import 'package:telepathy/controllers/statistics_controller.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/types.dart';
@@ -63,6 +64,8 @@ void main() {
               value: harness.stateController),
           ChangeNotifierProvider<ProfilesController>.value(
               value: harness.profilesController),
+          ChangeNotifierProvider<StatisticsController>(
+              create: (_) => StatisticsController()),
           Provider<Telepathy>.value(value: telepathy),
           Provider<SoundPlayer>.value(value: FakeSoundPlayer()),
         ],

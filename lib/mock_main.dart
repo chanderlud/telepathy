@@ -55,6 +55,7 @@ Future<void> main(List<String> args) async {
   await interfaceController.init();
 
   final StatisticsController statisticsController = StatisticsController();
+  simulateStatistics(mock.stateController, statisticsController);
   final ChatStateController chatStateController =
       ChatStateController(mock.soundPlayer, mock.stateController);
   final AudioDevices audioDevices = AudioDevices(telepathy: mock.telepathy);

@@ -11,6 +11,7 @@ export 'components/controls/tp_tabs.dart';
 export 'components/menu/tp_context_menu.dart';
 export 'components/menu/tp_menu_item.dart';
 export 'components/menu/tp_menu_panel.dart';
+export 'components/menu/tp_menu_slider.dart';
 export 'components/menu/tp_select.dart';
 export 'components/overlay/tp_dialog.dart';
 export 'components/overlay/tp_toast.dart';

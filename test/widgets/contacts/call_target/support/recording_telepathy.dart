@@ -131,6 +131,10 @@ class RecordingTelepathy implements Telepathy {
   @override
   Future<void> sendChat({required ChatMessage message}) async {}
   @override
+  void setMemberOutputVolume(
+      {required String peerId, required double decibel}) {}
+
+  @override
   void setContactOutputVolume({required Contact contact}) {
     setContactOutputVolumeCalls += 1;
   }

@@ -75,6 +75,12 @@ class ScriptedTelepathy implements Telepathy {
   /// The calls to `blockPeer` and `unblockPeer`, in order.
   final List<String> blocks = <String>[];
 
+  /// The peer id and volume of each call to `setMemberOutputVolume`.
+  final List<(String, double)> memberVolumes = <(String, double)>[];
+
+  /// The peer id and volume of each contact given to `setContactOutputVolume`.
+  final List<(String, double)> contactVolumes = <(String, double)>[];
+
   /// What `blockPeer` waits for before it returns.
   Future<void>? blockRelease;
   List<String>? switchedBlocked;
@@ -116,6 +122,15 @@ class ScriptedTelepathy implements Telepathy {
   @override
   void updateContact({required Contact contact}) =>
       updated.add((contact.peerId(), contact.nickname()));
+
+  @override
+  void setMemberOutputVolume(
+          {required String peerId, required double decibel}) =>
+      memberVolumes.add((peerId, decibel));
+
+  @override
+  void setContactOutputVolume({required Contact contact}) =>
+      contactVolumes.add((contact.peerId(), contact.outputVolume()));
 
   @override
   Future<void> blockPeer({required String peerId}) async {

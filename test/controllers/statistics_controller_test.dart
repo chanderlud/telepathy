@@ -11,6 +11,7 @@ Statistics _sample({
   double outputLevel = 0,
   int upload = 0,
   int download = 0,
+  List<MemberStatistics> members = const <MemberStatistics>[],
 }) =>
     Statistics(
       inputLevel: inputLevel,
@@ -19,6 +20,7 @@ Statistics _sample({
       uploadBandwidth: BigInt.from(upload),
       downloadBandwidth: BigInt.from(download),
       loss: BigInt.from(loss),
+      members: members,
     );
 
 void main() {
@@ -101,5 +103,36 @@ void main() {
     expect(controller.outputLevel, 0.75);
     expect(controller.upload, '12.3 KB');
     expect(controller.download, '2.50 MB');
+  });
+
+  test('a room has the latency of its members once one was measured', () {
+    final StatisticsController controller = StatisticsController();
+    MemberStatistics member(String peerId, int? latency) => MemberStatistics(
+          peerId: peerId,
+          latency: latency == null ? null : BigInt.from(latency),
+          uploadBandwidth: BigInt.from(1200),
+          downloadBandwidth: BigInt.from(900),
+        );
+    expect(controller.roomLatency, isNull);
+
+    controller.setStatistics(
+        _sample(members: <MemberStatistics>[member('peer-ada', null)]));
+    expect(controller.roomLatency, isNull);
+    expect(controller.member('peer-ada'), member('peer-ada', null));
+
+    // A local network can have a latency below a millisecond.
+    controller.setStatistics(
+        _sample(members: <MemberStatistics>[member('peer-ada', 0)]));
+    expect(controller.roomLatency, 0);
+
+    controller.setStatistics(_sample(latency: 87, members: <MemberStatistics>[
+      member('peer-ada', 24),
+      member('peer-grace', 87),
+    ]));
+    expect(controller.roomLatency, 87);
+
+    controller.setStatistics(_sample());
+    expect(controller.roomLatency, isNull);
+    expect(controller.member('peer-ada'), isNull);
   });
 }

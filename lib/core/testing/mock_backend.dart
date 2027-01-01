@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -248,6 +249,10 @@ class MockTelepathy implements Telepathy {
   void setContactOutputVolume({required Contact contact}) {}
 
   @override
+  void setMemberOutputVolume(
+      {required String peerId, required double decibel}) {}
+
+  @override
   void setDeafened({required bool deafened}) {}
 
   @override
@@ -407,6 +412,53 @@ Future<MockAppContext> createMockAppContext({
     soundPlayer: MockSoundPlayer(),
     overlay: const MockOverlay(),
   );
+}
+
+/// Reports made-up statistics while a call or room is active. The returned timer
+/// runs until it is cancelled.
+Timer simulateStatistics(
+    StateController stateController, StatisticsController statistics) {
+  final Random random = Random(226);
+  final Map<String, int> ticks = <String, int>{};
+  return Timer.periodic(const Duration(milliseconds: 100), (_) {
+    if (!stateController.isCallActive) {
+      ticks.clear();
+      return;
+    }
+
+    final Set<String> online =
+        stateController.activeRoom?.online ?? const <String>{};
+    final List<MemberStatistics> members = <MemberStatistics>[
+      for (final (int index, String peerId) in online.indexed)
+        () {
+          final int tick = ticks[peerId] = (ticks[peerId] ?? 0) + 1;
+          return MemberStatistics(
+            peerId: peerId,
+            // The backend measures once a second.
+            latency: tick < 10
+                ? null
+                : BigInt.from(24 + 63 * index + (tick ~/ 10) % 5),
+            uploadBandwidth: BigInt.from(tick * 1200),
+            downloadBandwidth: BigInt.from(tick * 1100),
+          );
+        }(),
+    ];
+    BigInt sum(BigInt Function(MemberStatistics) of) =>
+        members.map(of).fold(BigInt.zero, (BigInt a, BigInt b) => a + b);
+
+    statistics.setStatistics(Statistics(
+      inputLevel: random.nextDouble(),
+      outputLevel: random.nextDouble(),
+      latency: members
+          .map((MemberStatistics member) => member.latency ?? BigInt.zero)
+          .fold(BigInt.zero, (BigInt a, BigInt b) => a > b ? a : b),
+      uploadBandwidth: sum((MemberStatistics member) => member.uploadBandwidth),
+      downloadBandwidth:
+          sum((MemberStatistics member) => member.downloadBandwidth),
+      loss: BigInt.from(random.nextInt(12) == 0 ? random.nextInt(480) : 0),
+      members: members,
+    ));
+  });
 }
 
 void _seedDemoData(
