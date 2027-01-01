@@ -44,6 +44,7 @@ tests are explained: the rooms area fixed one on its branch, and the other two a
 | [MS-CALLS-23](#ms-calls-23) | missing test | low | Lines that no test ran, and `select!` bodies without a mutant | fixed, `718e5ce1` |
 | [MS-CALLS-24](#ms-calls-24) | bug | medium | A block or a removed contact tells a peer that is in the call that its session stopped, and the peer holds the call for up to ten seconds | fixed, `b57a1d1d`, `c80b51af`, `e9eb4fb7` |
 | [MS-CALLS-25](#ms-calls-25) | bug | medium | A peer that was killed and started again cannot call a contact with the lower key until the contact's transport has given up the old session, about half a minute | fixed, `6dbb8b32`, `b5986591` |
+| [MS-CALLS-26](#ms-calls-26) | bug | medium | Closing a browser tab during a call leaves the other side in it for half a minute | fixed, `411bbca5` |
 | [MS-ROOMS-19](#ms-rooms-19) | flaky test | low | `a_start_is_refused_while_the_contacts_only_session_finishes` took a log line for the end of a session | fixed, `d1e17dbd` |
 
 Solutions: [waiting offer](../../solutions/runtime-errors/waiting-offer-misreads-what-the-callee-writes-2026-12-27.md)
@@ -1138,6 +1139,26 @@ the core integration suite.
   - The emulator run was not repeated with the fix, and no phone was used. The relay in the tests
     is in the same process, so a path with real latency or loss was not measured. A device that
     sleeps was played by a runtime that the test holds up.
+
+### MS-CALLS-26
+
+**Closing a browser tab during a call leaves the other side in it for half a minute.** Bug, medium.
+Fixed in `411bbca5`. Reported by the owner on the preview of this branch, and the same in v2.11.0.
+
+- **Mechanism.** Nothing ran when the page went away. The other side waited for the connection to time
+  out, 30.5 s in two browser profiles, and then showed "The call ended unexpectedly".
+- **Why a hang-up at `pagehide` is not enough.** In a wasm build with threads, tasks wake each other with
+  `Atomics.waitAsync`, whose promise the browser resolves in a later turn of its event loop. A page that
+  closes gets no such turn. Of four closed tabs none sent the goodbye. Starting at `beforeunload` sent
+  it in one of four.
+- **Fix.** `startup.js` keeps the waits, and at `pagehide` it wakes the tasks in microtasks, which the
+  browser still runs. It stops after 100 ms. The CLI heard an ordinary hang-up 7 to 19 ms after the tab
+  closed, in ten of ten tries. A prompt that still rings closes, and a room is left.
+- **Tests.** `test_closing_the_tab_hangs_up`, `..._withdraws_a_call_that_still_rings` and
+  `..._leaves_a_room`, and `test_tasks_of_the_core_finish_before_the_page_goes` for the page alone.
+- **What stays.** The contact is shown online until the connection times out, because closing it takes an
+  answer from the other side. In WebKit only going to another page was tested. Playwright closes its tabs
+  there without a `pagehide`.
 
 ## The read-only review's candidates
 

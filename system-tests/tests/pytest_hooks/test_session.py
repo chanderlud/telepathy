@@ -16,8 +16,8 @@ import pytest
 SYSTEM_TEST_ROOT = Path(__file__).resolve().parents[2]
 
 FAKE_CLI = """#!/usr/bin/env bash
-printf '{"kind":"event","type":"ready","version":"zoë"}\\n'
 printf 'opening the microphone\\n' >&2
+printf '{"kind":"event","type":"ready","version":"zoë"}\\n'
 exec sleep 300
 """
 

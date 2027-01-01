@@ -53,6 +53,7 @@ Base: `origin/master` a485f97b. Branch: `codex/msc-rooms`. Scope: `internal/room
 | MS-ROOMS-34 | Security | Low | Fixed | The app reads an answer of any size from the discovery server |
 | MS-ROOMS-35 | Security | Low | Fixed | A password in the URL of a relay is published for everyone who knows the Peer ID |
 | MS-ROOMS-36 | Bug | Low | Fixed | With a slash at the end of the PKARR URL no contact is found |
+| MS-ROOMS-37 | Bug | High | Fixed | A browser and an installed app never meet in a room |
 
 ### MS-ROOMS-01: a room published between two manager lifetimes holds shutdown forever
 
@@ -867,6 +868,25 @@ The seven that are left:
   clear, also for an HTTPS relay. It names the relay and no Peer ID. This was read, not run.
 - **Android** (GLM-220-05). `ndk_context` ends the app if another library sets the context first. None in
   the build does. `android.rs` was only compiled here.
+
+## Rooms between the browser and the installed apps
+
+### MS-ROOMS-37: a browser and an installed app never meet in a room
+
+Found while testing that a closed tab leaves its room. The CLI refused every offer of the browser with
+`room_call_rejected_not_in_room`, and both sides stayed at "Waiting for peers". Calls between them worked.
+
+**Mechanism.** `room_hash` names a room by its members. It hashed each key with `Hash`, which writes the
+length of a slice as a `usize`. That has 32 bits in the browser and 64 in the installed apps. The hash in
+the browser's offer was the one computed with a length of four bytes. Two browsers agreed with each other.
+
+**Fix.** `ab2eec62` writes the length in 64 bits everywhere, so the value of released apps stays
+(`the_hash_of_a_room_stays_what_other_versions_compute`). The app computes the ID of a stored room when it
+loads, so rooms stored in a browser work at once. `test_closing_the_tab_leaves_a_room` joins a room with a
+browser and the CLI.
+
+A page that was opened before the update and one opened after it do not meet either, until the older one is
+loaded again.
 
 ## Older findings assessed again
 

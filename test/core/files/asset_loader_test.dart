@@ -24,4 +24,20 @@ void main() {
     expect(loaded,
         <String>['assets/sounds/connected.sea', 'assets/models/Hogwash.rnn']);
   });
+
+  test('a sound is loaded once, and again after a load that failed', () async {
+    bool online = false;
+    stubRootBundle((String key) async {
+      loaded.add(key);
+      return online ? ByteData.sublistView(Uint8List.fromList([7])) : null;
+    });
+    await expectLater(readSeaBytes('mute'), throwsFlutterError);
+
+    online = true;
+    expect(await readSeaBytes('mute'), <int>[7]);
+    expect(await readSeaBytes('mute'), <int>[7]);
+
+    expect(
+        loaded, <String>['assets/sounds/mute.sea', 'assets/sounds/mute.sea']);
+  });
 }
