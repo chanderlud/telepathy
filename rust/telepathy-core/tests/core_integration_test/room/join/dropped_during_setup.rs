@@ -261,35 +261,49 @@ async fn a_cancelled_join_returns_once_its_room_has_released_the_slot() {
     client.telepathy.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn dropped_join_after_spawn_keeps_slot_until_controller_finishes_input_setup() {
+/// The controller shares the only worker with the task that drops the join, so it cannot
+/// release the slot before that task has asked for the restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn dropped_join_after_spawn_leaves_slot_release_to_its_controller() {
     init_test_tracing();
     let gate = InputOpenGate::default();
     let states = Arc::new(Mutex::new(Vec::new()));
-    let client = build_client(
-        shared_relay_map(),
-        SecretKey::generate(),
-        vec![],
-        &CodecConfig::new(true, true, 5.0),
-        InputOpenGatedHost {
-            inner: CallbackCapturingAudioHost::new(
-                StreamErrorProbe::new(),
-                StreamErrorProbe::new(),
-            ),
-            input_open_gate: gate.clone(),
-        },
-        states.clone(),
+    let client = Arc::new(
+        build_client(
+            shared_relay_map(),
+            SecretKey::generate(),
+            vec![],
+            &CodecConfig::new(true, true, 5.0),
+            InputOpenGatedHost {
+                inner: CallbackCapturingAudioHost::new(
+                    StreamErrorProbe::new(),
+                    StreamErrorProbe::new(),
+                ),
+                input_open_gate: gate.clone(),
+            },
+            states.clone(),
+        )
+        .await,
+    );
+
+    let dropped_join = tokio::spawn({
+        let (client, gate) = (Arc::clone(&client), gate.clone());
+        async move {
+            // Drop the actual join future while its controller waits for open_input.
+            tokio::select! {
+                result = client.telepathy.join_room(vec![]) => panic!("join finished before input opened: {result:?}"),
+                result = timeout(ORPHAN_STEP_BOUND, gate.entered_notify.notified()) => result.unwrap(),
+            }
+            let owner = call_slot(&client);
+            (owner, client.telepathy.restart_manager().await)
+        }
+    });
+    let (owner, restart) = dropped_join.await.unwrap();
+    let released = timeout(
+        ORPHAN_STEP_BOUND,
+        client.telepathy.call_slot().wait_for_release(owner),
     )
     .await;
-
-    // Drop the actual join future while its controller is blocked in open_input.
-    // The controller alone can release this owner once the device returns.
-    tokio::select! {
-        result = client.telepathy.join_room(vec![]) => panic!("join finished before input opened: {result:?}"),
-        result = timeout(ORPHAN_STEP_BOUND, gate.entered_notify.notified()) => result.unwrap(),
-    }
-    let owner = call_slot(&client);
-    let restart = client.telepathy.restart_manager().await;
     gate.release();
     assert_eq!(owner.state, CallSlotState::RoomCall);
     assert_eq!(
@@ -299,12 +313,7 @@ async fn dropped_join_after_spawn_keeps_slot_until_controller_finishes_input_set
         )
         .to_string()
     );
-    timeout(
-        ORPHAN_STEP_BOUND,
-        client.telepathy.call_slot().wait_for_release(owner),
-    )
-    .await
-    .expect("controller should relinquish the dropped join");
+    released.expect("the controller must release the slot while the microphone still opens");
     assert!(client.telepathy.current_room_generation().await.is_none());
     assert!(call_state_snapshot(&states).is_empty());
 
