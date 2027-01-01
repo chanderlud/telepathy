@@ -1397,6 +1397,41 @@ Found by GLM in its review of #220 (GLM-220-04).
 
 **Left to the owner.** GLM also suggests that the app looks nobody up until the user has chosen, when the DNS server was the only way to find contacts. That changes what #220 decided and is not done here. `PRIVACY.md` is unchanged.
 
+### MS-FLUTTER-85. The sounds of Deafen and Undeafen are swapped
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | medium |
+| Location | `assets/sounds/deafen.sea`, `undeafen.sea` |
+| Status | Fixed in `a505389b` |
+
+Reported by the owner, and the same in v2.11.0. The code asked for the right file. The files hold spoken words, and speech recognition read `deafen.sea` as "Undeafened" and `undeafen.sea` as "Deafened". They have been that way since they were added in `0e1b6a53`. The files changed places.
+
+### MS-FLUTTER-86. On the web a sound waits for the server at every press
+
+| | |
+| --- | --- |
+| Kind | bug |
+| Severity | medium |
+| Location | `web/startup.js`, `lib/core/files/asset_loader.dart` |
+| Status | Fixed in `985e2537` |
+
+Reported by the owner on the preview of this branch.
+
+**Mechanism.** A press made three requests in a row. One was for the sound, and each of the two workers that a sound starts loaded `telepathy_core.js`. `pages.dev` lets a browser use none of them without asking. On `app.telepathy.nexus` the script may be kept for four hours, so the delay was not heard there. v2.11.0 on `pages.dev` was as slow as this branch.
+
+| Network delay added | `app.telepathy.nexus` | Preview, and v2.11.0 on `pages.dev` | After the fix |
+| --- | --- | --- | --- |
+| None | 184 ms | 179 and 183 ms | 150 ms |
+| 100 ms | 229 ms | 403 and 409 ms | 152 ms |
+
+Each is the median of 20 presses in Chromium, from the press to the first sound in an audio buffer.
+
+**Fix.** The sounds stay in memory once they are loaded, and the short ones are loaded at the start. The page loads the script once and gives it an address of its own, from which every worker loads it.
+
+**Tests.** `test_a_sound_plays_without_a_request` in the browser, and `a sound is loaded once, and again after a load that failed`.
+
 ## Weak and missing tests
 
 | ID | Kind | What was open | Tests | Commit |
