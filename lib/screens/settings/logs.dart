@@ -30,6 +30,7 @@ class _LogsSettingsState extends State<LogsSettings> {
         ListView.builder(
           itemCount: logs.length,
           shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
           itemBuilder: (context, index) {
             final log = logs[index];
             return TpSelectableText(
