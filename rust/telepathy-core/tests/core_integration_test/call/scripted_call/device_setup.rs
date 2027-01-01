@@ -3,7 +3,8 @@ use super::{
 };
 use crate::harness::{
     InputSampleRateGate, MOCK_DEVICE_ID, OutputOpenGate, ScriptedControl, ScriptedRejectReason,
-    call_state_snapshot, read_scripted_control, read_scripted_control_within, wait_for_log_line,
+    call_state_snapshot, read_scripted_control, read_scripted_control_within, wait_for_connected,
+    wait_for_log_line,
 };
 use std::time::Duration;
 use telepathy_core::engine::call::slot::CallSlotState;
@@ -120,6 +121,7 @@ async fn an_offer_that_waits_too_long_for_the_replaced_sessions_call_hears_busy(
     let closing = OutputOpenGate::default();
     let mut call =
         ScriptedCall::accepted_with(audio_host().with_input_close_gate(closing.clone())).await;
+    wait_for_connected(&call.states, "the call whose microphone will close").await;
     call.replace_session().await;
     let entered = closing.clone();
     tokio::task::spawn_blocking(move || entered.wait_until_entered())
