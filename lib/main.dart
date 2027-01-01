@@ -14,6 +14,8 @@ import 'package:telepathy/core/calls/sound_effects.dart';
 import 'package:telepathy/core/logging/console.dart';
 import 'package:telepathy/core/logging/frontend_errors.dart';
 import 'package:telepathy/core/platform/io_shim.dart';
+import 'package:telepathy/core/platform/page_exit.dart'
+    if (dart.library.js_interop) 'package:telepathy/core/platform/page_exit_web.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/overlay.dart';
 import 'package:telepathy/core/rust/flutter.dart';
@@ -123,6 +125,8 @@ Future<Widget> _start(List<String> args, SharedPreferencesAsync options,
       codecConfig: networkSettingsController.codecConfig,
       onEvent: events.handle);
   events.telepathy = telepathy;
+  // Otherwise the others in the call would wait until the connection times out.
+  onPageExit(() => unawaited(telepathy.endCall()));
   if (kIsWeb) unawaited(loadShortSounds());
   // The backend writes some settings its own way, and replaces stored ones it cannot
   // read by the defaults.

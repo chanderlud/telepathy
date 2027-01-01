@@ -176,6 +176,10 @@ class WebApp:
         await act()
         await asyncio.wait_for(self.page.evaluate("() => heard"), UI_TIMEOUT_MS / 1_000)
 
+    async def close_tab(self) -> None:
+        """Closes the tab as a user does, so the page runs what it has for that."""
+        await self.page.close(run_before_unload=True)
+
     async def fail_sound(self, name: str) -> None:
         """Fails every later attempt to load one of the app's sounds."""
         await self.page.route(f"**/sounds/{name}.sea", lambda route: route.abort())
