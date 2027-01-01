@@ -145,8 +145,10 @@ class _AddRoomFormState extends State<AddRoomForm> {
       members.add(profilesController.peerId);
     }
 
-    if (profilesController.rooms.keys
-        .contains(profilesController.hashRoomPeers(members))) {
+    // A room can be stored under another key than its ID, which the browser once computed
+    // another way.
+    final String id = profilesController.hashRoomPeers(members);
+    if (profilesController.rooms.values.any((room) => room.id == id)) {
       setState(() => _error = 'It appears this room already exists');
       return;
     }
