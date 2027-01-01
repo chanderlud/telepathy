@@ -57,7 +57,12 @@ impl RelayWindowFactory {
     }
 
     pub(super) fn transport_config(self: &Arc<Self>) -> QuicTransportConfig {
-        QuicTransportConfig::builder()
+        let builder = QuicTransportConfig::builder();
+        // Browser traffic always uses a WebSocket relay. MTU probes can use up the
+        // first burst and leave a hang-up waiting for a timer after the tab closes.
+        #[cfg(target_family = "wasm")]
+        let builder = builder.mtu_discovery_config(None);
+        builder
             .datagram_send_buffer_size(DATAGRAM_SEND_BUFFER)
             .congestion_controller_factory(self.clone())
             .build()

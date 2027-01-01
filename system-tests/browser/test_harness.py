@@ -325,12 +325,15 @@ async def test_refused_command_fails_the_test_that_sent_it() -> None:
         await peer.command("start_call", contact_id="browser")
 
 
-def test_new_identity_can_be_made_to_win_the_dial() -> None:
+def test_new_identity_can_sort_on_either_side_of_the_other_peer() -> None:
     secret, peer_id = new_identity()
     key = Ed25519PrivateKey.from_private_bytes(base64.b64decode(secret))
     assert key.public_key().public_bytes_raw().hex() == peer_id
     limit = "20" + "0" * 62
     assert all(new_identity(sorts_before=limit)[1] < limit for _ in range(20))
+    assert all(new_identity(sorts_after=limit)[1] > limit for _ in range(20))
+    with pytest.raises(ValueError):
+        new_identity(sorts_before=limit, sorts_after=limit)
 
 
 APP = """<!DOCTYPE html><meta charset=utf-8><body><script>
