@@ -408,6 +408,8 @@ void main() {
   group('touch selection', () {
     testWidgets('long press selects a word with handles and a toolbar',
         (tester) async {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          const MethodChannel('telepathy/clipboard'), (call) async => false);
       final MockClipboard clipboard = MockClipboard(tester, text: 'x');
       addTearDown(clipboard.dispose);
       final TextEditingController controller =
@@ -451,6 +453,7 @@ void main() {
       await tester.tap(find.text('Copy'));
       await tester.pumpAndSettle();
       expect(clipboard.text, 'Café');
+      expect(find.text('Text copied'), findsOneWidget);
     }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
     testWidgets('iOS uses the system context menu where supported',
@@ -483,13 +486,35 @@ void main() {
       await tester.tap(find.byType(TpTextField));
       await tester.pumpAndSettle();
 
-      _editable(tester).showToolbar();
+      final field = _editable(tester);
+      field.widget.controller.selection =
+          const TextSelection(baseOffset: 0, extentOffset: 5);
+      await tester.pumpAndSettle();
+      field.showToolbar();
       await tester.pumpAndSettle();
 
       expect(find.byType(SystemContextMenu), findsOneWidget);
       expect(find.byType(TpTextSelectionToolbar), findsNothing);
       expect(calls.map((MethodCall c) => c.method),
           contains('ContextMenu.showSystemContextMenu'));
+      final menu =
+          tester.widget<SystemContextMenu>(find.byType(SystemContextMenu));
+      final copy =
+          menu.items.whereType<IOSSystemContextMenuItemCustom>().single;
+      expect(copy.title, 'Copy');
+      expect(menu.items.whereType<IOSSystemContextMenuItemCopy>(), isEmpty);
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        SystemChannels.platform.name,
+        SystemChannels.platform.codec.encodeMethodCall(MethodCall(
+            'ContextMenu.onPerformCustomAction',
+            [0, copy.hashCode.toString()])),
+        (_) {},
+      );
+      await tester.pumpAndSettle();
+      final write =
+          calls.singleWhere((call) => call.method == 'Clipboard.setData');
+      expect(write.arguments, {'text': 'hello'});
+      expect(find.text('Text copied'), findsOneWidget);
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   });
 }

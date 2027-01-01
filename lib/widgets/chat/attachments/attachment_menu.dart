@@ -42,7 +42,7 @@ Future<void> showChatAttachmentMenu(
       if (desktop) ...[
         TpMenuItem(
           label: 'Copy',
-          onPressed: () => _copyToClipboard(file),
+          onPressed: () => unawaited(_copyToClipboard(context, file)),
         ),
         TpMenuItem(
           label: 'View in Folder',
@@ -145,21 +145,22 @@ Future<void> _reportFailure(BuildContext context, String failure,
   }
 }
 
-Future<void> _copyToClipboard(File file) async {
-  final SystemClipboard? clipboard = SystemClipboard.instance;
-  if (clipboard == null) {
-    DebugConsole.warn('Clipboard not supported on this platform');
-    return;
-  }
-  // A file URL: file managers and the clipboard library's own reader take
-  // nothing else for a copied file.
-  final DataWriterItem item = DataWriterItem()
-    ..add(Formats.fileUri(Uri.file(file.path)));
+Future<void> _copyToClipboard(BuildContext context, File file) async {
   try {
+    final SystemClipboard? clipboard = SystemClipboard.instance;
+    if (clipboard == null) throw StateError('Clipboard unavailable');
+    // File managers and the clipboard reader expect a file URL.
+    final DataWriterItem item = DataWriterItem()
+      ..add(Formats.fileUri(Uri.file(file.path)));
     await clipboard.write(<DataWriterItem>[item]);
   } catch (error) {
     DebugConsole.warn('Copying attachment to the clipboard failed: $error');
+    if (context.mounted) {
+      TpToast.show(context, 'Could not copy file', tone: TpToastTone.danger);
+    }
+    return;
   }
+  if (context.mounted) TpToast.show(context, 'File copied');
 }
 
 Future<void> _revealInFolder(File file) async {

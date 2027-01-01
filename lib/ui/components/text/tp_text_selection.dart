@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/ui/components/menu/tp_menu_item.dart';
 import 'package:telepathy/ui/components/menu/tp_menu_panel.dart';
+import 'package:telepathy/ui/components/text/tp_copy_text.dart';
 import 'package:telepathy/ui/foundation/tp_platform.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
 
@@ -102,17 +104,67 @@ class _HandlePainter extends CustomPainter {
 /// [TpTextSelectionToolbar]. Desktop menus dim the actions that do not apply,
 /// and touch toolbars leave them out.
 Widget tpEditableTextContextMenu(
-    BuildContext context, EditableTextState editableTextState) {
-  if (SystemContextMenu.isSupportedByField(editableTextState)) {
-    return SystemContextMenu.editableText(editableTextState: editableTextState);
+    BuildContext context, EditableTextState field) {
+  Future<void> copy() async {
+    if (!field.mounted || !field.copyEnabled) return;
+    final TextEditingValue value = field.textEditingValue;
+    final String text = value.selection.textInside(value.text);
+    field.bringIntoView(value.selection.extent);
+    field.hideToolbar(false);
+    if (_clearOnCopy) {
+      field.userUpdateTextEditingValue(
+        TextEditingValue(
+          text: value.text,
+          selection: TextSelection.collapsed(offset: value.selection.end),
+        ),
+        SelectionChangedCause.toolbar,
+      );
+    }
+    await tpCopyText(field.context, text);
+    if (field.mounted) await field.clipboardStatus.update();
   }
-  final List<ContextMenuButtonItem> available =
-      editableTextState.contextMenuButtonItems;
+
+  if (SystemContextMenu.isSupportedByField(field)) {
+    return SystemContextMenu.editableText(
+      editableTextState: field,
+      items: [
+        for (final item in SystemContextMenu.getDefaultItems(field))
+          if (item is IOSSystemContextMenuItemCopy)
+            IOSSystemContextMenuItemCustom(
+              title: WidgetsLocalizations.of(context).copyButtonLabel,
+              onPressed: copy,
+            )
+          else
+            item,
+      ],
+    );
+  }
+  return _toolbar(field.contextMenuAnchors, field.contextMenuButtonItems,
+      _kStandardEditActions, copy);
+}
+
+bool get _clearOnCopy =>
+    defaultTargetPlatform == TargetPlatform.android ||
+    defaultTargetPlatform == TargetPlatform.fuchsia;
+
+// Flutter's Copy callbacks do not expose the result of the clipboard write.
+Widget _toolbar(
+    TextSelectionToolbarAnchors anchors,
+    List<ContextMenuButtonItem> available,
+    List<ContextMenuButtonType> standard,
+    VoidCallback copy) {
+  final items = tpIsDesktop(defaultTargetPlatform)
+      ? _withStandardItems(available, standard)
+      : available;
   return TpTextSelectionToolbar(
-    anchors: editableTextState.contextMenuAnchors,
-    buttonItems: tpIsDesktop(defaultTargetPlatform)
-        ? _withStandardItems(available, _kStandardEditActions)
-        : available,
+    anchors: anchors,
+    buttonItems: [
+      for (final item in items)
+        if (item.type == ContextMenuButtonType.copy && item.onPressed != null)
+          item.copyWith(onPressed: copy)
+        else
+          item,
+    ],
   );
 }
 
@@ -149,15 +201,17 @@ List<ContextMenuButtonItem> _withStandardItems(
 /// iOS's system menu needs an active text input connection, which read-only
 /// selections do not have, so every platform draws a [TpTextSelectionToolbar].
 Widget tpSelectableRegionContextMenu(
-    BuildContext context, SelectableRegionState selectableRegionState) {
-  final List<ContextMenuButtonItem> available =
-      selectableRegionState.contextMenuButtonItems;
-  return TpTextSelectionToolbar(
-    anchors: selectableRegionState.contextMenuAnchors,
-    buttonItems: tpIsDesktop(defaultTargetPlatform)
-        ? _withStandardItems(available, _kStandardReadOnlyActions)
-        : available,
-  );
+    SelectableRegionState region, String? Function() selectedText) {
+  void copy() {
+    final String? text = selectedText();
+    if (text == null || !region.mounted) return;
+    unawaited(tpCopyText(region.context, text));
+    if (_clearOnCopy) region.clearSelection();
+    region.hideToolbar(defaultTargetPlatform != TargetPlatform.iOS);
+  }
+
+  return _toolbar(region.contextMenuAnchors, region.contextMenuButtonItems,
+      _kStandardReadOnlyActions, copy);
 }
 
 /// The rows stack at the pointer on desktop. On touch platforms they form one

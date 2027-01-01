@@ -112,6 +112,39 @@ void main() {
         TargetPlatform.iOS,
       }));
 
+  testWidgets('Android copy preview confirms success but never masks a failure',
+      (tester) async {
+    final List<Object?> writes = [];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('telepathy/clipboard'), (call) async => true);
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        writes.add(call.arguments);
+        if (writes.length > 1) throw PlatformException(code: 'clipboard-busy');
+      }
+      return null;
+    });
+    const String text = 'Send notes today';
+    await _pump(tester, const TpSelectableText(text));
+    Future<void> copyWord() async {
+      await tester.longPress(find.text(text));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Copy'));
+      await tester.pumpAndSettle();
+      expect(find.byType(TpTextSelectionToolbar), findsNothing);
+    }
+
+    await copyWord();
+    expect(writes.single, {'text': 'notes'});
+    expect(find.text('Text copied'), findsNothing);
+
+    await copyWord();
+    expect(writes, hasLength(2));
+    expect(find.text('Could not copy text'), findsOneWidget);
+    expect(find.text('Text copied'), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   testWidgets('click, select all, and copy through the keyboard',
       (tester) async {
     final MockClipboard clipboard = MockClipboard(tester);
@@ -184,6 +217,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(clipboard.text, _message);
+    expect(find.text('Text copied'), findsOneWidget);
     expect(find.byType(TpTextSelectionToolbar), findsNothing);
   }, variant: _desktop);
 

@@ -19,6 +19,7 @@ export 'components/overlay/tp_tooltip.dart';
 export 'components/surfaces/tp_avatar.dart';
 export 'components/surfaces/tp_chip.dart';
 export 'components/surfaces/tp_surface.dart';
+export 'components/text/tp_copy_text.dart';
 export 'components/text/tp_selectable_text.dart';
 export 'components/text/tp_text_field.dart';
 export 'components/text/tp_text_selection.dart';
