@@ -170,6 +170,7 @@ class SvgAwareAssetBundle extends CachingAssetBundle {
 /// Serves `rootBundle` loads (`readSeaBytes`) from [load], keyed by asset
 /// path. A gated return value lets a test hold a sound asset open.
 void stubRootBundle(Future<ByteData?> Function(String key) load) {
+  rootBundle.clear();
   TestWidgetsFlutterBinding.ensureInitialized()
       .defaultBinaryMessenger
       .setMockMessageHandler('flutter/assets', (ByteData? message) async {

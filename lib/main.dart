@@ -10,6 +10,7 @@ import 'package:telepathy/app/app.dart';
 import 'package:telepathy/app/app_providers.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/app/core_event_handler.dart';
+import 'package:telepathy/core/calls/sound_effects.dart';
 import 'package:telepathy/core/logging/console.dart';
 import 'package:telepathy/core/logging/frontend_errors.dart';
 import 'package:telepathy/core/platform/io_shim.dart';
@@ -122,6 +123,7 @@ Future<Widget> _start(List<String> args, SharedPreferencesAsync options,
       codecConfig: networkSettingsController.codecConfig,
       onEvent: events.handle);
   events.telepathy = telepathy;
+  if (kIsWeb) unawaited(loadShortSounds());
   // The backend writes some settings its own way, and replaces stored ones it cannot
   // read by the defaults.
   networkSettingsController.networkSettings = telepathy.networkSettings();

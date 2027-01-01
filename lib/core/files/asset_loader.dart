@@ -1,7 +1,9 @@
 import 'package:flutter/services.dart';
 
+/// Keeps the bytes, because on the web every load of an asset asks the server.
 Future<List<int>> readSeaBytes(String assetName) {
-  return readAssetBytes('sounds/$assetName.sea');
+  return rootBundle.loadStructuredBinaryData(
+      'assets/sounds/$assetName.sea', Uint8List.sublistView);
 }
 
 Future<List<int>> readAssetBytes(String assetName) async {

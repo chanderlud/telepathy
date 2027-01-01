@@ -15,11 +15,16 @@ window.addEventListener('flutter-first-frame', () => {
 }, {once: true});
 
 window.initializeTelepathyWasm = async () => {
+    const url = new URL('pkg/telepathy_core.js', document.baseURI);
+    const response = await fetch(url).catch(() => null);
+    if (!response?.ok) throw new Error(`Failed to load ${url}`);
+    // Every worker loads the script again from the address it had here. Each sound starts
+    // two workers, and would wait for the server twice if that were the server's address.
     const script = document.createElement('script');
-    script.src = new URL('pkg/telepathy_core.js', document.baseURI);
+    script.src = URL.createObjectURL(await response.blob());
     await new Promise((resolve, reject) => {
         script.onload = resolve;
-        script.onerror = () => reject(new Error(`Failed to load ${script.src}`));
+        script.onerror = () => reject(new Error(`Failed to run ${url}`));
         document.head.append(script);
     });
 
