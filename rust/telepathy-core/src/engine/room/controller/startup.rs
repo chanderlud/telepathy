@@ -1,8 +1,9 @@
 use super::{RoomControllerOutcome, RoomWorkers, StartedRoom};
 use crate::engine::Result;
 use crate::engine::error::CallEndMessage;
+use crate::engine::media::StatisticsCollectorState;
 use crate::engine::media::connections::{DynamicConnection, SharedConnections, audio_input};
-use crate::engine::media::{StatisticsCollectorState, statistics::statistics_collector};
+use crate::engine::media::statistics::{RoomStatistics, statistics_collector};
 use crate::engine::room::RoomController;
 use crate::engine::runtime::spawn_task;
 use std::sync::atomic::Ordering::Relaxed;
@@ -46,7 +47,8 @@ where
         }
 
         let connection_sender = SharedConnections::default();
-        let statistics_state = StatisticsCollectorState::new(None);
+        let room_statistics = RoomStatistics::default();
+        let statistics_state = StatisticsCollectorState::for_room(room_statistics.clone());
         let (stream_error_sender, mut stream_error_receiver) = unbounded_channel();
         let terminal_error = &mut workers.terminal_error;
         // The input task reports its outcome here. A dropped sender means that the task
@@ -123,6 +125,7 @@ where
 
         Ok(StartedRoom {
             connection_sender,
+            room_statistics,
             statistics_state,
             stream_error_sender,
             stream_error_receiver,

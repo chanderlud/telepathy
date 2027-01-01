@@ -39,9 +39,18 @@ fn frontend(posted: Arc<StdMutex<Vec<usize>>>, hold: Arc<StdMutex<Hold>>) -> Fro
 }
 
 fn call_state(latency: usize) -> StatisticsCollectorState {
-    let state = StatisticsCollectorState::new(None);
-    state.latency.store(latency, Relaxed);
-    state
+    call_on(&connection(latency, 0, 0))
+}
+
+fn call_on(connection: &ConnectionStatistics) -> StatisticsCollectorState {
+    StatisticsCollectorState::of(CallConnections::Direct(connection.clone()))
+}
+
+fn connection(latency: usize, uploaded: usize, downloaded: usize) -> ConnectionStatistics {
+    let connection = ConnectionStatistics::default();
+    connection.record_latency(latency);
+    connection.record_traffic(uploaded, downloaded);
+    connection
 }
 
 #[tokio::test(start_paused = true)]
@@ -187,6 +196,44 @@ async fn overlay_survives(handover: Handover) {
     assert_eq!(posted.lock().unwrap().last(), Some(&0));
     assert!(posted.lock().unwrap().contains(&42));
 }
+
+#[test]
+fn a_member_counts_from_its_join_and_keeps_its_traffic_when_it_returns() {
+    let peer = iroh::SecretKey::generate().public();
+    let room = RoomStatistics::default();
+    let of_member = || {
+        let member = room.sample().members.pop().unwrap();
+        (
+            member.latency,
+            member.upload_bandwidth,
+            member.download_bandwidth,
+        )
+    };
+    // The session was there long before the room.
+    let first = connection(40, 5_000, 7_000);
+    let first_leg = room.admit(peer, 0, first.clone());
+    assert_eq!(of_member(), (Some(40), 0, 0));
+    first.record_traffic(5_300, 7_100);
+    assert_eq!(of_member(), (Some(40), 300, 100));
+
+    // The member reconnects, and the room takes its earlier leg out afterwards.
+    let second = ConnectionStatistics::default();
+    let second_leg = room.admit(peer, 1, second.clone());
+    drop(first_leg);
+    assert_eq!(of_member(), (None, 300, 100));
+    second.record_latency(0);
+    second.record_traffic(20, 30);
+    assert_eq!(of_member(), (Some(0), 320, 130));
+
+    drop(second_leg);
+    let left = room.sample();
+    assert!(left.members.is_empty());
+    assert_eq!(
+        (left.latency, left.uploaded, left.downloaded),
+        (0, 320, 130)
+    );
+}
+
 #[test]
 fn a_level_is_relative_to_the_loudest_recent_one() {
     let mut loudest = 0.0;
@@ -221,9 +268,7 @@ async fn samples_carry_what_happened_since_the_last_one_and_stop_while_paused() 
             Box::pin(async { Ok(()) }) as EventAnswer
         }))
     };
-    let state = call_state(30);
-    state.upload_bandwidth.store(1_000, Relaxed);
-    state.download_bandwidth.store(2_000, Relaxed);
+    let state = call_on(&connection(30, 1_000, 2_000));
     let paused = Arc::new(AtomicBool::new(false));
     let stop = CancellationToken::new();
     let set = |input: f32, output: f32, loss: usize| {

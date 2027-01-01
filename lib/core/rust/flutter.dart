@@ -130,6 +130,10 @@ abstract class Telepathy implements RustOpaqueInterface {
 
   void setInputVolume({required double decibel});
 
+  /// Sets the volume of a room member who is not a contact, in or before a room. It
+  /// is not saved.
+  void setMemberOutputVolume({required String peerId, required double decibel});
+
   Future<void> setModel({Uint8List? model});
 
   void setMuted({required bool muted});

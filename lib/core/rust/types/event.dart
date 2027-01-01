@@ -11,7 +11,7 @@ import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 import 'video.dart';
 part 'event.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 @freezed
 sealed class CallState with _$CallState {
@@ -106,6 +106,44 @@ enum ManagerState {
   ;
 }
 
+/// The connection to one member of a room.
+class MemberStatistics {
+  final String peerId;
+
+  /// in milliseconds, and `None` until it was measured
+  final BigInt? latency;
+
+  /// bytes sent to the member since this client joined the room
+  final BigInt uploadBandwidth;
+
+  /// bytes received from the member since this client joined the room
+  final BigInt downloadBandwidth;
+
+  const MemberStatistics({
+    required this.peerId,
+    this.latency,
+    required this.uploadBandwidth,
+    required this.downloadBandwidth,
+  });
+
+  @override
+  int get hashCode =>
+      peerId.hashCode ^
+      latency.hashCode ^
+      uploadBandwidth.hashCode ^
+      downloadBandwidth.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MemberStatistics &&
+          runtimeType == other.runtimeType &&
+          peerId == other.peerId &&
+          latency == other.latency &&
+          uploadBandwidth == other.uploadBandwidth &&
+          downloadBandwidth == other.downloadBandwidth;
+}
+
 @freezed
 sealed class SessionStatus with _$SessionStatus {
   const SessionStatus._();
@@ -127,7 +165,7 @@ class Statistics {
   /// a percentage of the max output volume in the window
   final double outputLevel;
 
-  /// the current call latency
+  /// the current call latency, which in a room is the highest of its members
   final BigInt latency;
 
   /// the approximate upload bandwidth used by the current call
@@ -139,6 +177,9 @@ class Statistics {
   /// the number of output samples that were lost in the interval
   final BigInt loss;
 
+  /// the connected members of a room, and empty in a direct call
+  final List<MemberStatistics> members;
+
   const Statistics({
     required this.inputLevel,
     required this.outputLevel,
@@ -146,6 +187,7 @@ class Statistics {
     required this.uploadBandwidth,
     required this.downloadBandwidth,
     required this.loss,
+    required this.members,
   });
 
   static Future<Statistics> default_() =>
@@ -158,7 +200,8 @@ class Statistics {
       latency.hashCode ^
       uploadBandwidth.hashCode ^
       downloadBandwidth.hashCode ^
-      loss.hashCode;
+      loss.hashCode ^
+      members.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -170,5 +213,6 @@ class Statistics {
           latency == other.latency &&
           uploadBandwidth == other.uploadBandwidth &&
           downloadBandwidth == other.downloadBandwidth &&
-          loss == other.loss;
+          loss == other.loss &&
+          members == other.members;
 }

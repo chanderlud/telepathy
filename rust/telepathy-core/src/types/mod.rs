@@ -13,7 +13,9 @@ pub use chat::{ChatFile, ChatMessage, ReceivedChat};
 pub use codec::CodecConfig;
 pub use contact::Contact;
 pub use error::DartError;
-pub use event::{CallState, CoreEvent, IncomingCall, ManagerState, SessionStatus, Statistics};
+pub use event::{
+    CallState, CoreEvent, IncomingCall, ManagerState, MemberStatistics, SessionStatus, Statistics,
+};
 pub use iroh::{PublicKey, SecretKey};
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use network::check_server_url;

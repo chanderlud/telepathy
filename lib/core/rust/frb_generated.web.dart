@@ -322,6 +322,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int dco_decode_box_autoadd_u_32(dynamic raw);
 
   @protected
+  BigInt dco_decode_box_autoadd_usize(dynamic raw);
+
+  @protected
   VideoLifecycleEvent dco_decode_box_autoadd_video_lifecycle_event(dynamic raw);
 
   @protected
@@ -382,6 +385,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ChatFile> dco_decode_list_chat_file(dynamic raw);
 
   @protected
+  List<MemberStatistics> dco_decode_list_member_statistics(dynamic raw);
+
+  @protected
   List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
 
   @protected
@@ -393,6 +399,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ManagerState dco_decode_manager_state(dynamic raw);
+
+  @protected
+  MemberStatistics dco_decode_member_statistics(dynamic raw);
 
   @protected
   NetworkSettings dco_decode_network_settings(dynamic raw);
@@ -417,6 +426,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  BigInt? dco_decode_opt_box_autoadd_usize(dynamic raw);
 
   @protected
   VideoTerminalReason? dco_decode_opt_box_autoadd_video_terminal_reason(
@@ -748,6 +760,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
+  BigInt sse_decode_box_autoadd_usize(SseDeserializer deserializer);
+
+  @protected
   VideoLifecycleEvent sse_decode_box_autoadd_video_lifecycle_event(
       SseDeserializer deserializer);
 
@@ -812,6 +827,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ChatFile> sse_decode_list_chat_file(SseDeserializer deserializer);
 
   @protected
+  List<MemberStatistics> sse_decode_list_member_statistics(
+      SseDeserializer deserializer);
+
+  @protected
   List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
 
   @protected
@@ -823,6 +842,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ManagerState sse_decode_manager_state(SseDeserializer deserializer);
+
+  @protected
+  MemberStatistics sse_decode_member_statistics(SseDeserializer deserializer);
 
   @protected
   NetworkSettings sse_decode_network_settings(SseDeserializer deserializer);
@@ -849,6 +871,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  BigInt? sse_decode_opt_box_autoadd_usize(SseDeserializer deserializer);
 
   @protected
   VideoTerminalReason? sse_decode_opt_box_autoadd_video_terminal_reason(
@@ -1193,6 +1218,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_usize(BigInt self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_video_lifecycle_event(
       VideoLifecycleEvent self, SseSerializer serializer);
 
@@ -1259,6 +1287,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_chat_file(List<ChatFile> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_member_statistics(
+      List<MemberStatistics> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_prim_u_8_loose(List<int> self, SseSerializer serializer);
 
   @protected
@@ -1271,6 +1303,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_manager_state(ManagerState self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_member_statistics(
+      MemberStatistics self, SseSerializer serializer);
 
   @protected
   void sse_encode_network_settings(
@@ -1298,6 +1334,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_usize(BigInt? self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_box_autoadd_video_terminal_reason(

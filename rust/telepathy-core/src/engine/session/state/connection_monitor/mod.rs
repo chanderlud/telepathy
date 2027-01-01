@@ -6,7 +6,6 @@ use crate::engine::runtime::mark_relayed;
 use crate::types::SessionStatus;
 use iroh::endpoint::{Connection, Path, VarInt};
 use iroh::{PublicKey, TransportAddr};
-use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 use tokio::select;
 #[cfg(not(target_family = "wasm"))]
@@ -70,8 +69,8 @@ impl SessionState {
                     }
 
                     let stats = connection.stats();
-                    self.upload_bandwidth.store(stats.udp_tx.bytes as usize, Relaxed);
-                    self.download_bandwidth.store(stats.udp_rx.bytes as usize, Relaxed);
+                    self.statistics
+                        .record_traffic(stats.udp_tx.bytes as usize, stats.udp_rx.bytes as usize);
 
                     match silence.observe(stats.udp_rx.datagrams, self.newer_connection_received()) {
                         Some(Challenge::Answered) => {
@@ -137,8 +136,8 @@ impl SessionState {
         }
 
         let primary_connection = primary_connection?;
-        self.latency
-            .store(primary_connection.rtt().as_millis() as usize, Relaxed);
+        self.statistics
+            .record_latency(primary_connection.rtt().as_millis() as usize);
         Some(PrimaryPath {
             relayed: primary_connection.is_relay(),
             remote_address: match primary_connection.remote_addr() {

@@ -7,6 +7,7 @@ mod rejoined_leg;
 mod rejoining;
 mod replaced_session;
 mod session_handoff;
+mod statistics;
 mod unsaved_member;
 
 use crate::harness::{

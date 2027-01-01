@@ -1,6 +1,7 @@
 use super::statistics::StatisticsPosts;
 use crate::engine::error::ErrorKind;
 use crate::engine::{MAX_RINGTONE_LENGTH, Result};
+use crate::types::contact::clamp_contact_output_volume;
 use crate::types::{CodecConfig, Contact};
 use atomic_float::AtomicF32;
 use iroh::{PublicKey, SecretKey};
@@ -60,6 +61,10 @@ pub(crate) struct AudioControls {
     output_volume: AtomicF32,
 
     peer_output_volumes: StdMutex<HashMap<PublicKey, PeerVolume>>,
+
+    /// The volumes in decibels of room members who are not contacts. They outlive the
+    /// members' sessions, because nothing else keeps them while a member reconnects.
+    member_volumes: StdMutex<HashMap<PublicKey, f32>>,
 
     /// global audio sequence number
     pub(crate) audio_sequence: Arc<AtomicU32>,
@@ -180,11 +185,25 @@ impl AudioControls {
     }
 
     pub(crate) fn set_peer_output_volume(&self, contact: &Contact) -> Result<()> {
+        self.adjust_peer_volume(contact.peer_id, contact.output_volume)
+    }
+
+    /// Sets the volume of a room member who is not a contact.
+    pub(crate) fn set_member_volume(&self, peer: PublicKey, decibel: f32) -> Result<()> {
+        let decibel = clamp_contact_output_volume(decibel);
+        self.lock_member_volumes()?.insert(peer, decibel);
+        self.adjust_peer_volume(peer, decibel)
+    }
+
+    pub(crate) fn member_volume(&self, peer: &PublicKey) -> Result<f32> {
+        let volumes = self.lock_member_volumes()?;
+        Ok(volumes.get(peer).copied().unwrap_or_default())
+    }
+
+    fn adjust_peer_volume(&self, peer: PublicKey, decibel: f32) -> Result<()> {
         let mut peers = self.lock_peer_volumes()?;
-        let volume = peers
-            .entry(contact.peer_id)
-            .or_insert_with(|| self.new_peer_volume());
-        volume.adjustment = contact.output_volume;
+        let volume = peers.entry(peer).or_insert_with(|| self.new_peer_volume());
+        volume.adjustment = decibel;
         volume.follow(self.output_volume.load(Relaxed));
         Ok(())
     }
@@ -210,6 +229,13 @@ impl AudioControls {
             .peer_output_volumes
             .lock()
             .map_err(|_| ErrorKind::Poison("peer output volume mutex poisoned"))?)
+    }
+
+    fn lock_member_volumes(&self) -> Result<MutexGuard<'_, HashMap<PublicKey, f32>>> {
+        Ok(self
+            .member_volumes
+            .lock()
+            .map_err(|_| ErrorKind::Poison("member volume mutex poisoned"))?)
     }
 }
 

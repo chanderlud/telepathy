@@ -6,6 +6,7 @@ use crate::engine::Result;
 use crate::engine::error::{AudioStreamError, CallEndMessage};
 use crate::engine::media::EarlyCallState;
 use crate::engine::media::connections::audio_output;
+use crate::engine::media::statistics::ConnectionStatistics;
 use crate::engine::media::{StatisticsCollectorState, devices::OutputHelper};
 use crate::engine::room::RoomController;
 use crate::engine::runtime::spawn_task;
@@ -47,6 +48,7 @@ where
         // the microphone open until then.
         let StartedRoom {
             connection_sender,
+            room_statistics,
             statistics_state,
             stream_error_sender,
             mut stream_error_receiver,
@@ -116,6 +118,7 @@ where
                             connection,
                             state,
                             session_id,
+                            statistics,
                             terminal_sender,
                             admission_sender,
                         }) => {
@@ -153,6 +156,7 @@ where
                                 connection,
                                 state,
                                 session_id,
+                                statistics,
                                 terminal_sender,
                                 admission,
                                 given_up,
@@ -230,6 +234,7 @@ where
                         connection,
                         state,
                         session_id,
+                        statistics: connection_statistics,
                         terminal_sender,
                         admission,
                         given_up,
@@ -325,6 +330,11 @@ where
                             connection,
                             leg,
                             _output: helper,
+                            _statistics: room_statistics.admit(
+                                state.peer,
+                                leg,
+                                connection_statistics,
+                            ),
                             handle,
                             cancel: output_cancel,
                             terminal_sender,
@@ -445,6 +455,7 @@ struct OpeningLeg {
     connection: Connection,
     state: EarlyCallState,
     session_id: Uuid,
+    statistics: ConnectionStatistics,
     terminal_sender: UnboundedSender<RoomControl>,
     admission: Admission,
     /// Cancelled when the member leaves first. The leave can come after the speaker has

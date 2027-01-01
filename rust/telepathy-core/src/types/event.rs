@@ -66,7 +66,7 @@ pub struct Statistics {
     /// a percentage of the max output volume in the window
     pub output_level: f32,
 
-    /// the current call latency
+    /// the current call latency, which in a room is the highest of its members
     pub latency: usize,
 
     /// the approximate upload bandwidth used by the current call
@@ -77,6 +77,24 @@ pub struct Statistics {
 
     /// the number of output samples that were lost in the interval
     pub loss: usize,
+
+    /// the connected members of a room, and empty in a direct call
+    pub members: Vec<MemberStatistics>,
+}
+
+/// The connection to one member of a room.
+#[derive(Clone, Debug, Serialize)]
+pub struct MemberStatistics {
+    pub peer_id: String,
+
+    /// in milliseconds, and `None` until it was measured
+    pub latency: Option<usize>,
+
+    /// bytes sent to the member since this client joined the room
+    pub upload_bandwidth: usize,
+
+    /// bytes received from the member since this client joined the room
+    pub download_bandwidth: usize,
 }
 
 /// Lifecycle state of the session manager. Leaving `Active` ends every session.

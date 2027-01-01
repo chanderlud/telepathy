@@ -7,13 +7,14 @@ use unexpected_messages::UnexpectedMessages;
 
 use crate::engine::call::port::{CallInbox, CallPort};
 use crate::engine::call::slot::{CallId, CallSlot};
+use crate::engine::media::statistics::ConnectionStatistics;
 use crate::engine::session::messages::ProtocolMessage;
 use crate::engine::video::VideoSessions;
 use crate::types::VideoTerminalReason;
 use iroh::endpoint::WeakConnectionHandle;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 use tokio::sync::{Mutex, Notify};
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
@@ -35,11 +36,7 @@ pub struct SessionState {
 
     pub(crate) stop_session: CancellationToken,
 
-    pub(crate) latency: Arc<AtomicUsize>,
-
-    pub(crate) upload_bandwidth: Arc<AtomicUsize>,
-
-    pub(crate) download_bandwidth: Arc<AtomicUsize>,
+    pub(crate) statistics: ConnectionStatistics,
 
     pub(crate) video: Arc<VideoSessions>,
     /// The command port of the direct call running on this session, keyed by
@@ -83,9 +80,7 @@ impl SessionState {
             started_call: AtomicU32::new(0),
             reconcile_room_call: Notify::new(),
             stop_session: Default::default(),
-            latency: Default::default(),
-            upload_bandwidth: Default::default(),
-            download_bandwidth: Default::default(),
+            statistics: Default::default(),
             video: Arc::new(video),
             call_port: Default::default(),
             finished: Default::default(),

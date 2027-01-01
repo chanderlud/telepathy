@@ -1,7 +1,9 @@
 use super::{AudioControls, check_ringtone};
 use crate::engine::MAX_RINGTONE_LENGTH;
 use crate::types::CodecConfig;
+use iroh::SecretKey;
 use std::sync::atomic::Ordering::Relaxed;
+use telepathy_audio::dsp::db_to_multiplier;
 use telepathy_audio::sea::encoder::MAX_VBR_EFFORT;
 
 #[test]
@@ -73,6 +75,26 @@ fn open_streams_follow_global_and_per_peer_volume_until_reset() {
     audio.reset_peer_output_volumes().unwrap();
     let after_reset = audio.output_volume_for_peer(peer).unwrap();
     assert_eq!(after_reset.load(Relaxed), db_to_multiplier(-4.0));
+}
+
+#[test]
+fn the_volume_of_a_member_outlives_its_session() {
+    let audio = AudioControls::new(&CodecConfig::default());
+    let peer = SecretKey::generate().public();
+    let stream = audio.output_volume_for_peer(peer).unwrap();
+    assert_eq!(audio.member_volume(&peer).unwrap(), 0.0);
+
+    audio.set_member_volume(peer, -9.0).unwrap();
+    audio.set_output_volume(3.0).unwrap();
+    assert_eq!(stream.load(Relaxed), db_to_multiplier(-6.0));
+
+    audio.reset_peer_output_volume(&peer).unwrap();
+    assert_eq!(audio.member_volume(&peer).unwrap(), -9.0);
+
+    for (decibel, expected) in [(40.0, 15.0), (-40.0, -15.0), (f32::NAN, 0.0)] {
+        audio.set_member_volume(peer, decibel).unwrap();
+        assert_eq!(audio.member_volume(&peer).unwrap(), expected);
+    }
 }
 
 #[test]

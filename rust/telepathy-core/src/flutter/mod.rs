@@ -296,6 +296,15 @@ impl Telepathy {
             .map_err(DartError::from)
     }
 
+    /// Sets the volume of a room member who is not a contact, in or before a room. It
+    /// is not saved.
+    #[frb(sync)]
+    pub fn set_member_output_volume(&self, peer_id: String, decibel: f32) -> Result<(), DartError> {
+        self.handle
+            .set_member_output_volume(parse_peer_id(&peer_id)?, decibel)
+            .map_err(DartError::from)
+    }
+
     #[frb(sync)]
     pub fn set_deafened(&self, deafened: bool) {
         self.handle.set_deafened(deafened)
