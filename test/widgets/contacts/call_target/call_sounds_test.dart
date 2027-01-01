@@ -184,6 +184,7 @@ void main() {
       ]) {
         // Loading the sound and starting it both take time.
         for (final bool whileLoading in <bool>[true, false]) {
+          rootBundle.clear();
           final Completer<ByteData> sound = Completer<ByteData>();
           tester.binding.defaultBinaryMessenger.setMockMessageHandler(
               'flutter/assets', (ByteData? _) => sound.future);

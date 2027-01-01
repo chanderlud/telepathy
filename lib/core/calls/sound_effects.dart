@@ -8,6 +8,25 @@ import 'package:telepathy/core/logging/console.dart';
 FlutterSoundHandle? outgoingSoundHandle;
 FlutterSoundHandle? otherSoundHandle;
 
+/// Loads the sounds that answer a press or an event, so that none of them waits for the
+/// server when it is first heard.
+Future<void> loadShortSounds() async {
+  const sounds = [
+    'mute',
+    'unmute',
+    'deafen',
+    'undeafen',
+    'connected',
+    'call_ended',
+  ];
+  try {
+    await Future.wait(sounds.map(readSeaBytes));
+  } catch (error) {
+    // Each sound is loaded again when it is needed.
+    DebugConsole.warn('Could not load the sounds ahead of time: $error');
+  }
+}
+
 Future<FlutterSoundHandle?> playSoundEffect({
   required SoundPlayer player,
   required List<int> bytes,

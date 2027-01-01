@@ -10,7 +10,7 @@ use crate::engine::media::CapturePlan;
 use crate::engine::session::messages::RoomMessage;
 use iroh::PublicKey;
 use std::collections::HashSet;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{DefaultHasher, Hasher};
 use std::sync::{Arc, Mutex, MutexGuard, atomic::AtomicU64};
 use tokio::sync::{Notify, RwLock, mpsc::Sender, watch};
 use tokio_util::sync::CancellationToken;
@@ -243,7 +243,11 @@ pub(crate) struct RoomIdentity {
 pub(crate) fn room_hash(members: &HashSet<PublicKey>) -> u64 {
     members.iter().fold(0u64, |acc, peer| {
         let mut hasher = DefaultHasher::new();
-        peer.hash(&mut hasher);
+        // What `peer.hash` writes on a 64-bit system. In a browser it writes the length in
+        // 32 bits, and no room had the same hash there as in the installed apps.
+        let bytes = peer.as_bytes();
+        hasher.write_u64(bytes.len() as u64);
+        hasher.write(bytes);
         acc ^ hasher.finish()
     })
 }
