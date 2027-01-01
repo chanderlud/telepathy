@@ -10,7 +10,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `eq`, `fmt`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `new`
 
-/// How this side encodes its audio in the next call or audio test. Plain data that
+/// How this side encodes its audio in direct calls and audio tests. Plain data that
 /// crosses to the frontend whole. The core limits it when it takes it over.
 class CodecConfig {
   final bool enabled;

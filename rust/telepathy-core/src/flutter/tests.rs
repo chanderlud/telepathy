@@ -75,8 +75,14 @@ async fn every_audio_setting_reaches_its_own_control() {
         assert_eq!(on(), [false; 6]);
     }
 
-    telepathy.set_input_device(Some("Mikrofon".into())).await;
-    telepathy.set_output_device(Some("Kopfhörer".into())).await;
+    telepathy
+        .set_input_device(Some("Mikrofon".into()))
+        .await
+        .unwrap();
+    telepathy
+        .set_output_device(Some("Kopfhörer".into()))
+        .await
+        .unwrap();
     assert_eq!(audio.input_device.lock().await.as_deref(), Some("Mikrofon"));
     assert_eq!(
         audio.output_device.lock().await.as_deref(),

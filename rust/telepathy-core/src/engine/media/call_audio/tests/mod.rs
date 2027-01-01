@@ -180,8 +180,8 @@ async fn the_peer_hears_the_microphone_in_the_selected_encoding() {
             .unwrap();
         audio.stop().await.unwrap();
 
-        // The sequence number comes first.
-        let frame = &packet[4..];
+        assert_eq!(packet[4], u8::from(chunk_type.is_some()));
+        let frame = &packet[5..];
         let samples = if let Some(chunk_type) = chunk_type {
             assert_eq!(frame[0], chunk_type, "{codec:?}");
             let mut decoder = SeaDecoder::new(SeaFileHeader {

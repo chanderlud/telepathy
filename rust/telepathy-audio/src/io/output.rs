@@ -4,9 +4,7 @@ use crate::io::StreamErrorCallback;
 use crate::io::traits::AudioDataSource;
 use crate::io::{ProcessorEnd, ProcessorExitCallback};
 use crate::platform::thread::{self, JoinHandle};
-use crate::processor::NETWORK_FRAME;
-use crate::processor::OutputProcessorState;
-use crate::processor::output_processor;
+use crate::processor::{DecodeFrames, NETWORK_FRAME, OutputProcessorState, process_output};
 use crate::sea::codec::file::SeaFileHeader;
 use crate::sea::decoder::SeaDecoder;
 use atomic_float::AtomicF32;
@@ -19,6 +17,7 @@ struct AudioOutputConfig {
     sample_rate: u32,
     volume: f32,
     codec_enabled: bool,
+    tagged: bool,
     error_callback: Option<StreamErrorCallback>,
 }
 
@@ -29,6 +28,7 @@ impl Default for AudioOutputConfig {
             sample_rate: 48_000,
             volume: 1.0,
             codec_enabled: false,
+            tagged: false,
             error_callback: None,
         }
     }
@@ -152,6 +152,13 @@ where
         self
     }
 
+    /// Plays frames from [`AudioInputBuilder::live`](crate::io::AudioInputBuilder::live).
+    /// The first byte selects PCM (0) or SEA (1), overriding the fixed codec setting.
+    pub fn tagged(mut self) -> Self {
+        self.config.tagged = true;
+        self
+    }
+
     /// Sets a callback for stream errors, which replaces the default error log.
     pub fn on_error<F>(mut self, callback: F) -> Self
     where
@@ -201,22 +208,25 @@ where
 
         let state = OutputProcessorState::new(&output_volume, rms_sender, &deafened, loss_sender);
 
-        let decoder = if self.config.codec_enabled {
-            Some(SeaDecoder::new(SeaFileHeader {
-                version: 1,
-                channels: 1,
-                chunk_size: NETWORK_FRAME as u16,
-                frames_per_chunk: FRAME_SIZE as u16,
-                sample_rate: self.config.sample_rate,
-            })?)
+        let sea_header = SeaFileHeader {
+            version: 1,
+            channels: 1,
+            chunk_size: NETWORK_FRAME as u16,
+            frames_per_chunk: FRAME_SIZE as u16,
+            sample_rate: self.config.sample_rate,
+        };
+        let decoder = if self.config.tagged {
+            DecodeFrames::Tagged(SeaDecoder::new_tagged(sea_header)?)
+        } else if self.config.codec_enabled {
+            DecodeFrames::Sea(SeaDecoder::new(sea_header)?)
         } else {
-            None
+            DecodeFrames::Pcm
         };
 
         let source_rate = self.config.sample_rate as usize;
         let processor_handle =
             thread::spawn_processor("output", source, self.on_exit, move |source| {
-                output_processor(
+                process_output(
                     source,
                     processor_output,
                     source_rate,

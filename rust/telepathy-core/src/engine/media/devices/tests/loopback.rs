@@ -69,6 +69,9 @@ async fn audio_test_ended_by(end: impl FnOnce(&mut TestedDevices)) -> Result<()>
         cancel: cancel.clone(),
         end_test: Arc::clone(&end_test),
     };
+    let (_input_route, changes) = tokio::sync::watch::channel(input);
+    let (_output_route, output) = tokio::sync::watch::channel(output);
+    let input = super::super::InputRoute::new(changes);
     let mut test = std::pin::pin!(loopback(
         input,
         output,

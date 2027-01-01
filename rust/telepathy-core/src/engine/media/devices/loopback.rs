@@ -1,17 +1,16 @@
+use super::{InputRoute, OutputRoute};
 use crate::engine::Result;
 use crate::engine::error::AudioStreamError;
-use bytes::Bytes;
-use kanal::AsyncReceiver;
 use std::sync::Arc;
 use tokio::select;
 use tokio::sync::Notify;
-use tokio::sync::mpsc::{UnboundedReceiver, error::TryRecvError};
+use tokio::sync::mpsc::UnboundedReceiver;
 use tokio_util::sync::CancellationToken;
 
 /// Used for audio tests, plays the input into the output
 pub(crate) async fn loopback(
-    input_receiver: AsyncReceiver<Bytes>,
-    output_sender: kanal::Sender<Bytes>,
+    mut input_receiver: InputRoute,
+    output_sender: OutputRoute,
     cancel: &CancellationToken,
     end_call: &Arc<Notify>,
     stream_errors: &mut UnboundedReceiver<AudioStreamError>,
@@ -24,6 +23,7 @@ pub(crate) async fn loopback(
 
             error = stream_errors.recv(), if stream_errors_open => {
                 if let Some(error) = error {
+                    if error.is_retired() { continue; }
                     return Err(error.into_error_kind().into());
                 }
                 stream_errors_open = false;
@@ -35,8 +35,8 @@ pub(crate) async fn loopback(
                 break;
             },
             message = input_receiver.recv() => {
-                if let Ok(message) = message {
-                    if output_sender.try_send(message).is_err() {
+                if let Some(message) = message {
+                    if output_sender.borrow().try_send(message).is_err() {
                         break;
                     }
                 } else {
@@ -46,8 +46,10 @@ pub(crate) async fn loopback(
         }
     }
 
-    match stream_errors.try_recv() {
-        Ok(error) => Err(error.into_error_kind().into()),
-        Err(TryRecvError::Empty | TryRecvError::Disconnected) => Ok(()),
+    while let Ok(error) = stream_errors.try_recv() {
+        if !error.is_retired() {
+            return Err(error.into_error_kind().into());
+        }
     }
+    Ok(())
 }

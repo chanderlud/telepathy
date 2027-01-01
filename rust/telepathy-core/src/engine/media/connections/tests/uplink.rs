@@ -21,7 +21,6 @@ impl TelepathyConnection for Uplink {
     }
 }
 
-/// Older versions of the app read these bytes.
 #[test]
 fn datagrams_keep_their_layout() {
     let sequence_number = 0x0102_0304;
@@ -41,6 +40,8 @@ fn drain(sent: &kanal::Receiver<Bytes>) -> Vec<Bytes> {
 async fn silence_is_bridged_with_keepalives_until_the_input_closes() {
     let (frames, input) = kanal::unbounded_async();
     let (uplink, sent) = kanal::unbounded();
+    let (_route, changes) = tokio::sync::watch::channel(input);
+    let input = crate::engine::media::devices::InputRoute::new(changes);
     let worker = tokio::spawn(audio_input(input, Uplink(uplink), CancellationToken::new()));
 
     frames.send(audio(1)).await.unwrap();

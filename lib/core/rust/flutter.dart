@@ -104,7 +104,7 @@ abstract class Telepathy implements RustOpaqueInterface {
 
   Future<void> sendChat({required ChatMessage message});
 
-  /// Takes effect when the next call or audio test starts.
+  /// Updates direct calls and audio tests. Rooms use a shared codec.
   void setCodecConfig({required CodecConfig config});
 
   void setContactOutputVolume({required Contact contact});
@@ -114,7 +114,6 @@ abstract class Telepathy implements RustOpaqueInterface {
 
   void setDeafened({required bool deafened});
 
-  /// Takes effect with the next call.
   void setDenoise({required bool denoise});
 
   void setEfficiencyMode({required bool enabled});

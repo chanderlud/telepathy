@@ -338,7 +338,7 @@ async fn blocking_a_member_during_the_join_cancels_it() {
         .await,
     );
     let microphone = Some(MOCK_DEVICE_ID.to_string());
-    client.telepathy.set_input_device(microphone).await;
+    client.telepathy.set_input_device(microphone).await.unwrap();
     let join = tokio::spawn({
         let client = Arc::clone(&client);
         let members = vec![alice.peer_id(), bob.peer_id()];

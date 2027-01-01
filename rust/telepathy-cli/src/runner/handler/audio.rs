@@ -23,7 +23,12 @@ where
 
 pub(super) fn drain_frame_indices(capture: Option<&FrameCapture>) -> CommandOutcome {
     match capture {
-        Some(capture) => CommandOutcome::Result(json!({ "indices": capture.drain() })),
+        Some(capture) => {
+            let (indices, output_device_ids) = capture.drain();
+            CommandOutcome::Result(
+                json!({ "indices": indices, "output_device_ids": output_device_ids }),
+            )
+        }
         None => CommandOutcome::AckErr(
             "drain_audio_frame_indices requires --capture-audio-frame-indices".to_string(),
         ),

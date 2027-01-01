@@ -18,6 +18,7 @@ async fn packets_that_are_not_played_count_as_lost_once() {
     let played = played.to_async();
     let cancel = CancellationToken::new();
     let loss = Arc::new(AtomicUsize::new(0));
+    let (_route, sender) = tokio::sync::watch::channel(sender);
     let output = tokio::spawn(audio_output(
         sender,
         connection,

@@ -1,6 +1,6 @@
 use crate::engine::error::{AudioStreamDirection, AudioStreamError};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use telepathy_audio::CpalError;
 use telepathy_audio::error::is_stream_diagnostic;
 use telepathy_audio::io::ProcessorEnd;
@@ -16,6 +16,7 @@ pub(super) struct StreamReporter {
     retired: Arc<AtomicBool>,
     errors: UnboundedSender<AudioStreamError>,
     end_call: Arc<Notify>,
+    staging: Option<Staging>,
 }
 
 impl StreamReporter {
@@ -23,12 +24,14 @@ impl StreamReporter {
         direction: AudioStreamDirection,
         errors: UnboundedSender<AudioStreamError>,
         end_call: Arc<Notify>,
+        staging: Option<Staging>,
     ) -> Self {
         Self {
             direction,
             retired: Arc::default(),
             errors,
             end_call,
+            staging,
         }
     }
 
@@ -65,6 +68,11 @@ impl StreamReporter {
         }
         error!(direction = ?self.direction, message, "audio_stream_failed");
         let error = AudioStreamError::new(self.direction, message, Arc::clone(&self.retired));
+        if let Some(staging) = &self.staging
+            && staging.record_failure(&error)
+        {
+            return;
+        }
         if self.errors.send(error).is_err() {
             self.end_call.notify_one();
         }
@@ -73,8 +81,50 @@ impl StreamReporter {
 
 pub(super) struct StreamRetirement(Arc<AtomicBool>);
 
-impl Drop for StreamRetirement {
-    fn drop(&mut self) {
+impl StreamRetirement {
+    pub(super) fn retire(&self) {
         self.0.store(true, Relaxed);
     }
+}
+
+impl Drop for StreamRetirement {
+    fn drop(&mut self) {
+        self.retire();
+    }
+}
+
+/// A replacement can fail in a driver callback before open returns. Until every
+/// replacement is ready those errors belong to the selection, not the call.
+#[derive(Clone)]
+pub(super) struct Staging(Arc<Mutex<SwitchState>>);
+
+impl Staging {
+    pub(super) fn new() -> Self {
+        Self(Arc::new(Mutex::new(SwitchState::Opening)))
+    }
+
+    fn record_failure(&self, error: &AudioStreamError) -> bool {
+        let mut state = self.0.lock().unwrap();
+        match *state {
+            SwitchState::Active => return false,
+            SwitchState::Opening => *state = SwitchState::Failed(error.clone()),
+            SwitchState::Failed(_) => {}
+        }
+        true
+    }
+
+    pub(super) fn commit(self) -> crate::engine::Result<()> {
+        let mut state = self.0.lock().unwrap();
+        if let SwitchState::Failed(error) = &*state {
+            return Err(error.clone().into_error_kind().into());
+        }
+        *state = SwitchState::Active;
+        Ok(())
+    }
+}
+
+enum SwitchState {
+    Opening,
+    Failed(AudioStreamError),
+    Active,
 }

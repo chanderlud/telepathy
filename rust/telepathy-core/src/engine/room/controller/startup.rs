@@ -1,9 +1,9 @@
 use super::{RoomControllerOutcome, RoomWorkers, StartedRoom};
 use crate::engine::Result;
 use crate::engine::error::CallEndMessage;
-use crate::engine::media::StatisticsCollectorState;
 use crate::engine::media::connections::{DynamicConnection, SharedConnections, audio_input};
 use crate::engine::media::statistics::{RoomStatistics, statistics_collector};
+use crate::engine::media::{Encoding, StatisticsCollectorState};
 use crate::engine::room::RoomController;
 use crate::engine::runtime::spawn_task;
 use std::sync::atomic::Ordering::Relaxed;
@@ -55,13 +55,12 @@ where
         // panicked.
         let (input_done_tx, input_done_rx) = oneshot::channel::<Result<()>>();
 
-        let mut input_helper = match select! {
+        let input_helper = match select! {
             _ = end_sessions.cancelled() => return Err(RoomControllerOutcome::Silent),
             _ = operation.cancelled() => return Err(RoomControllerOutcome::Silent),
             result = self.devices.setup_input(
                 self.room_owner,
-                &self.capture,
-                self.capture.codec_options(),
+                Encoding::Room(self.capture.codec_options()),
                 &statistics_state,
                 end_call,
                 stream_error_sender.clone(),

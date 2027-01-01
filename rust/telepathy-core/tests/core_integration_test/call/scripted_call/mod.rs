@@ -3,6 +3,7 @@
 //! reports its end once, and never after the local user hung up. The caller is scripted,
 //! because the app never repeats an offer id or reports a lost session it still has.
 
+mod audio_codec;
 mod crossing_offers;
 mod device_failures;
 mod device_setup;
@@ -185,7 +186,8 @@ impl ScriptedCall {
         self.callee
             .telepathy
             .set_input_device(Some(id.to_string()))
-            .await;
+            .await
+            .unwrap();
     }
 
     async fn wait_for_setup(&self, device: &str, count: usize) {

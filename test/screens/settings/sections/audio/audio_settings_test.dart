@@ -4,11 +4,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
+import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/types.dart';
+import 'package:telepathy/models/room.dart';
 import 'package:telepathy/screens/settings/sections/audio/audio_settings.dart';
 import 'package:telepathy/ui/ui.dart';
 
 import '../../../../support/platform/microphone_permission.dart';
+import '../../../../support/fake_contact.dart';
 import 'support/audio_settings_page.dart';
 
 void main() {
@@ -53,13 +56,16 @@ void main() {
         reason: 'the label is cut off below its first line');
   });
 
-  testWidgets('labelled switches and sliders drive audio and codec settings',
+  testWidgets('labelled switches and sliders drive settings during a call',
       (WidgetTester tester) async {
     final telepathy = FakeTelepathy();
     final audioSettingsController = FakeAudioSettingsController();
     final preferencesController = FakePreferencesController();
     final networkSettingsController = FakeNetworkSettingsController();
     final player = FakeSoundPlayer();
+    final state = StateController()
+      ..setAcceptedCall(FakeContact(id: 'riley', contactNickname: 'Riley'), 2)
+      ..promotePendingCall();
     await pumpAudioSettings(
       tester,
       FakeAudioDevices(telepathy: telepathy),
@@ -67,6 +73,7 @@ void main() {
       preferencesController: preferencesController,
       networkSettingsController: networkSettingsController,
       player: player,
+      stateController: state,
     );
 
     // Efficiency mode: the switch is named after its row and reports its
@@ -82,6 +89,8 @@ void main() {
         isEnabled: true,
       ),
     );
+    await tester.ensureVisible(efficiency);
+    await tester.pumpAndSettle();
     await tester.tap(efficiency);
     await tester.pumpAndSettle();
     expect(preferencesController.efficiencyMode, isTrue);
@@ -118,21 +127,56 @@ void main() {
         .tapAt(Offset(track.left + track.width * 0.75, track.center.dy));
     await tester.pumpAndSettle();
     expect(networkSettingsController.codecConfig.residualBits, 6.5);
+    expect(
+        find.descendant(
+          of: find.widgetWithText(Row, 'Residual Bits'),
+          matching: find.text('6.5'),
+        ),
+        findsOneWidget);
     expect(tester.getSemantics(residualBits),
         isSemantics(label: 'Residual Bits', value: '6.5'));
 
-    await tester.tap(toggleLabelled('Variable Bitrate (VBR)'));
+    final vbr = toggleLabelled('Variable Bitrate (VBR)');
+    await tester.ensureVisible(vbr);
+    await tester.pumpAndSettle();
+    await tester.tap(vbr);
     await tester.pumpAndSettle();
     expect(networkSettingsController.codecConfig.vbr, isFalse);
 
     // Turning the codec off hides its dependent controls.
-    await tester.tap(toggleLabelled('Enable Codec'));
+    final enableCodec = toggleLabelled('Enable Codec');
+    await tester.ensureVisible(enableCodec);
+    await tester.pumpAndSettle();
+    await tester.tap(enableCodec);
     await tester.pumpAndSettle();
     expect(networkSettingsController.codecConfig.enabled, isFalse);
-    expect(telepathy.codecConfigs.last, networkSettingsController.codecConfig,
-        reason: 'the next call uses what the screen shows');
+    expect(telepathy.codecConfigs.last, networkSettingsController.codecConfig);
+    expect(state.hasLiveCall, isTrue);
     expect(toggleLabelled('Variable Bitrate (VBR)'), findsNothing);
     expect(sliderLabelled('Residual Bits'), findsNothing);
+  });
+
+  testWidgets('a room explains its fixed codec format',
+      (WidgetTester tester) async {
+    final telepathy = FakeTelepathy();
+    final state = StateController()
+      ..setPendingRoom(Room(id: 'music', peerIds: [], nickname: 'Music'))
+      ..promotePendingCall();
+    final network = FakeNetworkSettingsController();
+    await pumpAudioSettings(tester, FakeAudioDevices(telepathy: telepathy),
+        FakeAudioSettingsController(),
+        stateController: state, networkSettingsController: network);
+
+    expect(find.textContaining('Room calls use a fixed compression format'),
+        findsOneWidget);
+    final codec = toggleLabelled('Enable Codec');
+    await tester.ensureVisible(codec);
+    await tester.pumpAndSettle();
+    await tester.tap(codec);
+    await tester.pumpAndSettle();
+
+    expect(telepathy.codecConfigs.single.enabled, isFalse);
+    expect(state.activeRoom?.nickname, 'Music');
   });
 
   testWidgets('sliders end at the limits of what they set',

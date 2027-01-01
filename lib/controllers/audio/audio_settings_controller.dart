@@ -5,10 +5,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:telepathy/core/constants/audio_constants.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/lib.dart';
+import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/files/asset_loader.dart';
 import 'package:telepathy/core/logging/console.dart';
 import 'package:telepathy/core/logging/frontend_errors.dart';
 import 'package:telepathy/controllers/turn_queue.dart';
+
+enum AudioDeviceDirection { input, output }
 
 class AudioSettingsController with ChangeNotifier {
   final SharedPreferencesAsync options;
@@ -99,6 +102,25 @@ class AudioSettingsController with ChangeNotifier {
     await _save(() => options.setBool('useDenoise', use));
   }
 
+  bool get changingNoiseSuppression => _changingNoiseSuppression;
+  bool _changingNoiseSuppression = false;
+
+  Future<void> selectNoiseSuppression(
+      String? model, Telepathy telepathy) async {
+    if (_changingNoiseSuppression) return;
+    _changingNoiseSuppression = true;
+    notifyListeners();
+    try {
+      if (model != null) await selectDenoiseModel(model, telepathy);
+      final bool enabled = model != null;
+      telepathy.setDenoise(denoise: enabled);
+      unawaited(updateUseDenoise(enabled));
+    } finally {
+      _changingNoiseSuppression = false;
+      notifyListeners();
+    }
+  }
+
   Future<void> setDenoiseModel(String? model) async {
     denoiseModel = model;
     notifyListeners();
@@ -140,7 +162,6 @@ class AudioSettingsController with ChangeNotifier {
   /// Selects [model] and hands it to [telepathy]. On an error the model in use
   /// is selected again, unless another one was chosen meanwhile.
   Future<void> selectDenoiseModel(String model, Telepathy telepathy) async {
-    unawaited(setDenoiseModel(model));
     final Future<void> applied = _applyDenoiseModel(model, telepathy);
     final int choice = _modelChoices;
     try {
@@ -152,6 +173,7 @@ class AudioSettingsController with ChangeNotifier {
       unawaited(setDenoiseModel(_denoiseModelInUse));
       rethrow;
     }
+    if (choice == _modelChoices) unawaited(setDenoiseModel(model));
   }
 
   /// Hands the stored model to [telepathy]. One that cannot be used stays stored
@@ -164,6 +186,43 @@ class AudioSettingsController with ChangeNotifier {
           '$denoiseModel: ${errorText(error)}');
       denoiseModel = _denoiseModelInUse;
       denoiseModelRefused = true;
+      notifyListeners();
+    }
+  }
+
+  final Map<AudioDeviceDirection, String> _deviceSwitches = {};
+
+  String? pendingDeviceName(AudioDeviceDirection direction) =>
+      _deviceSwitches[direction];
+
+  Future<void> selectDevice({
+    required AudioDeviceDirection direction,
+    required String? deviceId,
+    required String name,
+    required Telepathy telepathy,
+    required SoundPlayer player,
+  }) async {
+    if (_deviceSwitches.containsKey(direction)) return;
+    _deviceSwitches[direction] = name;
+    notifyListeners();
+
+    try {
+      switch (direction) {
+        case AudioDeviceDirection.input:
+          await telepathy.setInputDevice(deviceId: deviceId);
+          unawaited(updateInputDevice(deviceId, name: name));
+        case AudioDeviceDirection.output:
+          await telepathy.setOutputDevice(deviceId: deviceId);
+          unawaited(updateOutputDevice(deviceId, name: name));
+          try {
+            await player.updateOutputDevice(deviceId: deviceId);
+          } catch (error) {
+            DebugConsole.error(
+                'Failed to route sound effects: ${errorText(error)}');
+          }
+      }
+    } finally {
+      _deviceSwitches.remove(direction);
       notifyListeners();
     }
   }

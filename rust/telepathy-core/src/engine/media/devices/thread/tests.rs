@@ -338,3 +338,17 @@ async fn without_a_thread_no_call_is_made_and_no_stream_closes_on_the_caller() {
     assert_eq!(closes.try_recv(), Err(TryRecvError::Empty));
     std::process::exit(CHECKED);
 }
+
+#[tokio::test]
+async fn teardown_stops_waiting_when_a_concurrent_switch_gives_up_the_driver() {
+    let thread = DeviceThread::default();
+    let (call, stalled) = Stalled::call();
+    let mut switching = Box::pin(thread.run(Output, RETURNS, call));
+    assert!(switching.as_mut().now_or_never().is_none());
+    stalled.is_entered();
+    let mut closing = pin!(thread.closed());
+    assert!(closing.as_mut().now_or_never().is_none());
+    drop(switching);
+    assert!(closing.now_or_never().is_some());
+    stalled.release();
+}

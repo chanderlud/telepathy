@@ -41,7 +41,8 @@ async fn race_room_controller_end_call_during_pre_publication_join_is_dropped() 
     client
         .telepathy
         .set_input_device(Some(MOCK_DEVICE_ID.to_string()))
-        .await;
+        .await
+        .unwrap();
 
     // The gate blocks inside the join's own poll, so the join needs a task of its own.
     let join_task = {
@@ -135,7 +136,8 @@ async fn race_room_controller_dropped_pre_spawn_join_leaks_room_call_slot() {
     client
         .telepathy
         .set_input_device(Some(MOCK_DEVICE_ID.to_string()))
-        .await;
+        .await
+        .unwrap();
 
     let join_task = {
         let client = Arc::clone(&client);

@@ -17,17 +17,12 @@ fn members() -> [PublicKey; 2] {
 }
 
 fn capture_plan() -> Arc<CapturePlan> {
-    Arc::new(CapturePlan::new(
-        None,
-        None,
-        0,
-        AudioHeader {
-            sample_rate: 48_000,
-            codec_enabled: true,
-            vbr: true,
-            residual_bits: 4.0,
-        },
-    ))
+    Arc::new(CapturePlan::new(AudioHeader {
+        sample_rate: 48_000,
+        codec_enabled: true,
+        vbr: true,
+        residual_bits: 4.0,
+    }))
 }
 
 #[tokio::test]

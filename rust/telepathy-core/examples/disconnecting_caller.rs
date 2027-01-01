@@ -43,7 +43,7 @@ async fn main() {
     let endpoint = Endpoint::builder(presets::Empty)
         .secret_key(SecretKey::generate())
         .crypto_provider(Arc::new(provider))
-        .alpns(vec![b"telepathy/session/3".to_vec()])
+        .alpns(vec![b"telepathy/session/4".to_vec()])
         .relay_mode(RelayMode::Custom(
             RelayMap::try_from_iter([relay.as_str()]).unwrap(),
         ))

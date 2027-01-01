@@ -15,10 +15,11 @@ use speedy::{Readable, Writable};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::timeout;
+use tokio_util::bytes::Bytes;
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 
 /// The session protocol identifier (`ALPN` in `engine/mod.rs`).
-pub(crate) const SESSION_ALPN: &[u8] = b"telepathy/session/3";
+pub(crate) const SESSION_ALPN: &[u8] = b"telepathy/session/4";
 
 const CONTROL_KEEP_ALIVE: u32 = 6;
 
@@ -107,6 +108,12 @@ pub(crate) enum ScriptedControl {
     },
     #[speedy(tag = 8)]
     Withdraw { offer_id: u64 },
+    #[speedy(tag = 9)]
+    AudioConfig {
+        codec_enabled: bool,
+        vbr: bool,
+        residual_bits: f64,
+    },
 }
 
 impl ScriptedControl {
@@ -247,30 +254,34 @@ impl ScriptedPeer {
 
     /// Sends an audio datagram that is too short to hold a sequence number.
     pub(crate) async fn send_short_datagram(&self) {
-        self.connection
-            .send_datagram_wait(tokio_util::bytes::Bytes::from_static(&[0; 2]))
-            .await
-            .expect("send a short datagram");
+        self.send_datagram(Bytes::from_static(&[0; 2])).await;
     }
 
     /// Waits for the next frame of sound, skipping audio keep-alives.
-    pub(crate) async fn next_sound(&self) {
-        while self
-            .connection
-            .read_datagram()
+    pub(crate) async fn next_sound(&self) -> Bytes {
+        loop {
+            let packet = self
+                .connection
+                .read_datagram()
+                .await
+                .expect("the connection stays open");
+            if packet.len() != AUDIO_KEEP_ALIVE_LENGTH {
+                return packet;
+            }
+        }
+    }
+
+    pub(crate) async fn send_datagram(&self, packet: Bytes) {
+        self.connection
+            .send_datagram_wait(packet)
             .await
-            .expect("the connection stays open")
-            .len()
-            == AUDIO_KEEP_ALIVE_LENGTH
-        {}
+            .expect("send an audio datagram");
     }
 
     /// Sends the audio keep-alive tag and a sequence floor of zero.
     pub(crate) async fn send_audio_keep_alive(&self) {
-        self.connection
-            .send_datagram_wait(tokio_util::bytes::Bytes::from_static(&[1, 0, 0, 0, 0]))
-            .await
-            .expect("send an audio keep-alive");
+        self.send_datagram(Bytes::from_static(&[1, 0, 0, 0, 0]))
+            .await;
     }
 
     pub(crate) async fn hang_up(&mut self) {

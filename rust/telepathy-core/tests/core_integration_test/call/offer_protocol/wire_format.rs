@@ -10,19 +10,19 @@ use std::time::Duration;
 use telepathy_core::types::{CodecConfig, Contact, SessionStatus};
 use tokio::time::sleep;
 
-/// The protocol before offer-scoped answers.
-const SESSION_2_ALPN: &[u8] = b"telepathy/session/2";
+/// The protocol before tagged audio frames and live codec settings.
+const SESSION_3_ALPN: &[u8] = b"telepathy/session/3";
 
 /// Both directions run at once so that their handshake timeouts overlap. The old peer's
 /// count of incoming connections only shows that the dial reached it, because every
 /// retransmission after a refusal counts as another one.
 #[tokio::test(flavor = "multi_thread")]
-async fn offer_protocol_session_2_peer_is_refused_in_both_directions() {
+async fn offer_protocol_session_3_peer_is_refused_in_both_directions() {
     init_test_tracing();
     let relay_map = shared_relay_map();
     let old_key = SecretKey::generate();
     let old_id = old_key.public();
-    let old = bind_scripted_peer_with_alpn(relay_map, old_key, SESSION_2_ALPN).await;
+    let old = bind_scripted_peer_with_alpn(relay_map, old_key, SESSION_3_ALPN).await;
     old.online().await;
     shared_address_lookup().add_endpoint_info(old.addr());
     let old_contact = Contact::new("Þórunn on an old build".into(), old_id.to_string()).unwrap();
@@ -66,7 +66,7 @@ async fn offer_protocol_session_2_peer_is_refused_in_both_directions() {
             let connecting = old
                 .connect_with_opts(
                     EndpointAddr::new(new_id).with_relay_url(relay),
-                    SESSION_2_ALPN,
+                    SESSION_3_ALPN,
                     Default::default(),
                 )
                 .await
@@ -115,12 +115,12 @@ async fn offer_protocol_session_2_peer_is_refused_in_both_directions() {
 
     assert!(
         old_dial.is_err(),
-        "a session/2 dial must not connect to a session/3 peer"
+        "a session/3 dial must not connect to a session/4 peer"
     );
     assert_eq!(
         completed.load(Ordering::SeqCst),
         0,
-        "a session/3 dial must not complete a session/2 handshake"
+        "a session/4 dial must not complete a session/3 handshake"
     );
     assert!(
         reached_old_peer > 0,

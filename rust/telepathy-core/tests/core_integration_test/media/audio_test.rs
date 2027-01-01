@@ -416,7 +416,8 @@ async fn stale_output_device_fails_audio_test_and_allows_retry() {
     client
         .telepathy
         .set_output_device(Some(STALE_OUTPUT_DEVICE_ID.to_string()))
-        .await;
+        .await
+        .unwrap();
     let error = client
         .telepathy
         .audio_test()
@@ -435,7 +436,8 @@ async fn stale_output_device_fails_audio_test_and_allows_retry() {
     client
         .telepathy
         .set_output_device(Some(MOCK_DEVICE_ID.to_string()))
-        .await;
+        .await
+        .unwrap();
     let (retry, ()) = tokio::join!(client.telepathy.audio_test(), async {
         device_probe
             .wait_for(DeviceSelectionOperation::OpenOutput, MOCK_DEVICE_ID, 1)

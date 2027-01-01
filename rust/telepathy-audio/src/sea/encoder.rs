@@ -11,6 +11,9 @@ pub const MAX_VBR_EFFORT: u8 = 6;
 /// more.
 pub const RECOMMENDED_VBR_EFFORT: u8 = 2;
 
+pub(super) const DEFAULT_SCALE_FACTOR_BITS: u8 = 4;
+pub(super) const DEFAULT_SCALE_FACTOR_FRAMES: u8 = 20;
+
 /// Quality and layout of the encoded frames. The defaults are for mono.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EncoderSettings {
@@ -36,8 +39,8 @@ impl Default for EncoderSettings {
     fn default() -> Self {
         Self {
             frames_per_chunk: 480,
-            scale_factor_bits: 4,
-            scale_factor_frames: 20,
+            scale_factor_bits: DEFAULT_SCALE_FACTOR_BITS,
+            scale_factor_frames: DEFAULT_SCALE_FACTOR_FRAMES,
             residual_bits: 3.0,
             vbr: false,
             vbr_residual_beam_width: 0,
@@ -122,14 +125,17 @@ impl SeaEncoder {
         frame: [i16; FRAME_SIZE],
         buffer: &mut BytesMut,
     ) -> Result<(), SeaError> {
-        self.chunk_data.clear();
-        self.file.make_chunk(&frame, &mut self.chunk_data)?;
-        assert_eq!(self.chunk_data.len(), self.file.header.chunk_size as usize);
-
-        buffer.resize(self.chunk_data.len(), 0);
-        buffer.copy_from_slice(&self.chunk_data);
-
+        let chunk = self.encode_chunk(&frame)?;
+        buffer.clear();
+        buffer.extend_from_slice(chunk);
         Ok(())
+    }
+
+    pub(crate) fn encode_chunk(&mut self, frame: &[i16; FRAME_SIZE]) -> Result<&[u8], SeaError> {
+        self.chunk_data.clear();
+        self.file.make_chunk(frame, &mut self.chunk_data)?;
+        assert_eq!(self.chunk_data.len(), self.file.header.chunk_size as usize);
+        Ok(&self.chunk_data)
     }
 
     /// The size of every encoded frame in bytes, or 0 before the first one.

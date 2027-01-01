@@ -3,7 +3,9 @@ use super::error::SeaError;
 use super::file::SeaFileHeader;
 use super::lms::{LMS_LEN, SeaLMS};
 use super::quantization::SeaResidualSize;
-use crate::sea::encoder::EncoderSettings;
+use crate::sea::encoder::{
+    DEFAULT_SCALE_FACTOR_BITS, DEFAULT_SCALE_FACTOR_FRAMES, EncoderSettings,
+};
 
 #[derive(Debug, Clone, Copy)]
 pub enum SeaChunkType {
@@ -150,6 +152,7 @@ impl SeaChunk {
     pub fn parse_into(
         encoded: &[u8],
         file_header: &SeaFileHeader,
+        tagged: bool,
         lms: &mut Vec<SeaLMS>,
         scale_factors: &mut Vec<u8>,
         vbr_residual_sizes: &mut Vec<u8>,
@@ -179,6 +182,12 @@ impl SeaChunk {
             SeaResidualSize::try_from_u8(encoded[1] & 0b1111).ok_or(SeaError::InvalidFrame)?;
         let scale_factor_frames = encoded[2];
         if scale_factor_frames == 0 {
+            return Err(SeaError::InvalidFrame);
+        }
+        if tagged
+            && (scale_factor_bits != DEFAULT_SCALE_FACTOR_BITS
+                || scale_factor_frames != DEFAULT_SCALE_FACTOR_FRAMES)
+        {
             return Err(SeaError::InvalidFrame);
         }
         let _reserved = encoded[3];
@@ -279,10 +288,11 @@ impl SeaChunk {
                     .div_ceil(8)
             };
 
-            if encoded_index + packed_residuals_bytes > encoded.len() {
+            let end = encoded_index + packed_residuals_bytes;
+            if end > encoded.len() || (tagged && end != encoded.len()) {
                 return Err(SeaError::InvalidFrame);
             }
-            let packed_residuals = &encoded[encoded_index..encoded_index + packed_residuals_bytes];
+            let packed_residuals = &encoded[encoded_index..end];
 
             if matches!(chunk_type, SeaChunkType::Vbr) {
                 vbr_bitlengths.clear();

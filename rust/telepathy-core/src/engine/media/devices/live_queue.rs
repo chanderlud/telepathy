@@ -3,6 +3,38 @@
 use bytes::Bytes;
 use telepathy_audio::FRAME_SIZE;
 use telepathy_audio::io::{AudioDataSink, AudioDataSource, ClosedOrFailed};
+use tokio::sync::watch;
+
+pub(crate) type OutputRoute = watch::Receiver<kanal::Sender<Bytes>>;
+
+pub(crate) struct InputRoute {
+    changes: watch::Receiver<kanal::AsyncReceiver<Bytes>>,
+    current: kanal::AsyncReceiver<Bytes>,
+}
+
+impl InputRoute {
+    pub(crate) fn new(mut changes: watch::Receiver<kanal::AsyncReceiver<Bytes>>) -> Self {
+        let current = changes.borrow_and_update().clone();
+        Self { changes, current }
+    }
+
+    pub(crate) async fn recv(&mut self) -> Option<Bytes> {
+        loop {
+            tokio::select! {
+                biased;
+                changed = self.changes.changed() => {
+                    changed.ok()?;
+                    self.current = self.changes.borrow_and_update().clone();
+                }
+                frame = self.current.recv() => match frame {
+                    Ok(frame) => return Some(frame),
+                    Err(_) if self.changes.has_changed().unwrap_or(false) => continue,
+                    Err(_) => return None,
+                }
+            }
+        }
+    }
+}
 
 pub(super) struct KanalSink {
     sender: kanal::Sender<Bytes>,

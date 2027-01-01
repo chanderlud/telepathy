@@ -51,6 +51,13 @@ pub(crate) enum ProtocolMessage {
     Withdraw {
         offer_id: u64,
     },
+    /// A direct caller's preferences. Datagrams can overtake this message, so each
+    /// frame also carries its own encoding.
+    AudioConfig {
+        codec_enabled: bool,
+        vbr: bool,
+        residual_bits: f64,
+    },
 }
 
 impl ProtocolMessage {
@@ -127,6 +134,16 @@ impl fmt::Debug for ProtocolMessage {
             Self::Video { envelope } => {
                 f.debug_struct("Video").field("envelope", envelope).finish()
             }
+            Self::AudioConfig {
+                codec_enabled,
+                vbr,
+                residual_bits,
+            } => f
+                .debug_struct("AudioConfig")
+                .field("codec_enabled", codec_enabled)
+                .field("vbr", vbr)
+                .field("residual_bits", residual_bits)
+                .finish(),
             Self::Withdraw { offer_id } => f
                 .debug_struct("Withdraw")
                 .field("offer_id", offer_id)
@@ -204,10 +221,12 @@ impl AudioHeader {
         sample_rate > 8_000 && sample_rate < 128_000
     }
 
+    pub(crate) fn accepts_bits(bits: f64) -> bool {
+        (2.0..=8.0).contains(&bits)
+    }
+
     pub(crate) fn is_valid(&self) -> bool {
-        Self::accepts_sample_rate(self.sample_rate)
-            && self.residual_bits <= 8_f64
-            && self.residual_bits >= 2_f64
+        Self::accepts_sample_rate(self.sample_rate) && Self::accepts_bits(self.residual_bits)
     }
 }
 

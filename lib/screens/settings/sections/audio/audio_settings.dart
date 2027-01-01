@@ -12,7 +12,9 @@ import 'package:telepathy/core/logging/frontend_errors.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/types.dart';
+import 'package:telepathy/screens/settings/sections/audio/audio_codec_settings.dart';
 import 'package:telepathy/screens/settings/sections/audio/audio_device_selects.dart';
+import 'package:telepathy/screens/settings/sections/audio/noise_suppression_select.dart';
 import 'package:telepathy/ui/ui.dart';
 import 'package:telepathy/widgets/dialogs.dart';
 import 'package:telepathy/widgets/meters/index.dart';
@@ -30,10 +32,6 @@ class _AudioSettingsState extends State<AudioSettings> {
   late final AudioDevices _audioDevices;
   bool testCooldown = false;
   bool _changingRingtone = false;
-
-  /// How many models were refused. The select shows a pick by itself, so it
-  /// starts anew after a refusal.
-  int _refusedModels = 0;
 
   @override
   void initState() {
@@ -77,38 +75,6 @@ class _AudioSettingsState extends State<AudioSettings> {
     }
   }
 
-  /// Turns noise suppression off, or on with the model named [value].
-  Future<void> _selectNoiseSuppression(
-      String value, Telepathy telepathy) async {
-    final audioSettingsController = context.read<AudioSettingsController>();
-    final bool wasOn = audioSettingsController.useDenoise;
-    void use(bool denoise) {
-      unawaited(audioSettingsController.updateUseDenoise(denoise));
-      telepathy.setDenoise(denoise: denoise);
-    }
-
-    if (value == 'Off') {
-      use(false);
-      return;
-    }
-    use(true);
-    try {
-      await audioSettingsController.selectDenoiseModel(value, telepathy);
-    } catch (error) {
-      DebugConsole.error('Could not use the noise suppression model $value: '
-          '${errorText(error)}');
-      if (!wasOn) use(false);
-      if (mounted) {
-        setState(() => _refusedModels++);
-        showErrorDialog(
-          context,
-          'Could Not Use Noise Suppression Model',
-          error is DartError ? error.message : 'The model could not be loaded.',
-        );
-      }
-    }
-  }
-
   Widget _settingsSwitchRow({
     required String label,
     required Widget trailing,
@@ -137,6 +103,7 @@ class _AudioSettingsState extends State<AudioSettings> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = context.tp;
     final telepathy = context.read<Telepathy>();
     final player = context.read<SoundPlayer>();
     final audioSettingsController = context.read<AudioSettingsController>();
@@ -144,11 +111,36 @@ class _AudioSettingsState extends State<AudioSettings> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text(
-          'Audio Options',
-          style: TextStyle(fontSize: 20),
+        Text('Audio Options', style: theme.type.heading),
+        Selector<StateController, String?>(
+          selector: (context, state) {
+            final processing = kIsWeb
+                ? 'Noise suppression and codec changes'
+                : 'Device, noise suppression and codec changes';
+            if (state.inAudioTest)
+              return '$processing apply to this sound test.';
+            if (state.activeRoom != null) {
+              return kIsWeb
+                  ? 'Noise suppression changes apply to this room call.'
+                  : 'Device and noise suppression changes apply to this room call.';
+            }
+            if (state.activeContact != null) {
+              return '$processing apply to this call.';
+            }
+            return null;
+          },
+          builder: (context, message, _) {
+            if (message == null) return const SizedBox.shrink();
+            return Padding(
+              padding: EdgeInsets.only(top: theme.space.xs),
+              child: Text(
+                message,
+                style: theme.type.body.copyWith(color: theme.colors.textMuted),
+              ),
+            );
+          },
         ),
-        const SizedBox(height: 17),
+        SizedBox(height: theme.space.xl),
         AudioDeviceSelects(constraints: widget.constraints),
         if (!kIsWeb) const SizedBox(height: 20),
         Row(children: [
@@ -208,33 +200,10 @@ class _AudioSettingsState extends State<AudioSettings> {
           ),
         ]),
         const SizedBox(height: 20),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          mainAxisSize: MainAxisSize.max,
-          children: [
-            const Expanded(
-                child:
-                    Text('Noise Suppression', style: TextStyle(fontSize: 18))),
-            Selector<AudioSettingsController, (bool, String?)>(
-              selector: (context, controller) =>
-                  (controller.useDenoise, controller.denoiseModel),
-              builder: (BuildContext context, state, _) {
-                final (useDenoise, denoiseModel) = state;
-                return TpSelect<String>(
-                    key: ValueKey<int>(_refusedModels),
-                    items: const [
-                      TpSelectItem(value: 'Off', label: 'Off'),
-                      TpSelectItem(value: 'Vanilla', label: 'Vanilla'),
-                      TpSelectItem(value: 'Hogwash', label: 'Hogwash'),
-                    ],
-                    value: useDenoise ? (denoiseModel ?? 'Vanilla') : 'Off',
-                    onSelected: (String value) =>
-                        unawaited(_selectNoiseSuppression(value, telepathy)));
-              },
-            ),
-          ],
-        ),
-        const SizedBox(height: 5),
+        const NoiseSuppressionSelect(),
+        TpDivider(height: theme.space.xxl),
+        const AudioCodecSettings(),
+        TpDivider(height: theme.space.xxl),
         _settingsSwitchRow(
           label: 'Play Custom Ringtones',
           trailing: Selector<PreferencesController, bool>(
@@ -308,107 +277,6 @@ class _AudioSettingsState extends State<AudioSettings> {
                   });
             },
           ),
-        ),
-        Consumer<NetworkSettingsController>(
-          builder: (BuildContext context,
-              NetworkSettingsController networkSettingsController, _) {
-            final codecConfig = networkSettingsController.codecConfig;
-            final bool codecEnabled = codecConfig.enabled;
-            final bool codecVbr = codecConfig.vbr;
-            final double residualBits = codecConfig.residualBits
-                .clamp(minResidualBits, maxResidualBits);
-            final int vbrEffort =
-                codecConfig.vbrEffort.clamp(0, maxVbrEffort).toInt();
-            void updateCodec({
-              bool? enabled,
-              bool? vbr,
-              double? residualBits,
-              int? vbrEffort,
-            }) {
-              unawaited(networkSettingsController.updateCodec(
-                enabled: enabled,
-                vbr: vbr,
-                residualBits: residualBits,
-                vbrEffort: vbrEffort,
-              ));
-              context.read<Telepathy>().setCodecConfig(
-                  config: networkSettingsController.codecConfig);
-            }
-
-            final String vbrEffortLabel = vbrEffort == 0
-                ? 'Off'
-                : vbrEffort == recommendedVbrEffort
-                    ? '$vbrEffort (Recommended)'
-                    : '$vbrEffort';
-
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const SizedBox(height: 12),
-                _settingsSwitchRow(
-                  label: 'Enable Codec',
-                  trailing: TpSwitch(
-                    value: codecEnabled,
-                    semanticLabel: 'Enable Codec',
-                    onChanged: (enabled) {
-                      updateCodec(enabled: enabled);
-                    },
-                  ),
-                ),
-                if (codecEnabled) ...[
-                  const SizedBox(height: 12),
-                  _settingsSwitchRow(
-                    label: 'Variable Bitrate (VBR)',
-                    trailing: TpSwitch(
-                      value: codecVbr,
-                      semanticLabel: 'Variable Bitrate (VBR)',
-                      onChanged: (vbr) {
-                        updateCodec(vbr: vbr);
-                      },
-                    ),
-                  ),
-                  if (codecVbr) ...[
-                    const SizedBox(height: 12),
-                    _settingsSwitchRow(
-                      label: 'VBR Effort',
-                      trailing: Text(
-                        vbrEffortLabel,
-                        style: const TextStyle(fontSize: 16),
-                      ),
-                    ),
-                    // A slider needs at least one step to move between.
-                    if (maxVbrEffort > 0)
-                      TpSlider(
-                        min: 0,
-                        max: maxVbrEffort.toDouble(),
-                        divisions: maxVbrEffort,
-                        value: vbrEffort.toDouble(),
-                        label: vbrEffortLabel,
-                        semanticLabel: 'VBR Effort',
-                        onChanged: (value) {
-                          updateCodec(vbrEffort: value.round());
-                        },
-                      ),
-                  ],
-                  const SizedBox(height: 12),
-                  const Text(
-                    'Residual Bits',
-                    style: TextStyle(fontSize: 18),
-                  ),
-                  TpSlider(
-                    min: minResidualBits,
-                    max: maxResidualBits,
-                    value: residualBits,
-                    label: residualBits.toStringAsFixed(1),
-                    semanticLabel: 'Residual Bits',
-                    onChanged: (value) {
-                      updateCodec(residualBits: value);
-                    },
-                  ),
-                ],
-              ],
-            );
-          },
         ),
       ],
     );

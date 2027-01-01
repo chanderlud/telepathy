@@ -1,3 +1,5 @@
+mod processing;
+
 use super::statistics::StatisticsPosts;
 use crate::engine::error::ErrorKind;
 use crate::engine::{MAX_RINGTONE_LENGTH, Result};
@@ -5,23 +7,24 @@ use crate::types::contact::clamp_contact_output_volume;
 use crate::types::{CodecConfig, Contact};
 use atomic_float::AtomicF32;
 use iroh::{PublicKey, SecretKey};
+pub(crate) use processing::Encoding;
+use processing::Processing;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
-use telepathy_audio::RnnModel;
 use telepathy_audio::dsp::{db_to_multiplier, finite_gain};
 use telepathy_audio::error::AudioFileError;
 use telepathy_audio::player::check_sea_file;
-use tokio::sync::{Mutex, Notify, RwLock};
+use tokio::sync::{Mutex, Notify, watch};
 use tracing::{error, warn};
 
-/// Shared by all streams and sessions on a handle. Open streams keep their atomic
-/// controls, while new streams read the latest device preferences.
+/// Shared by all streams and sessions on a handle.
 #[derive(Default)]
 pub(crate) struct AudioControls {
     pub(crate) denoise: AtomicBool,
 
-    pub(crate) denoise_model: RwLock<RnnModel>,
+    processing: StdMutex<Processing>,
+    codec_changes: watch::Sender<()>,
 
     pub(crate) input_device: Mutex<Option<String>>,
 
@@ -49,8 +52,6 @@ pub(crate) struct AudioControls {
     /// the call that followed it.
     pub(crate) statistics_posts: StatisticsPosts,
 
-    codec_config: StdMutex<CodecConfig>,
-
     rms_threshold: Arc<AtomicF32>,
 
     /// Every input sample is multiplied by this number
@@ -71,24 +72,9 @@ pub(crate) struct AudioControls {
 }
 
 impl AudioControls {
-    /// What the next call or audio test encodes with.
-    pub(crate) fn codec_config(&self) -> CodecConfig {
-        *self
-            .codec_config
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    pub(crate) fn set_codec_config(&self, config: CodecConfig) {
-        *self
-            .codec_config
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = config.within_limits();
-    }
-
     pub(crate) fn new(codec_config: &CodecConfig) -> Self {
         Self {
-            codec_config: StdMutex::new(codec_config.within_limits()),
+            processing: StdMutex::new(Processing::new(*codec_config)),
             input_multiplier: Arc::new(AtomicF32::new(1.0)),
             ..Self::default()
         }

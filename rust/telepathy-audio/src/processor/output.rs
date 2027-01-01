@@ -1,4 +1,4 @@
-use super::{AudioOutput, NETWORK_FRAME};
+use super::{AudioOutput, NETWORK_FRAME, PCM_TAG, SEA_TAG};
 use crate::dsp::{calculate_rms, i16_to_f32, resampler_factory};
 use crate::error::{ChannelError, Error};
 use crate::io::{AudioDataSource, ClosedOrFailed, ProcessorEnd};
@@ -65,15 +65,63 @@ impl Default for OutputProcessorState {
     }
 }
 
+pub(crate) enum DecodeFrames {
+    Pcm,
+    Sea(SeaDecoder),
+    Tagged(SeaDecoder),
+}
+
+impl DecodeFrames {
+    fn decode(&mut self, frame: &[u8], samples: &mut [i16; FRAME_SIZE]) -> bool {
+        match self {
+            Self::Pcm => decode_pcm(frame, samples),
+            Self::Sea(decoder) => decoder.decode_frame(frame, samples).is_ok(),
+            Self::Tagged(decoder) => match frame.split_first() {
+                Some((&PCM_TAG, payload)) => decode_pcm(payload, samples),
+                Some((&SEA_TAG, payload)) => decoder.decode_frame(payload, samples).is_ok(),
+                _ => false,
+            },
+        }
+    }
+}
+
+fn decode_pcm(frame: &[u8], samples: &mut [i16; FRAME_SIZE]) -> bool {
+    if frame.len() != NETWORK_FRAME {
+        return false;
+    }
+    for (sample, bytes) in samples.iter_mut().zip(frame.as_chunks::<2>().0) {
+        *sample = i16::from_ne_bytes(*bytes);
+    }
+    true
+}
+
 /// Plays frames from `source` until it closes. Frames are dropped while deafened,
 /// and count as loss when they are malformed or `output` is full.
 pub fn output_processor<O: AudioOutput>(
+    source: &impl AudioDataSource,
+    output: O,
+    input_rate: usize,
+    output_rate: usize,
+    state: OutputProcessorState,
+    decoder: Option<SeaDecoder>,
+) -> Result<ProcessorEnd, Error> {
+    process_output(
+        source,
+        output,
+        input_rate,
+        output_rate,
+        state,
+        decoder.map_or(DecodeFrames::Pcm, DecodeFrames::Sea),
+    )
+}
+
+pub(crate) fn process_output<O: AudioOutput>(
     source: &impl AudioDataSource,
     mut output: O,
     input_rate: usize,
     output_rate: usize,
     state: OutputProcessorState,
-    mut decoder_option: Option<SeaDecoder>,
+    mut decoder: DecodeFrames,
 ) -> Result<ProcessorEnd, Error> {
     let scale = 1_f32 / i16::MAX as f32;
 
@@ -108,15 +156,7 @@ pub fn output_processor<O: AudioOutput>(
             continue;
         }
 
-        let is_well_formed = if let Some(decoder) = &mut decoder_option {
-            decoder.decode_frame(&buffer, &mut decoded_buf).is_ok()
-        } else {
-            for (dst, src) in decoded_buf.iter_mut().zip(buffer.as_chunks::<2>().0) {
-                *dst = i16::from_ne_bytes(*src);
-            }
-            buffer.len() == NETWORK_FRAME
-        };
-        if !is_well_formed {
+        if !decoder.decode(&buffer, &mut decoded_buf) {
             // Frames arrive about 100 times a second, so only the first one is
             // logged here and the total follows when the source closes.
             if malformed_frames == 0 {

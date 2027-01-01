@@ -455,3 +455,34 @@ async fn a_driver_that_panics_on_the_microphone_ends_the_join() {
     assert_eq!(heard()[1], "Waiting");
     handle.end_call().await;
 }
+
+#[tokio::test]
+async fn a_speaker_switch_rolls_back_every_leg_on_a_driver_callback() {
+    let members = [Member::new().await, Member::new().await];
+    let studio = Studio::default();
+    let room = Room::open(&studio, &members).await;
+    let first = room.join(&members[0]).await.admitted().await;
+    let second = room.join(&members[1]).await.admitted().await;
+    *studio.unplug_on_open.lock().unwrap() = Some(3);
+    let switch = || room.handle.set_output_device(Some("headphones".into()));
+
+    let failure = switch().await.unwrap_err();
+    assert!(failure.to_string().contains("unplugged"), "{failure}");
+    room.handle.devices.streams_closed().await;
+    assert_eq!(studio.speakers_open(), (4, 2));
+    assert!(room.handle.audio.output_device.lock().await.is_none());
+
+    switch().await.unwrap();
+    room.handle.devices.streams_closed().await;
+    assert_eq!(studio.speakers_open(), (6, 2));
+    for retired in 0..4 {
+        studio.unplug_speaker(retired);
+    }
+    assert!(first.is_empty() && second.is_empty());
+    studio.unplug_speaker(5);
+    room.ended_with("Speaker error").await;
+    for controls in [first, second] {
+        assert_eq!(goodbye(controls).await, GoodbyeReason::AudioDeviceError);
+    }
+    assert_eq!(studio.speakers_open(), (6, 0));
+}

@@ -10,8 +10,6 @@ use std::collections::VecDeque;
 #[cfg(not(target_family = "wasm"))]
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 #[cfg(not(target_family = "wasm"))]
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-#[cfg(not(target_family = "wasm"))]
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 #[cfg(not(target_family = "wasm"))]
@@ -20,6 +18,8 @@ use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::{Instant, timeout};
+#[cfg(not(target_family = "wasm"))]
+use tokio_util::sync::CancellationToken;
 #[cfg(not(target_family = "wasm"))]
 use tracing::error;
 
@@ -103,14 +103,15 @@ impl DeviceThread {
         }
         let (start, started) = oneshot::channel();
         let (done, result) = oneshot::channel();
-        let mut waiter = Waiter::default();
+        let unawaited = CancellationToken::new();
+        let waiter = unawaited.clone().drop_guard();
         let job = Job {
             call: Box::new(move || {
                 _ = start.send(());
                 _ = done.send(catch_unwind(AssertUnwindSafe(call)));
             }),
             device: Some(device),
-            unawaited: Arc::clone(&waiter.gone),
+            unawaited,
         };
         if !self.enqueue(job) {
             return Err(Failure::NoThread);
@@ -124,7 +125,7 @@ impl DeviceThread {
             },
         };
         let result = result.map_err(|_| self.unresponsive(device))?;
-        waiter.answered = true;
+        waiter.disarm();
         // The job is dropped unrun when the runtime shuts down.
         match result.map_err(|_| Failure::Unresponsive(device))? {
             Ok(value) => Ok(value),
@@ -142,7 +143,7 @@ impl DeviceThread {
         _ = self.enqueue(Job {
             call: Box::new(job),
             device: Some(device),
-            unawaited: Arc::default(),
+            unawaited: CancellationToken::new(),
         });
     }
 
@@ -154,10 +155,24 @@ impl DeviceThread {
         let closing = self.enqueue(Job {
             call: Box::new(move || drop(close)),
             device: None,
-            unawaited: Arc::default(),
+            unawaited: CancellationToken::new(),
         });
-        if closing && !self.runs_unawaited() {
-            _ = timeout(CLOSE_LIMIT, closed).await;
+        if closing {
+            // A device switch runs on the settings task, which may hear this
+            // hang-up only after teardown has already started waiting.
+            let abandoned = self
+                .lock()
+                .running
+                .as_ref()
+                .map(|job| job.unawaited.clone());
+            if let Some(abandoned) = abandoned {
+                tokio::select! {
+                    _ = abandoned.cancelled() => {}
+                    _ = timeout(CLOSE_LIMIT, closed) => {}
+                }
+            } else {
+                _ = timeout(CLOSE_LIMIT, closed).await;
+            }
         }
     }
 
@@ -203,13 +218,13 @@ impl DeviceThread {
                 queue.running = Some(Running {
                     since: Instant::now(),
                     device: job.device,
-                    unawaited: Arc::clone(&job.unawaited),
+                    unawaited: job.unawaited.clone(),
                 });
                 job
             };
             // A call that nobody waits for is not made. What it holds is dropped here.
             let made = catch_unwind(AssertUnwindSafe(move || {
-                if !unawaited.load(Relaxed) {
+                if !unawaited.is_cancelled() {
                     call();
                 }
             }));
@@ -232,12 +247,6 @@ impl DeviceThread {
     fn unresponsive(&self, device: AudioStreamDirection) -> Failure {
         let running = self.lock().running.as_ref().and_then(|call| call.device);
         Failure::Unresponsive(running.unwrap_or(device))
-    }
-
-    fn runs_unawaited(&self) -> bool {
-        let queue = self.lock();
-        let running = queue.running.as_ref();
-        running.is_some_and(|running| running.unawaited.load(Relaxed))
     }
 
     fn address(&self) -> usize {
@@ -315,7 +324,7 @@ struct Job {
     /// The device the call is for. The marker of [`DeviceThread::closed`] has none.
     device: Option<AudioStreamDirection>,
     /// Set once nobody waits for the call's result.
-    unawaited: Arc<AtomicBool>,
+    unawaited: CancellationToken,
 }
 
 /// The job that the thread makes now.
@@ -323,22 +332,7 @@ struct Job {
 struct Running {
     since: Instant,
     device: Option<AudioStreamDirection>,
-    unawaited: Arc<AtomicBool>,
-}
-
-/// Marks its call as unawaited when the caller stops waiting before the answer.
-#[cfg(not(target_family = "wasm"))]
-#[derive(Default)]
-struct Waiter {
-    gone: Arc<AtomicBool>,
-    answered: bool,
-}
-
-#[cfg(not(target_family = "wasm"))]
-impl Drop for Waiter {
-    fn drop(&mut self) {
-        self.gone.store(!self.answered, Relaxed);
-    }
+    unawaited: CancellationToken,
 }
 
 #[cfg(test)]

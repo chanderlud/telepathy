@@ -218,6 +218,7 @@ where
             return Ok(CallEnding::failed(&error));
         }
         let call = ControlledCall {
+            announced: call_state.capture.codec_options(),
             owner,
             peer: call_state.peer,
             accepted_offer,

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -5,9 +7,11 @@ import 'package:shared_preferences_platform_interface/in_memory_shared_preferenc
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/lib.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/ui/ui.dart';
 
 import '../../../../support/control_finders.dart';
+import '../../../../support/fake_contact.dart';
 import '../../../../support/platform/microphone_permission.dart';
 import 'support/audio_settings_page.dart';
 
@@ -111,6 +115,70 @@ void main() {
     expect(telepathy.outputDevices, <String?>['output-1', null]);
     expect(player.outputDevices, <String?>['output-1', null],
         reason: 'sound effects follow the calls');
+  });
+
+  testWidgets('an in-call switch shows the old device until the new one opens',
+      (WidgetTester tester) async {
+    final opening = Completer<void>();
+    final telepathy = FakeTelepathy()..inputDeviceAnswer = opening.future;
+    final settings = FakeAudioSettingsController();
+    final state = StateController()
+      ..setAcceptedCall(FakeContact(id: 'riley', contactNickname: 'Riley'), 2)
+      ..promotePendingCall();
+    final devices = FakeAudioDevices(telepathy: telepathy)
+      ..publish(
+        inputDevices: const [AudioDevice(name: 'Desk Mic', id: 'input-1')],
+        hasLoadedDevices: true,
+      );
+    await pumpAudioSettings(tester, devices, settings, stateController: state);
+
+    await selectDevice(tester, 'Input Device', 'Desk Mic');
+    expect(telepathy.inputDevices, ['input-1']);
+    expect(semanticsLabelled('Input Device'), isSemantics(value: 'Default'));
+    expect(find.text('Switching to Desk Mic…'), findsOneWidget);
+    expect(await SharedPreferencesAsync().getString('inputDeviceId'), isNull);
+
+    opening.complete();
+    await tester.pumpAndSettle();
+
+    expect(semanticsLabelled('Input Device'), isSemantics(value: 'Desk Mic'));
+    expect(find.text('Switching to Desk Mic…'), findsNothing);
+    expect(
+        await SharedPreferencesAsync().getString('inputDeviceId'), 'input-1');
+    expect(state.hasLiveCall, isTrue);
+  });
+
+  testWidgets('a failed output switch keeps the current device and can retry',
+      (WidgetTester tester) async {
+    final opening = Completer<void>();
+    final telepathy = FakeTelepathy()..outputDeviceAnswer = opening.future;
+    final player = FakeSoundPlayer();
+    final settings = FakeAudioSettingsController();
+    final state = StateController()..setInAudioTest(true);
+    final devices = FakeAudioDevices(telepathy: telepathy)
+      ..publish(
+        outputDevices: const [AudioDevice(name: 'Headset', id: 'output-1')],
+        hasLoadedDevices: true,
+      );
+    await pumpAudioSettings(tester, devices, settings,
+        stateController: state, player: player);
+
+    await selectDevice(tester, 'Output Device', 'Headset');
+    opening.completeError(const DartError(message: 'device busy'));
+    await tester.pumpAndSettle();
+
+    final error = find.textContaining('Could not switch to Headset');
+    expect(error, findsOneWidget);
+    expect(semanticsLabelled('Output Device'), isSemantics(value: 'Default'));
+    expect(await SharedPreferencesAsync().getString('outputDeviceId'), isNull);
+    expect(player.outputDevices, isEmpty);
+    expect(state.inAudioTest, isTrue);
+
+    telepathy.outputDeviceAnswer = null;
+    await selectDevice(tester, 'Output Device', 'Headset');
+    expect(error, findsNothing);
+    expect(semanticsLabelled('Output Device'), isSemantics(value: 'Headset'));
+    expect(player.outputDevices, ['output-1']);
   });
 
   testWidgets('a device that is chosen or renamed elsewhere shows here',

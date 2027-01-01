@@ -1,6 +1,6 @@
 use telepathy_audio::sea::encoder::MAX_VBR_EFFORT;
 
-/// How this side encodes its audio in the next call or audio test. Plain data that
+/// How this side encodes its audio in direct calls and audio tests. Plain data that
 /// crosses to the frontend whole. The core limits it when it takes it over.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct CodecConfig {

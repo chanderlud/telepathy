@@ -26,7 +26,7 @@ use wasmtimer::tokio::timeout;
 
 const ROOM_TASK_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 
-struct RoomController<H> {
+struct RoomController<H: telepathy_audio::devices::AudioHost> {
     rooms: Arc<RoomRegistry>,
     sessions: RoomSessions,
     devices: AudioDevices<H>,

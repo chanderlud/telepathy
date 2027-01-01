@@ -1,11 +1,10 @@
-use super::{AudioInput, NETWORK_FRAME};
+use super::{AudioInput, InputEffects};
 use crate::dsp::{calculate_rms, f32_to_i16, resampler_factory, scale_to_i16_range};
 use crate::error::{ChannelError, Error};
 use crate::io::{AudioDataSink, ClosedOrFailed, ProcessorEnd};
 use crate::sea::encoder::SeaEncoder;
 use atomic_float::AtomicF32;
 use audioadapter_buffers::direct::InterleavedSlice;
-use bytes::{Bytes, BytesMut};
 use nnnoiseless::{DenoiseState, FRAME_SIZE};
 use rubato::{FixedSync, Resampler};
 use std::sync::Arc;
@@ -88,13 +87,31 @@ fn bound_captured_samples(samples: &mut [f32]) {
 /// Processes captured audio and sends it to `sink` until the input ends or the
 /// sink closes. A `denoiser` needs an `output_rate` of 48 kHz.
 pub fn input_processor<I: AudioInput>(
+    input: I,
+    sink: &impl AudioDataSink,
+    input_rate: usize,
+    output_rate: usize,
+    denoiser: Option<Box<DenoiseState>>,
+    state: InputProcessorState,
+    encoder: Option<SeaEncoder>,
+) -> Result<ProcessorEnd, Error> {
+    process_input(
+        input,
+        sink,
+        input_rate,
+        output_rate,
+        state,
+        InputEffects::fixed(denoiser, encoder),
+    )
+}
+
+pub(crate) fn process_input<I: AudioInput>(
     mut input: I,
     sink: &impl AudioDataSink,
     input_rate: usize,
     output_rate: usize,
-    mut denoiser: Option<Box<DenoiseState>>,
     state: InputProcessorState,
-    mut encoder_option: Option<SeaEncoder>,
+    mut effects: InputEffects<'_>,
 ) -> Result<ProcessorEnd, Error> {
     let max_i16_f32 = i16::MAX as f32;
 
@@ -170,13 +187,9 @@ pub fn input_processor<I: AudioInput>(
             max_i16_f32 * state.input_volume(),
         );
 
-        if let Some(ref mut denoiser) = denoiser {
-            denoiser.process_frame(&mut out_buf, &target_buffer[..len]);
-        } else {
-            out_buf = target_buffer[..len].try_into()?;
-        };
-
-        let rms = calculate_rms(&out_buf);
+        effects.update()?;
+        let samples = effects.denoise(&target_buffer[..len], &mut out_buf);
+        let rms = calculate_rms(samples);
         state.send_rms(rms);
 
         if rms < state.rms_threshold() {
@@ -189,17 +202,8 @@ pub fn input_processor<I: AudioInput>(
             silence_length = 0;
         }
 
-        f32_to_i16(&out_buf, &mut int_buffer);
-
-        let frame = if let Some(encoder) = &mut encoder_option {
-            let mut encoded = BytesMut::new();
-            encoder.encode_frame(int_buffer, &mut encoded)?;
-            encoded.freeze()
-        } else {
-            Bytes::copy_from_slice(unsafe {
-                std::slice::from_raw_parts(int_buffer.as_ptr() as *const u8, NETWORK_FRAME)
-            })
-        };
+        f32_to_i16(samples, &mut int_buffer);
+        let frame = effects.encode(&int_buffer)?;
 
         match sink.send(frame) {
             Ok(()) => (),

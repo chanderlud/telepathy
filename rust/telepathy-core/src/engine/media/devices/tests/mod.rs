@@ -59,11 +59,10 @@ async fn a_stalled_speaker_holds_at_most_a_second_of_audio() {
         let host = MockAudioHost::new(MockAudioInput::default(), 48_000, speaker, 48_000);
         let controls = AudioControls::new(&crate::types::CodecConfig::new(false, false, 5.0));
         let devices = AudioDevices::new(host, Arc::new(controls), &CallSlot::default());
-        let mut output = devices
+        let output = devices
             .setup_output(
                 iroh::SecretKey::generate().public(),
                 sample_rate as f64,
-                false,
                 &StatisticsCollectorState::new(None),
                 Arc::default(),
                 unbounded_channel().0,
@@ -73,7 +72,8 @@ async fn a_stalled_speaker_holds_at_most_a_second_of_audio() {
         let sender = output.sender();
         let send = || {
             sender
-                .try_send(Bytes::from_static(&[1; 960]))
+                .borrow()
+                .try_send(Bytes::from_static(&[0; 961]))
                 .expect("a full queue must not look like a closed one")
         };
 
@@ -85,7 +85,7 @@ async fn a_stalled_speaker_holds_at_most_a_second_of_audio() {
             send();
         }
 
-        assert_eq!(sender.len(), frames, "at {sample_rate} Hz");
+        assert_eq!(sender.borrow().len(), frames, "at {sample_rate} Hz");
         drop(release);
     }
 }
@@ -144,7 +144,6 @@ async fn a_stream_that_fails_when_nobody_reads_errors_ends_the_call() {
     let host = MockAudioHost::new(EndedMicrophone, 48_000, speaker, 48_000);
     let controls = Arc::new(AudioControls::new(&crate::types::CodecConfig::default()));
     let devices = AudioDevices::new(host, controls, &CallSlot::default());
-    let plan = devices.plan_call_capture(None).await.unwrap();
     let end_call = Arc::new(Notify::new());
     // The reader has to be gone before the microphone opens, which is when it fails.
     let (errors, nobody_reads) = unbounded_channel();
@@ -153,8 +152,7 @@ async fn a_stream_that_fails_when_nobody_reads_errors_ends_the_call() {
     let _input = devices
         .setup_input(
             CallId(1),
-            &plan,
-            (false, false, 5.0),
+            crate::engine::media::Encoding::Loopback,
             &StatisticsCollectorState::new(None),
             &end_call,
             errors,

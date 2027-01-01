@@ -16,6 +16,12 @@ impl SeaDecoder {
         })
     }
 
+    pub(crate) fn new_tagged(header: SeaFileHeader) -> Result<Self, SeaError> {
+        Ok(Self {
+            file: SeaFile::new_for_tagged_decoding(header)?,
+        })
+    }
+
     /// Writes the interleaved samples of one encoded frame to `output`.
     pub fn decode_frame(
         &mut self,
