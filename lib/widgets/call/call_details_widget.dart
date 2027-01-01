@@ -3,8 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
-import 'package:telepathy/widgets/call/room_details_widget.dart';
-import 'package:telepathy/widgets/call/room_member_row.dart';
+import 'package:telepathy/widgets/call/call_statistics.dart';
 import 'package:telepathy/widgets/meters/index.dart';
 import 'package:telepathy/ui/ui.dart';
 

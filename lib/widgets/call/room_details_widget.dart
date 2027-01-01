@@ -8,10 +8,10 @@ import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/types.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/ui/ui.dart';
+import 'package:telepathy/widgets/call/call_statistics.dart';
 import 'package:telepathy/widgets/call/room_member_row.dart';
 import 'package:telepathy/widgets/contacts/call_start_lifecycle.dart';
 import 'package:telepathy/widgets/contacts/peer_menu.dart';
-import 'package:telepathy/widgets/meters/index.dart';
 
 /// The current room in place of the contacts list.
 class RoomDetailsWidget extends StatelessWidget {
@@ -167,24 +167,6 @@ class _RoomSummary extends StatelessWidget {
       ],
     );
   }
-}
-
-/// The latency to the member with the slowest connection.
-class RoomLatencyLabel extends StatelessWidget {
-  final double iconSize;
-
-  const RoomLatencyLabel({super.key, this.iconSize = 24});
-
-  @override
-  Widget build(BuildContext context) => TpTooltip(
-        message: 'Highest latency in the room',
-        child: Selector<StatisticsController, int?>(
-          selector: (_, StatisticsController statistics) =>
-              statistics.roomLatency,
-          builder: (_, int? latency, __) =>
-              LatencyLabel(latency: latency, prefix: 'Max', iconSize: iconSize),
-        ),
-      );
 }
 
 class _MemberGrid extends StatefulWidget {

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show min;
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -48,6 +49,32 @@ Future<
     storage: secureStorage,
     telepathy: ScriptedTelepathy(),
   );
+}
+
+/// Loads what the profiles of [profilesFixture] saved, as the next start does.
+Future<ProfilesController> restartedProfiles() async {
+  final ProfilesController controller = ProfilesController(
+    storage: const FlutterSecureStorage(),
+    options: SharedPreferencesAsync(),
+    roomHasher: joinedRoomHash,
+  );
+  await controller.init(const <String>[]);
+  return controller;
+}
+
+/// The other form in which the backend reads the hexadecimal [peerId].
+String base32Of(String peerId) {
+  const String alphabet = 'abcdefghijklmnopqrstuvwxyz234567';
+  final String bits = <String>[
+    for (int i = 0; i < peerId.length; i++)
+      int.parse(peerId[i], radix: 16).toRadixString(2).padLeft(4, '0'),
+  ].join();
+  return <String>[
+    for (int i = 0; i < bits.length; i += 5)
+      alphabet[int.parse(
+          bits.substring(i, min(i + 5, bits.length)).padRight(5, '0'),
+          radix: 2)],
+  ].join();
 }
 
 class ScriptedSwitch implements PreparedIdentitySwitch {

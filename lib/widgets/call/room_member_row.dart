@@ -8,6 +8,7 @@ import 'package:telepathy/core/formatting.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/types.dart';
 import 'package:telepathy/ui/ui.dart';
+import 'package:telepathy/widgets/call/call_statistics.dart';
 import 'package:telepathy/widgets/contacts/contact_row_style.dart';
 import 'package:telepathy/widgets/contacts/peer_menu.dart';
 import 'package:telepathy/widgets/meters/index.dart';
@@ -127,43 +128,6 @@ class RoomSelfRow extends StatelessWidget {
           ],
         ],
       );
-}
-
-/// What was sent and received in the current call or room.
-class TrafficLabels extends StatelessWidget {
-  final double iconSize;
-
-  const TrafficLabels({super.key, this.iconSize = 24});
-
-  @override
-  Widget build(BuildContext context) {
-    Widget total(String icon, String semanticLabel,
-            String Function(StatisticsController) value) =>
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            TpIcon(icon, size: iconSize, semanticLabel: semanticLabel),
-            SizedBox(width: context.tp.space.xs),
-            Selector<StatisticsController, String>(
-              selector: (_, StatisticsController statistics) =>
-                  value(statistics),
-              builder: (BuildContext context, String value, _) =>
-                  Text(value, style: context.tp.type.small),
-            ),
-          ],
-        );
-
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        total(TpIcons.upload, 'Upload icon',
-            (StatisticsController statistics) => statistics.upload),
-        SizedBox(width: context.tp.space.lg),
-        total(TpIcons.download, 'Download icon',
-            (StatisticsController statistics) => statistics.download),
-      ],
-    );
-  }
 }
 
 /// The card of a row, which looks like those of the contacts list.

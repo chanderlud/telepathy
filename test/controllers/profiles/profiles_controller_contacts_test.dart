@@ -1,10 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math' show min;
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:telepathy/controllers/profiles/profiles_controller.dart';
@@ -95,93 +93,6 @@ void main() {
         await fixture.storage.read(key: 'alpha-contacts'), contains(colleague));
   });
 
-  Future<ProfilesController> reload() async {
-    final ProfilesController controller = ProfilesController(
-      storage: const FlutterSecureStorage(),
-      options: SharedPreferencesAsync(),
-      roomHasher: joinedRoomHash,
-    );
-    await controller.init(const <String>[]);
-    return controller;
-  }
-
-  group('the volume of a room member', () {
-    test('outlives a restart and reaches the backend before the room',
-        () async {
-      final fixture = await profilesFixture();
-      final ProfilesController controller = fixture.controller;
-      final ScriptedTelepathy telepathy = fixture.telepathy;
-      final String friend = generateKeys().$1;
-      final String stranger = generateKeys().$1;
-      final String unheard = generateKeys().$1;
-      controller.addContact('Zoë Okafor-Ståhl', friend, telepathy: telepathy);
-      int changes = 0;
-      controller.volumeChanges.addListener(() => changes++);
-
-      controller.setVolumeOf(friend, 3, telepathy: telepathy);
-      controller.setVolumeOf(stranger, -9, telepathy: telepathy);
-      expect(changes, 2);
-      expect(telepathy.contactVolumes, <(String, double)>[(friend, 3)]);
-      expect(telepathy.memberVolumes, <(String, double)>[(stranger, -9)]);
-      await controller.saveVolumeOf(friend, telepathy: telepathy);
-      await controller.saveVolumeOf(stranger, telepathy: telepathy);
-
-      final ProfilesController restarted = await reload();
-      expect(restarted.volumeOf(friend), 3);
-      expect(restarted.volumeOf(stranger), -9);
-      expect(restarted.volumeOf(unheard), 0);
-
-      telepathy.memberVolumes.clear();
-      final Room room = restarted.addRoom('Friday Retro',
-          <String>[restarted.peerId, friend, _base32(stranger), unheard]);
-      restarted.applyMemberVolumes(room, telepathy: telepathy);
-      expect(telepathy.memberVolumes,
-          <(String, double)>[(stranger, -9), (unheard, 0)],
-          reason: 'the backend has the volumes of contacts already');
-    });
-
-    test('goes to the contact they become', () async {
-      final fixture = await profilesFixture();
-      final ProfilesController controller = fixture.controller;
-      final String stranger = generateKeys().$1;
-      controller.setVolumeOf(stranger, -9, telepathy: fixture.telepathy);
-      await controller.saveVolumeOf(stranger, telepathy: fixture.telepathy);
-
-      final Contact contact = controller.addContact('Tomás Ortega', stranger,
-          telepathy: fixture.telepathy);
-      await controller.settled();
-
-      expect(contact.outputVolume(), -9);
-      final ProfilesController restarted = await reload();
-      expect(restarted.volumeOf(stranger), -9);
-      expect(restarted.currentProfile.memberVolumes, isEmpty);
-    });
-
-    test('is ignored when what was stored is no volume', () async {
-      final fixture = await profilesFixture();
-      await fixture.storage.write(
-          key: 'alpha-memberVolumes',
-          value: jsonEncode(<String, Object?>{
-            'loud': 400,
-            'text': 'full',
-            'missing': null,
-            'quiet': -4.5,
-          }));
-
-      final ProfilesController restarted = await reload();
-
-      expect(<double>[
-        for (final String id in <String>['loud', 'text', 'missing', 'quiet'])
-          restarted.volumeOf(id),
-      ], <double>[
-        0,
-        0,
-        0,
-        -4.5
-      ]);
-    });
-  });
-
   group('blocked peers', () {
     test('a block outlives a restart and stays with its profile', () async {
       final fixture = await profilesFixture();
@@ -200,7 +111,7 @@ void main() {
       expect(controller.contacts, isEmpty);
       expect(controller.rooms[room.id]?.peerIds, <String>[friend, stranger]);
 
-      final ProfilesController restarted = await reload();
+      final ProfilesController restarted = await restartedProfiles();
       expect(restarted.blocked,
           <String, String?>{friend: 'Zoë Okafor-Ståhl', stranger: null});
       expect(restarted.contacts, isEmpty);
@@ -213,7 +124,7 @@ void main() {
 
       await restarted.unblockPeer(friend, telepathy: telepathy);
       expect(telepathy.blocks.last, 'unblock $friend');
-      expect((await reload()).blocked.keys, <String>[stranger]);
+      expect((await restartedProfiles()).blocked.keys, <String>[stranger]);
 
       await restarted.removeProfile('alpha', telepathy: telepathy);
       expect(await fixture.storage.read(key: 'alpha-blocked'), isNull);
@@ -222,7 +133,7 @@ void main() {
     test('finds a peer whose ID is written another way', () async {
       final fixture = await profilesFixture();
       final String peerId = generateKeys().$1;
-      final String base32 = _base32(peerId);
+      final String base32 = base32Of(peerId);
       expect(fixture.controller.isValidPeerId(base32), isTrue);
 
       await fixture.controller.blockPeer(base32, telepathy: fixture.telepathy);
@@ -242,7 +153,7 @@ void main() {
       await fixture.storage
           .write(key: 'alpha-blocked', value: jsonEncode({friend: {}}));
 
-      final ProfilesController restarted = await reload();
+      final ProfilesController restarted = await restartedProfiles();
 
       expect(restarted.blocked.keys, <String>[friend]);
       expect(restarted.contacts, isEmpty);
@@ -264,7 +175,7 @@ void main() {
       await blocking;
 
       expect(fixture.telepathy.blocks, isEmpty);
-      final ProfilesController restarted = await reload();
+      final ProfilesController restarted = await restartedProfiles();
       expect(restarted.profiles['alpha']!.blocked.keys, <String>[peerId]);
       expect(restarted.profiles['beta']!.blocked, isEmpty);
     });
@@ -294,7 +205,7 @@ void main() {
       await unblocking;
 
       expect(fixture.telepathy.blocks, isEmpty);
-      final ProfilesController restarted = await reload();
+      final ProfilesController restarted = await restartedProfiles();
       expect(restarted.profiles['alpha']!.blocked, isEmpty);
       expect(restarted.profiles['beta']!.blocked.keys, <String>[peerId]);
     });
@@ -365,7 +276,7 @@ void main() {
 
       storage.release();
       await Future.wait(<Future<void>>[saving, blocking, unblocking]);
-      expect((await reload()).blocked, isEmpty);
+      expect((await restartedProfiles()).blocked, isEmpty);
     });
 
     test('a block ahead of a waiting profile switch is for the first profile',
@@ -387,25 +298,10 @@ void main() {
       await Future.wait(<Future<void>>[saving, switching, blocking]);
       expect(fixture.controller.activeProfile, 'beta');
       expect(fixture.telepathy.switchedBlocked, isEmpty);
-      expect(
-          (await reload()).profiles['alpha']!.blocked.keys, <String>[peerId]);
+      expect((await restartedProfiles()).profiles['alpha']!.blocked.keys,
+          <String>[peerId]);
     });
   });
-}
-
-/// The other form in which the backend reads the hexadecimal [peerId].
-String _base32(String peerId) {
-  const String alphabet = 'abcdefghijklmnopqrstuvwxyz234567';
-  final String bits = <String>[
-    for (int i = 0; i < peerId.length; i++)
-      int.parse(peerId[i], radix: 16).toRadixString(2).padLeft(4, '0'),
-  ].join();
-  return <String>[
-    for (int i = 0; i < bits.length; i += 5)
-      alphabet[int.parse(
-          bits.substring(i, min(i + 5, bits.length)).padRight(5, '0'),
-          radix: 2)],
-  ].join();
 }
 
 /// Keeps every write that starts after [hold] open until [release].
