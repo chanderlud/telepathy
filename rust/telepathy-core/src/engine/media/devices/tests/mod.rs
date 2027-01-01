@@ -164,3 +164,44 @@ async fn a_stream_that_fails_when_nobody_reads_errors_ends_the_call() {
         .await
         .expect("the call ends");
 }
+
+#[test]
+fn a_speaker_queue_can_close_before_its_replacement_is_ready() {
+    use super::{Playback, play};
+    let (old, speaker) = kanal::bounded(1);
+    let (route, output) = tokio::sync::watch::channel(old);
+    drop(speaker);
+    assert!(matches!(play(&output, Bytes::new()), Playback::Dropped));
+
+    let (new, speaker) = kanal::bounded(1);
+    route.send_replace(new);
+    let frame = Bytes::from_static(b"played on the new speaker");
+    assert!(matches!(play(&output, frame.clone()), Playback::Queued));
+    assert_eq!(speaker.try_recv().unwrap(), Some(frame));
+}
+
+#[test]
+fn a_departed_members_speaker_failure_does_not_veto_the_switch() {
+    use super::stream_reporter::{Staging, StreamReporter};
+    use crate::engine::error::AudioStreamDirection;
+    use telepathy_audio::io::ProcessorEnd;
+    let staging = Staging::new();
+    let (errors, mut call) = unbounded_channel();
+    let speaker = || {
+        StreamReporter::new(
+            AudioStreamDirection::Output,
+            errors.clone(),
+            Arc::default(),
+            Some(staging.clone()),
+        )
+    };
+    let leaving = speaker();
+    let staying = speaker();
+    let retiring = leaving.retirement();
+    leaving.processor_exit(Ok(ProcessorEnd::DeviceEnded));
+    drop(retiring);
+    staging.commit().unwrap();
+    assert!(call.try_recv().is_err());
+    staying.processor_exit(Ok(ProcessorEnd::DeviceEnded));
+    assert!(!call.try_recv().unwrap().is_retired());
+}

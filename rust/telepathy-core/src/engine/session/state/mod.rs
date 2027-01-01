@@ -167,11 +167,12 @@ impl SessionState {
 
     /// Tracks a message read outside a call and returns whether it is the goodbye for the
     /// previous call that crossed ours. The peer writes that goodbye before anything it
-    /// sends after the call, so any later message proves that none is pending. Chat and
-    /// video may sit ahead of it, so they change nothing.
+    /// sends after the call. Chat, video and audio settings may precede the goodbye.
     pub(crate) fn observe_peer_message(&self, message: &ProtocolMessage) -> bool {
         match message {
-            ProtocolMessage::Chat { .. } | ProtocolMessage::Video { .. } => false,
+            ProtocolMessage::Chat { .. }
+            | ProtocolMessage::Video { .. }
+            | ProtocolMessage::AudioConfig { .. } => false,
             ProtocolMessage::Goodbye { .. } => self.crossing_goodbye_possible.swap(false, Relaxed),
             _ => {
                 self.crossing_goodbye_possible.store(false, Relaxed);

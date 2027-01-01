@@ -69,12 +69,17 @@ A stream carries frames of 480 mono samples, which last 10 ms at 48 kHz. Each fr
 | Raw | 960 bytes, as `i16` samples in the byte order of the machine |
 | Encoded | 92 to 512 bytes, depending on the `residual_bits` you choose |
 
-The output must be told what the input sends:
+For a fixed format, configure the output to match the input.
 
 - **Sample rate.** An input sends 48 kHz with noise suppression, and otherwise the rate of
   the device or of `output_sample_rate`. An output expects 48 kHz unless you set
   `sample_rate`.
 - **Codec.** Call `codec` on both, or on neither.
+
+To switch formats while the streams run, pass a `LiveInput` to `AudioInputBuilder::live`
+and use `AudioOutputBuilder::tagged` at the receiver. Live input always sends 48 kHz.
+Each frame starts with one extra byte, 0 for little-endian PCM or 1 for SEA. Call
+`set_codec` or `set_denoise` on the control to apply a change at a frame boundary.
 
 An input captures the first channel of its device, and an output plays on every channel.
 

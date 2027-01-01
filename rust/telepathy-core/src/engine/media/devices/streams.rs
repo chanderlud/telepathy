@@ -269,11 +269,14 @@ impl<H: AudioHost + Clone + Send + 'static> AudioDevices<H> {
                 result = opening => replacements.push((current, result?)),
             }
         }
+        // Dropping a departed member's replacement retires its pending errors.
+        let remaining: Vec<_> = replacements
+            .into_iter()
+            .filter_map(|(current, replacement)| Some((current.upgrade()?, replacement)))
+            .collect();
         staging.commit()?;
-        for (current, replacement) in replacements {
-            if let Some(output) = current.upgrade() {
-                output.replace(replacement);
-            }
+        for (output, replacement) in remaining {
+            output.replace(replacement);
         }
         *selected = device;
         Ok(())

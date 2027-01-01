@@ -74,10 +74,10 @@ pub(crate) enum DecodeFrames {
 impl DecodeFrames {
     fn decode(&mut self, frame: &[u8], samples: &mut [i16; FRAME_SIZE]) -> bool {
         match self {
-            Self::Pcm => decode_pcm(frame, samples),
+            Self::Pcm => decode_pcm(frame, samples, i16::from_ne_bytes),
             Self::Sea(decoder) => decoder.decode_frame(frame, samples).is_ok(),
             Self::Tagged(decoder) => match frame.split_first() {
-                Some((&PCM_TAG, payload)) => decode_pcm(payload, samples),
+                Some((&PCM_TAG, payload)) => decode_pcm(payload, samples, i16::from_le_bytes),
                 Some((&SEA_TAG, payload)) => decoder.decode_frame(payload, samples).is_ok(),
                 _ => false,
             },
@@ -85,12 +85,16 @@ impl DecodeFrames {
     }
 }
 
-fn decode_pcm(frame: &[u8], samples: &mut [i16; FRAME_SIZE]) -> bool {
+fn decode_pcm(
+    frame: &[u8],
+    samples: &mut [i16; FRAME_SIZE],
+    decode: impl Fn([u8; 2]) -> i16,
+) -> bool {
     if frame.len() != NETWORK_FRAME {
         return false;
     }
     for (sample, bytes) in samples.iter_mut().zip(frame.as_chunks::<2>().0) {
-        *sample = i16::from_ne_bytes(*bytes);
+        *sample = decode(*bytes);
     }
     true
 }

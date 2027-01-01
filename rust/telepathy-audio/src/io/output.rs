@@ -153,7 +153,7 @@ where
     }
 
     /// Plays frames from [`AudioInputBuilder::live`](crate::io::AudioInputBuilder::live).
-    /// The first byte selects PCM (0) or SEA (1), overriding the fixed codec setting.
+    /// The first byte selects little-endian PCM (0) or SEA (1), overriding the fixed codec setting.
     pub fn tagged(mut self) -> Self {
         self.config.tagged = true;
         self

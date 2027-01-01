@@ -100,22 +100,25 @@ pub(super) struct Staging(Arc<Mutex<SwitchState>>);
 
 impl Staging {
     pub(super) fn new() -> Self {
-        Self(Arc::new(Mutex::new(SwitchState::Opening)))
+        Self(Arc::new(Mutex::new(SwitchState::Opening(Vec::new()))))
     }
 
     fn record_failure(&self, error: &AudioStreamError) -> bool {
         let mut state = self.0.lock().unwrap();
-        match *state {
-            SwitchState::Active => return false,
-            SwitchState::Opening => *state = SwitchState::Failed(error.clone()),
-            SwitchState::Failed(_) => {}
+        let SwitchState::Opening(failures) = &mut *state else {
+            return false;
+        };
+        if !failures.iter().any(|earlier| earlier.same_stream(error)) {
+            failures.push(error.clone());
         }
         true
     }
 
     pub(super) fn commit(self) -> crate::engine::Result<()> {
         let mut state = self.0.lock().unwrap();
-        if let SwitchState::Failed(error) = &*state {
+        if let SwitchState::Opening(failures) = &*state
+            && let Some(error) = failures.iter().find(|error| !error.is_retired())
+        {
             return Err(error.clone().into_error_kind().into());
         }
         *state = SwitchState::Active;
@@ -124,7 +127,6 @@ impl Staging {
 }
 
 enum SwitchState {
-    Opening,
-    Failed(AudioStreamError),
+    Opening(Vec<AudioStreamError>),
     Active,
 }

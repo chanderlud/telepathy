@@ -22,16 +22,14 @@ impl InputRoute {
         loop {
             tokio::select! {
                 biased;
-                changed = self.changes.changed() => {
-                    changed.ok()?;
-                    self.current = self.changes.borrow_and_update().clone();
-                }
+                changed = self.changes.changed() => changed.ok()?,
                 frame = self.current.recv() => match frame {
                     Ok(frame) => return Some(frame),
-                    Err(_) if self.changes.has_changed().unwrap_or(false) => continue,
-                    Err(_) => return None,
+                    // A failing device can close its queue before a switch retires its error.
+                    Err(_) => self.changes.changed().await.ok()?,
                 }
             }
+            self.current = self.changes.borrow_and_update().clone();
         }
     }
 }
@@ -74,8 +72,23 @@ impl AudioDataSource for KanalSource {
     }
 }
 
+pub(crate) enum Playback {
+    Queued,
+    Dropped,
+    Closed,
+}
+
 /// How many frames can wait between an audio processor and the network: a second of audio.
 /// Older audio is not worth playing, so new frames are dropped until the reader catches up.
 pub(super) fn live_queue_frames(sample_rate: u32) -> usize {
     (sample_rate as usize / FRAME_SIZE).max(1)
+}
+
+pub(crate) fn play(route: &OutputRoute, frame: Bytes) -> Playback {
+    match route.borrow().try_send(frame) {
+        Ok(true) => Playback::Queued,
+        // A processor can stop while the call is still switching speakers.
+        Err(_) if route.has_changed().is_err() => Playback::Closed,
+        Ok(false) | Err(_) => Playback::Dropped,
+    }
 }

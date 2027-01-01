@@ -74,13 +74,16 @@ impl<'model> InputEffects<'model> {
     }
 
     pub(super) fn encode(&mut self, frame: &[i16; FRAME_SIZE]) -> Result<Bytes, Error> {
+        let pcm;
         let (tag, payload) = if let Some(encoder) = &mut self.encoder {
             (SEA_TAG, encoder.encode_chunk(frame)?)
         } else {
-            // i16 has no padding, and the bytes are read only while `frame` is borrowed.
-            let pcm =
-                unsafe { std::slice::from_raw_parts(frame.as_ptr().cast(), size_of_val(frame)) };
-            (PCM_TAG, pcm)
+            pcm = if self.live.is_some() {
+                frame.map(i16::to_le_bytes)
+            } else {
+                frame.map(i16::to_ne_bytes)
+            };
+            (PCM_TAG, pcm.as_flattened())
         };
         if self.live.is_none() {
             return Ok(Bytes::copy_from_slice(payload));

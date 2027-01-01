@@ -43,7 +43,7 @@ async def _finish_original_call(alice: CliProcess, bob: CliProcess, origins: tup
 
 @pytest.mark.asyncio
 @pytest.mark.capture_audio_frame_indices
-@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+@pytest.mark.parametrize("profile", NETWORK_PROFILES, ids=lambda profile: profile.name)
 async def test_direct_call_changes_devices_and_noise_suppression(
     cli_pair: dict[str, CliProcess], profile: NetworkProfile
 ) -> None:
@@ -58,7 +58,7 @@ async def test_direct_call_changes_devices_and_noise_suppression(
 
 @pytest.mark.asyncio
 @pytest.mark.capture_audio_frame_indices
-@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+@pytest.mark.parametrize("profile", NETWORK_PROFILES[:2], ids=lambda profile: profile.name)
 async def test_direct_call_renegotiates_codec_in_both_directions(
     cli_pair: dict[str, CliProcess], profile: NetworkProfile
 ) -> None:

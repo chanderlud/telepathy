@@ -40,7 +40,7 @@ fn drain(sent: &kanal::Receiver<Bytes>) -> Vec<Bytes> {
 async fn silence_is_bridged_with_keepalives_until_the_input_closes() {
     let (frames, input) = kanal::unbounded_async();
     let (uplink, sent) = kanal::unbounded();
-    let (_route, changes) = tokio::sync::watch::channel(input);
+    let (route, changes) = tokio::sync::watch::channel(input);
     let input = crate::engine::media::devices::InputRoute::new(changes);
     let worker = tokio::spawn(audio_input(input, Uplink(uplink), CancellationToken::new()));
 
@@ -52,8 +52,13 @@ async fn silence_is_bridged_with_keepalives_until_the_input_closes() {
 
     frames.send(audio(2)).await.unwrap();
     drop(frames);
+    assert_eq!(sent.as_async().recv().await.unwrap(), audio(2));
+    let (new_frames, replacement) = kanal::unbounded_async();
+    route.send_replace(replacement);
+    new_frames.send(audio(3)).await.unwrap();
+    assert_eq!(sent.as_async().recv().await.unwrap(), audio(3));
+    drop(route);
     worker.await.unwrap().unwrap();
-    assert_eq!(drain(&sent), [audio(2)]);
 }
 
 #[tokio::test]

@@ -24,7 +24,7 @@ fn capture_switches_pcm_and_sea_on_the_next_frame() {
     let pcm = frames.recv_timeout(TIMEOUT).unwrap();
     assert_eq!(pcm[0], 0);
     assert_eq!(pcm.len(), 1 + FRAME_SIZE * 2);
-    let samples = std::array::from_fn(|i| i16::from_ne_bytes([pcm[1 + i * 2], pcm[2 + i * 2]]));
+    let samples = std::array::from_fn(|i| i16::from_le_bytes([pcm[1 + i * 2], pcm[2 + i * 2]]));
 
     for (mode, bits, effort) in [
         (CodecBitrateMode::Cbr, 2.0, 0),
@@ -88,7 +88,7 @@ fn tagged_playback_accepts_mixed_frames_and_counts_malformed_frames_as_loss() {
     let mut pcm = BytesMut::with_capacity(1 + FRAME_SIZE * 2);
     pcm.put_u8(0);
     for sample in samples {
-        pcm.extend_from_slice(&sample.to_ne_bytes());
+        pcm.extend_from_slice(&sample.to_le_bytes());
     }
     let pcm = pcm.freeze();
     let sea = sea_frame(samples, EncoderSettings::default());

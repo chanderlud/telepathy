@@ -114,11 +114,12 @@ class _AudioSettingsState extends State<AudioSettings> {
         Text('Audio Options', style: theme.type.heading),
         Selector<StateController, String?>(
           selector: (context, state) {
-            final processing = kIsWeb
+            const processing = kIsWeb
                 ? 'Noise suppression and codec changes'
                 : 'Device, noise suppression and codec changes';
-            if (state.inAudioTest)
+            if (state.inAudioTest) {
               return '$processing apply to this sound test.';
+            }
             if (state.activeRoom != null) {
               return kIsWeb
                   ? 'Noise suppression changes apply to this room call.'

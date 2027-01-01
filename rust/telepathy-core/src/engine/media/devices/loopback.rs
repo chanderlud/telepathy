@@ -1,4 +1,4 @@
-use super::{InputRoute, OutputRoute};
+use super::{InputRoute, OutputRoute, Playback, play};
 use crate::engine::Result;
 use crate::engine::error::AudioStreamError;
 use std::sync::Arc;
@@ -36,7 +36,7 @@ pub(crate) async fn loopback(
             },
             message = input_receiver.recv() => {
                 if let Some(message) = message {
-                    if output_sender.borrow().try_send(message).is_err() {
+                    if matches!(play(&output_sender, message), Playback::Closed) {
                         break;
                     }
                 } else {

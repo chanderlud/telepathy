@@ -14,7 +14,7 @@ use crate::engine::error::{AudioStreamDirection, ErrorKind};
 use crate::engine::media::AudioControls;
 use crate::engine::media::devices::thread::{DeviceThread, Failure, Limit};
 use crate::engine::{HELLO_TIMEOUT, OFFER_ANSWER_MARGIN, Result};
-pub(crate) use live_queue::{InputRoute, OutputRoute};
+pub(crate) use live_queue::{InputRoute, OutputRoute, Playback, play};
 pub(crate) use loopback::loopback;
 pub(crate) use session::AudioSession;
 use std::sync::{Arc, Mutex, Weak};
