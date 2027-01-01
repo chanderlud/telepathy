@@ -15,7 +15,7 @@ It found 176 bugs, of which 175 are fixed. The other one is under [Open](#open).
 | flutter | `lib/` and `test/` | 0 | 29 | 39 | 18 | [flutter.md](flutter.md) |
 | tooling | `telepathy-cli`, `system-tests/`, `.github/scripts/`, `scripts/`, `web/`, `rust_builder/` and the platform runners | 2 | 12 | 24 | 20 | [tooling.md](tooling.md) |
 
-Ten flaky tests were found as well. Nine are fixed, and MS-VIDEO-11 is explained in its record.
+Eleven flaky tests were found as well. Ten are fixed, and MS-VIDEO-11 is explained in its record.
 
 The high ones:
 
