@@ -20,6 +20,7 @@ class TpTabs extends StatefulWidget {
     super.key,
     required this.tabs,
     required this.children,
+    this.pageController,
     this.onChanged,
     this.headerDecoration,
     this.headerPadding = EdgeInsets.zero,
@@ -29,6 +30,7 @@ class TpTabs extends StatefulWidget {
 
   final List<TpTab> tabs;
   final List<Widget> children;
+  final PageController? pageController;
 
   /// Called when the selected page changes, by tap, key, or swipe.
   final ValueChanged<int>? onChanged;
@@ -49,10 +51,11 @@ class TpTabs extends StatefulWidget {
 }
 
 class _TpTabsState extends State<TpTabs> {
-  final PageController _pages = PageController();
+  final PageController _defaultPages = PageController();
+  PageController get _pages => widget.pageController ?? _defaultPages;
   late final List<FocusNode> _focusNodes = List<FocusNode>.generate(
       widget.tabs.length, (int i) => FocusNode(debugLabel: 'TpTab $i'));
-  int _index = 0;
+  late int _index = _pages.initialPage;
 
   @override
   void initState() {
@@ -63,7 +66,7 @@ class _TpTabsState extends State<TpTabs> {
 
   @override
   void dispose() {
-    _pages.dispose();
+    _defaultPages.dispose();
     for (final FocusNode node in _focusNodes) {
       node.dispose();
     }

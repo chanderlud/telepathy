@@ -10,7 +10,9 @@ import 'package:telepathy/widgets/home/home_tab_view.dart';
 import 'package:telepathy/ui/ui.dart';
 
 class HomePage extends StatelessWidget {
-  const HomePage({super.key});
+  const HomePage({super.key, this.tabController});
+
+  final PageController? tabController;
 
   @override
   Widget build(BuildContext context) {
@@ -162,20 +164,25 @@ class HomePage extends StatelessWidget {
                               : contactsList,
                         ),
                       SizedBox.square(dimension: isCompact ? 10 : 20),
-                      HomeTabView(showHeader: !isTight, tabs: [
-                        const HomeTab(
-                          tab: TpTab(icon: TpIcons.phone, label: 'Call'),
-                          child: CallControls(),
-                        ),
-                        HomeTab(
-                          tab: const TpTab(icon: TpIcons.chat, label: 'Chat'),
-                          child: Padding(
-                              padding: isTight
-                                  ? EdgeInsets.zero
-                                  : const EdgeInsets.only(top: 5, bottom: 10),
-                              child: const ChatWidget()),
-                        ),
-                      ])
+                      HomeTabView(
+                          pageController: tabController,
+                          showHeader: !isTight,
+                          tabs: [
+                            const HomeTab(
+                              tab: TpTab(icon: TpIcons.phone, label: 'Call'),
+                              child: CallControls(),
+                            ),
+                            HomeTab(
+                              tab: const TpTab(
+                                  icon: TpIcons.chat, label: 'Chat'),
+                              child: Padding(
+                                  padding: isTight
+                                      ? EdgeInsets.zero
+                                      : const EdgeInsets.only(
+                                          top: 5, bottom: 10),
+                                  child: const ChatWidget()),
+                            ),
+                          ])
                     ]);
               }
             })));

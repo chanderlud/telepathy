@@ -33,6 +33,7 @@ class StateController extends ChangeNotifier {
   String status = 'Inactive';
   bool _deafened = false;
   bool _muted = false;
+  bool _roomWaiting = false;
   bool inAudioTest = false;
   bool _callEndedRecently = false;
   final Stopwatch _callTimer = Stopwatch();
@@ -174,7 +175,7 @@ class StateController extends ChangeNotifier {
 
   /// Makes the pending contact or room the active one. Returns false when no
   /// call is connecting.
-  bool promotePendingCall() {
+  bool promotePendingCall({bool waitingForPeers = false}) {
     if (_callLifecycle != CallLifecycle.connecting) return false;
 
     final contact = _pendingContact;
@@ -188,9 +189,8 @@ class StateController extends ChangeNotifier {
     _pendingContact = null;
     _pendingRoom = null;
     _callLifecycle = CallLifecycle.active;
-    status = 'Active';
     _callTimer.start();
-    notifyListeners();
+    setStatus(waitingForPeers ? 'Waiting for peers' : 'Active');
     return true;
   }
 
@@ -206,9 +206,16 @@ class StateController extends ChangeNotifier {
       case CallLifecycle.active:
         // A `Waiting` event can have made the room active already, and left
         // `Waiting for peers` as the status.
-        status = 'Active';
-        notifyListeners();
+        setStatus('Active');
         return true;
+    }
+  }
+
+  void handleWaitingEvent() {
+    if (_pendingRoom != null) {
+      promotePendingCall(waitingForPeers: true);
+    } else if (_activeRoom != null && _callLifecycle == CallLifecycle.active) {
+      setStatus('Waiting for peers');
     }
   }
 
@@ -275,6 +282,7 @@ class StateController extends ChangeNotifier {
 
   void setStatus(String status) {
     this.status = status;
+    _roomWaiting = status == 'Waiting for peers';
 
     if (status == 'Inactive') {
       _clearVideoSession();
@@ -295,6 +303,7 @@ class StateController extends ChangeNotifier {
       _callTimer.start();
     }
 
+    _publishCallActivity();
     notifyListeners();
   }
 
@@ -316,11 +325,17 @@ class StateController extends ChangeNotifier {
 
   void roomJoin(String peerId) {
     _activeRoom?.online.add(peerId);
+    _roomWaiting = false;
+    _publishCallActivity();
     notifyListeners();
   }
 
   void roomLeave(String peerId) {
-    _activeRoom?.online.remove(peerId);
+    final room = _activeRoom;
+    if (room != null && room.online.remove(peerId)) {
+      _roomWaiting = room.online.isEmpty;
+    }
+    _publishCallActivity();
     notifyListeners();
   }
 
@@ -330,6 +345,7 @@ class StateController extends ChangeNotifier {
 
   void updateSession((String peerId, SessionStatus status) record) {
     sessions[record.$1] = record.$2;
+    _publishCallActivity();
     notifyListeners();
   }
 
@@ -340,11 +356,13 @@ class StateController extends ChangeNotifier {
   void deafen() {
     _deafened = !_deafened;
     _muted = _deafened;
+    _publishCallActivity();
     notifyListeners();
   }
 
   void mute() {
     _muted = !_muted;
+    _publishCallActivity();
     notifyListeners();
   }
 
@@ -405,6 +423,26 @@ class StateController extends ChangeNotifier {
 
   void _clearVideoSession() {
     _videoSessions.clear();
+  }
+
+  void _publishCallActivity() {
+    if (!mobileCall.canPublishActivity ||
+        _callLifecycle != CallLifecycle.active) {
+      return;
+    }
+    final room = _activeRoom;
+    final contact = _activeContact;
+    final name = room?.nickname ?? contact?.nickname();
+    if (name == null) return;
+    final session = contact == null ? null : sessionStatus(contact);
+    mobileCall.publishActivity(
+      name: name,
+      room: room != null,
+      muted: _muted,
+      reconnecting: session is SessionStatus_Connecting ||
+          session is SessionStatus_Inactive,
+      waiting: room != null && _roomWaiting,
+    );
   }
 
   @override

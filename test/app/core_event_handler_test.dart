@@ -68,6 +68,7 @@ class _SlowPlayer extends RecordingSoundPlayer {
 void _release(_SlowPlayer sounds, int index) => sounds.held[index]!.complete();
 
 void main() {
+  const ios = TargetPlatformVariant({TargetPlatform.iOS});
   late FakeMicrophonePermission mobile;
   late StateController state;
   late _AnsweringTelepathy telepathy;
@@ -130,6 +131,112 @@ void main() {
 
   CoreEvent call(int callId, CallState callState) =>
       CoreEvent.call(callId: callId, state: callState);
+
+  List<Map<Object?, Object?>> activityUpdates() => [
+        for (final update in mobile.calls.where((c) => c.method == 'activity'))
+          update.arguments as Map<Object?, Object?>,
+      ];
+
+  testWidgets('the iOS activity follows a direct call while backgrounded',
+      (WidgetTester tester) async {
+    await open(tester);
+    await ring(tester, 7);
+    await press(tester, 'Accept');
+    expect(mobile.calls.map((c) => c.method), ['start']);
+
+    final generation = mobile.calls.single.arguments;
+    final beforeConnected = DateTime.now().millisecondsSinceEpoch;
+    await deliver(tester, call(7, const CallState.connected()));
+    final activity = activityUpdates().single;
+    final startedAt = activity['startedAt'];
+    expect(
+        startedAt,
+        inInclusiveRange(
+            beforeConnected, DateTime.now().millisecondsSinceEpoch));
+    expect(activity, {
+      'generation': generation,
+      'name': 'Inês Álvarez',
+      'room': false,
+      'startedAt': startedAt,
+      'muted': false,
+      'reconnecting': false,
+      'waiting': false,
+    });
+
+    addTearDown(() => tester.binding
+        .handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await events.handle(const CoreEvent.session(
+        peerId: 'another-peer', status: SessionStatus.connecting()));
+    expect(activityUpdates(), [activity]);
+    await events.handle(const CoreEvent.session(
+        peerId: _caller, status: SessionStatus.inactive()));
+    await events.handle(const CoreEvent.session(
+        peerId: _caller, status: SessionStatus.connecting()));
+    await tester.pump();
+    expect(activityUpdates(), [
+      activity,
+      {...activity, 'reconnecting': true},
+    ]);
+
+    await events.handle(const CoreEvent.session(
+        peerId: _caller,
+        status: SessionStatus.connected(
+            relayed: false, remoteAddress: '192.0.2.42:40142')));
+    await tester.pump();
+    expect(activityUpdates().last, activity);
+
+    await events
+        .handle(call(7, const CallState.callEnded('Connection lost', true)));
+    await tester.pump();
+    expect(mobile.calls.last, isMethodCall('stop', arguments: generation));
+    expect(state.callLifecycle, CallLifecycle.idle);
+    await tester.pump(const Duration(seconds: 1));
+  }, variant: ios);
+
+  testWidgets('an unavailable iOS activity leaves a Room and mute usable',
+      (WidgetTester tester) async {
+    await open(tester);
+    mobile.activityFailure = PlatformException(code: 'unavailable');
+    final room = Room(id: 'room-1', peerIds: [_caller], nickname: 'Café Olé');
+    state.setPendingRoom(room);
+    expect(await state.mobileCall.start(() => state.hangUp(telepathy)), isTrue);
+    final generation = mobile.calls.single.arguments;
+
+    await deliver(tester, call(3, const CallState.waiting()));
+    final waiting = activityUpdates().single;
+    expect(waiting, {
+      'generation': generation,
+      'name': 'Café Olé',
+      'room': true,
+      'startedAt': isA<int>(),
+      'muted': false,
+      'reconnecting': false,
+      'waiting': true,
+    });
+    expect(state.activeRoom, room);
+
+    await deliver(tester, call(3, const CallState.connected()));
+    final active = {...waiting, 'waiting': false};
+    await deliver(tester, call(3, const CallState.waiting()));
+    expect(activityUpdates(), [waiting, active, waiting]);
+    expect(state.status, 'Waiting for peers');
+    await deliver(tester, call(3, const CallState.connected()));
+    await deliver(tester, call(3, const CallState.roomJoin(_caller)));
+    expect(activityUpdates(), [waiting, active, waiting, active]);
+
+    state.mute();
+    await tester.pump();
+    expect(activityUpdates().last, {...active, 'muted': true});
+    await deliver(tester, call(3, const CallState.roomLeave(_caller)));
+    expect(activityUpdates().last, {...waiting, 'muted': true});
+    expect(state.isMuted, isTrue);
+    expect(await state.hangUp(telepathy), isTrue);
+    await tester.pump();
+    expect(mobile.calls.last, isMethodCall('stop', arguments: generation));
+    expect(state.callLifecycle, CallLifecycle.idle);
+    await tester.pump(const Duration(seconds: 1));
+  }, variant: ios);
 
   testWidgets('an accepted call shows as connecting and then as active',
       (WidgetTester tester) async {

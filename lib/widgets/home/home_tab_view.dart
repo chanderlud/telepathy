@@ -12,9 +12,15 @@ class HomeTab {
 /// Tabbed pages used to show the call controls and the chat in a single
 /// column on narrow layouts, and beside the contacts on short ones.
 class HomeTabView extends StatelessWidget {
-  const HomeTabView({super.key, required this.tabs, this.showHeader = true});
+  const HomeTabView({
+    super.key,
+    required this.tabs,
+    this.pageController,
+    this.showHeader = true,
+  });
 
   final List<HomeTab> tabs;
+  final PageController? pageController;
   final bool showHeader;
 
   @override
@@ -23,6 +29,7 @@ class HomeTabView extends StatelessWidget {
       fit: FlexFit.loose,
       child: TpSurface(
         child: TpTabs(
+          pageController: pageController,
           headerHeight: 50,
           showHeader: showHeader,
           tabs: <TpTab>[for (final HomeTab tab in tabs) tab.tab],

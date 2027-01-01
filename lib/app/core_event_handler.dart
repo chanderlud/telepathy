@@ -142,8 +142,7 @@ class CoreEventHandler {
       case CallState_Waiting():
         // Rooms can wait for peers without a Connected callback. Promote the
         // pending room so its normal call controls, including hangup, render.
-        stateController.promotePendingCall();
-        stateController.setStatus('Waiting for peers');
+        stateController.handleWaitingEvent();
         return;
       case CallState_RoomJoin():
         stateController.roomJoin(state.field0);

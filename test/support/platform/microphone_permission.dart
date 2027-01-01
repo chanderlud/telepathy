@@ -38,13 +38,18 @@ class FakeMicrophonePermission {
   PlatformException? notificationFailure;
   final List<MethodCall> calls = [];
   Future<void>? start;
+  Exception? activityFailure;
   static const _channel = MethodChannel('telepathy/call');
 
-  Future<void> hangUp(int generation) async {
+  Future<void> hangUp(int generation) => _deliver('hangUp', generation);
+
+  Future<void> showCall(int generation) => _deliver('showCall', generation);
+
+  Future<void> _deliver(String method, int generation) async {
     await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .handlePlatformMessage(
       _channel.name,
-      _channel.codec.encodeMethodCall(MethodCall('hangUp', generation)),
+      _channel.codec.encodeMethodCall(MethodCall(method, generation)),
       null,
     );
   }
@@ -76,6 +81,10 @@ class FakeMicrophonePermission {
     messenger.setMockMethodCallHandler(_channel, (call) async {
       calls.add(call);
       if (call.method == 'start') await start;
+      if (activityFailure case final Exception e
+          when call.method == 'activity') {
+        throw e;
+      }
       return null;
     });
     addTearDown(() {
