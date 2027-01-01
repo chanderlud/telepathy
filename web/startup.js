@@ -8,6 +8,47 @@ window.BroadcastChannel = class extends BroadcastChannel {
     }
 };
 
+// Rust's tasks wait for each other with Atomics.waitAsync, and the browser wakes them in a
+// later turn of its event loop. A page that closes gets no such turn, so a hang-up would
+// never be sent. This keeps the waits, so that runWokenTasks can wake the tasks itself.
+const waits = new Set();
+const waitAsync = Atomics.waitAsync;
+if (waitAsync) {
+    Atomics.waitAsync = (cells, index, value) => {
+        const result = waitAsync.call(Atomics, cells, index, value);
+        if (!result.async) return result;
+        const wait = {isOver: () => Atomics.load(cells, index) !== value};
+        const over = new Promise(resolve => {
+            wait.end = () => {
+                waits.delete(wait);
+                resolve('ok');
+            };
+        });
+        waits.add(wait);
+        result.value.then(wait.end);
+        return {async: true, value: over};
+    };
+}
+
+// Runs in microtasks, which the browser finishes before it goes on to close the page. A
+// woken task can take a few of them to wake the next one.
+function runWokenTasks() {
+    const deadline = performance.now() + 100;
+    let idleSteps = 0;
+    const step = () => {
+        const woken = [...waits].filter(wait => wait.isOver());
+        woken.forEach(wait => wait.end());
+        idleSteps = woken.length ? 0 : idleSteps + 1;
+        if (idleSteps < 50 && performance.now() < deadline) queueMicrotask(step);
+    };
+    step();
+}
+
+window.onTelepathyPageExit = leave => window.addEventListener('pagehide', () => {
+    leave();
+    runWokenTasks();
+});
+
 window.addEventListener('flutter-first-frame', () => {
     const loader = document.getElementById('telepathy-loader');
     loader.classList.add('is-hidden');
@@ -15,11 +56,16 @@ window.addEventListener('flutter-first-frame', () => {
 }, {once: true});
 
 window.initializeTelepathyWasm = async () => {
+    const url = new URL('pkg/telepathy_core.js', document.baseURI);
+    const response = await fetch(url).catch(() => null);
+    if (!response?.ok) throw new Error(`Failed to load ${url}`);
+    // Every worker loads the script again from the address it had here. Each sound starts
+    // two workers, and would wait for the server twice if that were the server's address.
     const script = document.createElement('script');
-    script.src = new URL('pkg/telepathy_core.js', document.baseURI);
+    script.src = URL.createObjectURL(await response.blob());
     await new Promise((resolve, reject) => {
         script.onload = resolve;
-        script.onerror = () => reject(new Error(`Failed to load ${script.src}`));
+        script.onerror = () => reject(new Error(`Failed to run ${url}`));
         document.head.append(script);
     });
 

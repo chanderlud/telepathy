@@ -699,6 +699,28 @@ void main() {
     expect(find.text('Create Room'), findsOneWidget);
   });
 
+  testWidgets('add room finds a room that is stored under an older key',
+      (tester) async {
+    final harness = await Harness.create();
+    harness.profilesController.rooms['room-of-an-older-version'] = Room(
+      id: 'peer-bob|layout-peer-id',
+      peerIds: const <String>['peer-bob', 'layout-peer-id'],
+      nickname: 'Retro',
+    );
+    await tester.pumpWidget(buildDialogApp(harness));
+    await tester.tap(find.text('Room'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(textFieldLabelled('Room name'), 'Retro again');
+    await tester.enterText(textFieldLabelled('Peer ID'), 'peer-bob');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    await tester.tap(find.text('Create Room'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('It appears this room already exists'), findsOneWidget);
+  });
+
   testWidgets('room details shows members grouped by online state',
       (tester) async {
     final harness = await Harness.create();

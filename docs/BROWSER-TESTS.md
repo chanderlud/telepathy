@@ -13,6 +13,10 @@ up. Every peer uses the same Compose relay and PKARR server as the system tests
 | `test_a_call_whose_prompt_fails_to_open_is_declined` | the CLI calls a browser that cannot load its ringing sound | the CLI hears a decline, and the browser can still call back |
 | `test_browser_calls_browser` | two browser profiles | the call connects in both pages, chat in both directions, hang-up ends both |
 | `test_two_tabs_of_one_browser_call_each_other` | two tabs of one browser, each on its own profile | the call connects, chat and hang-up reach the other tab, and neither tab receives the other's events |
+| `test_closing_the_tab_hangs_up` | two tabs of one browser in a call | the call ends for the other tab at once and without an error |
+| `test_closing_the_tab_withdraws_a_call_that_still_rings` | browser calls the CLI, and its tab closes | the CLI's prompt closes |
+| `test_closing_the_tab_leaves_a_room` | a browser and the CLI in a room | they meet in it, and the CLI sees the browser leave when its tab closes |
+| `test_a_sound_plays_without_a_request` | one browser | Mute and Deafen play a sound without asking the server for anything |
 | `test_a_file_is_attached_sent_and_saved` | two browser profiles | a picked file is sent, and the other browser downloads the same bytes once its user saves it |
 | `test_declined_call_releases_the_microphone` | browser calls the CLI, which declines | the microphone track the call opened ends |
 | `test_hanging_up_while_ringing_releases_the_microphone` | browser calls the CLI and hangs up first | the track ends |

@@ -92,6 +92,40 @@ async def test_core_that_cannot_be_loaded_is_reported(browser: Browser, web_buil
         assert error == f"Failed to load {url}pkg/telepathy_core.js"
 
 
+@pytest.mark.parametrize("last_page", ["about:blank", None], ids=["another page", "closed tab"])
+async def test_tasks_of_the_core_finish_before_the_page_goes(
+    browser: Browser, web_build, last_page: str | None
+) -> None:
+    """The core's tasks wake each other through Atomics.waitAsync, as this chain does."""
+    with _serve(web_build()) as url:
+        context = await browser.new_context()
+        page = await context.new_page()
+        await page.goto(url)
+        await page.evaluate(
+            """() => {
+                const cells = new Int32Array(new SharedArrayBuffer(4 * 200));
+                const wake = task => { Atomics.store(cells, task, 1); Atomics.notify(cells, task); };
+                for (let task = 0; task < 200; task++) {
+                    Atomics.waitAsync(cells, task, 0).value.then(() => {
+                        localStorage.setItem('finished', task + 1);
+                        if (task + 1 < 200) wake(task + 1);
+                    });
+                }
+                onTelepathyPageExit(() => wake(0));
+            }"""
+        )
+
+        if last_page is None:
+            async with page.expect_event("close"):
+                await page.close(run_before_unload=True)
+        else:
+            await page.goto(last_page)
+
+        page = await context.new_page()
+        await page.goto(url)
+        assert await page.evaluate("localStorage.getItem('finished')") == "200"
+
+
 async def _bootstrap_urls(page: Page, url: str) -> list[str]:
     requested: list[str] = []
     page.on(

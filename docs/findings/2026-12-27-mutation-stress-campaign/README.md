@@ -4,15 +4,15 @@ The campaign tested the code at `a485f97b` by changing it in small ways and chec
 
 ## Result
 
-It found 172 bugs, of which 171 are fixed. The other one is under [Open](#open). The numbers include unbounded growth that a peer can cause, nine findings marked as security, and bugs in the test harness and scripts. One bug has an ID in two areas, MS-AUDIO-16 and MS-TOOLING-29.
+It found 176 bugs, of which 175 are fixed. The other one is under [Open](#open). The numbers include unbounded growth that a peer can cause, nine findings marked as security, and bugs in the test harness and scripts. One bug has an ID in two areas, MS-AUDIO-16 and MS-TOOLING-29.
 
 | Area | Components | High | Medium | Low | Missing or weak tests | Record |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
-| calls | `telepathy-core`: `call/`, `session/`, `messages.rs`, `error.rs` | 0 | 6 | 4 | 13 | [calls.md](calls.md) |
-| rooms | `telepathy-core`: `room/`, `directory/`, `runtime/`, `internal.rs`, `frontend_events.rs`, `callbacks.rs` | 2 | 14 | 11 | 3 | [rooms.md](rooms.md) |
+| calls | `telepathy-core`: `call/`, `session/`, `messages.rs`, `error.rs` | 0 | 7 | 4 | 13 | [calls.md](calls.md) |
+| rooms | `telepathy-core`: `room/`, `directory/`, `runtime/`, `internal.rs`, `frontend_events.rs`, `callbacks.rs` | 3 | 14 | 11 | 3 | [rooms.md](rooms.md) |
 | audio | `telepathy-audio`, and `media/` in `telepathy-core` | 2 | 5 | 13 | 1 | [audio.md](audio.md) |
 | video | `telepathy-core`: `video/`, `overlay`, `flutter`, `types.rs`, `lib.rs` | 1 | 3 | 7 | 2 | [video.md](video.md) |
-| flutter | `lib/` and `test/` | 0 | 27 | 39 | 18 | [flutter.md](flutter.md) |
+| flutter | `lib/` and `test/` | 0 | 29 | 39 | 18 | [flutter.md](flutter.md) |
 | tooling | `telepathy-cli`, `system-tests/`, `.github/scripts/`, `scripts/`, `web/`, `rust_builder/` and the platform runners | 2 | 12 | 24 | 20 | [tooling.md](tooling.md) |
 
 Ten flaky tests were found as well. Nine are fixed, and MS-VIDEO-11 is explained in its record.
@@ -25,6 +25,7 @@ The high ones:
 | MS-AUDIO-04 | Clipped audio put the decoder out of step and played as noise for the listener |
 | MS-ROOMS-01 | Shutdown waited forever for a room that was published between two lifetimes of the manager |
 | MS-ROOMS-02 | A room member who came online more than about a minute after the other was never dialed |
+| MS-ROOMS-37 | A browser and an installed app never met in a room |
 | MS-VIDEO-05 | The Windows overlay leaked about 100 KiB for every frame it drew |
 | MS-TOOLING-36 | `run-in-user-namespace.sh` started as root unmounted `/dev` and `/sys` of the machine |
 | MS-TOOLING-55 | On Android 16 a call or room ended about 40 seconds after the app left the front |
@@ -32,6 +33,8 @@ The high ones:
 `master` was merged on 2026-12-28 at `ca0716c6`, which brought the block list. The review of the merge found two more bugs, both in blocking a peer. A block waited behind an earlier save while the peer stayed connected (MS-FLUTTER-74), and a peer that had just answered held the call for up to ten seconds after it was blocked or its contact was removed (MS-CALLS-24).
 
 `master` was merged again on 2026-12-30 at `373d1b08`, which brought #220. It looks contacts up over HTTPS and requires HTTPS for public servers. Its code was mutated and tested like the rest, and ran in an Android emulator, on macOS and in the iOS Simulator. That found 12 more bugs. In two cases a contact's Peer ID still crossed the network in plaintext, after a redirect to HTTP (MS-ROOMS-31) and to a contact with a public HTTP relay (MS-ROOMS-32). The other new ones are MS-ROOMS-30 and 33 to 36, MS-FLUTTER-82 to 84, and MS-TOOLING-56 and 70.
+
+On 2026-12-31 the owner tried the web preview and reported swapped sounds (MS-FLUTTER-85), a late sound (MS-FLUTTER-86) and a call that outlives its tab (MS-CALLS-26). Testing the last one found MS-ROOMS-37.
 
 What a peer could do to an app that does not answer events, for example a phone app in the background, is bounded now. MS-ROOMS-14, 20, 21 and 22 and MS-VIDEO-02 cover it, and the table under MS-ROOMS-20 lists every event with its bound.
 
@@ -67,17 +70,17 @@ The runs were made at the commit each record names. Later fixes were checked wit
 
 ## Tests
 
-Run on Linux with retries and reruns turned off. The last column is the code of 2026-12-30 with `master` merged up to `373d1b08` and the fixes and the division into smaller modules that followed. That division moved 14 tests and the two skipped ones from the main suite to the core integration suite. The coverage was measured at `a2bf2e91`, before `master` was merged.
+Run on Linux with retries and reruns turned off. The last column is the code of 2026-12-31 with `master` merged up to `373d1b08` and the fixes and the division into smaller modules that followed. That division moved 14 tests and the two skipped ones from the main suite to the core integration suite. The coverage was measured at `a2bf2e91`, before `master` was merged.
 
 | Suite | At `a485f97b` | At the end |
 | --- | --- | --- |
 | Rust main suite | 474 passed, 2 skipped | 801 passed |
 | Core integration suite | 345 passed | 478 passed, in each of 10 rounds, 2 skipped |
-| Flutter tests | 611 passed, 2 skipped | 1,250 passed |
+| Flutter tests | 611 passed, 2 skipped | 1,252 passed |
 | Line coverage of `lib/` | 90.0% | 96.5% |
 | Line coverage of the Rust production code | not measured | 96.9% |
 | System tests | 124 passed, 3 skipped | 316 passed, 51 skipped |
-| Browser tests | 24 passed | 67 passed |
+| Browser tests | 24 passed | 74 passed |
 | Script tests | 19 passed | 55 passed |
 
 The system tests ran as a normal user through `run-in-user-namespace.sh`. The 51 that are skipped there test the launchers themselves or make namespaces of their own, and they passed outside it. The baselines of the system and browser tests were taken after the first fixes of the CLI, before the harness changed. `cargo fmt`, Clippy for the three packages with all targets and features, `dart format` and `flutter analyze` are clean, apart from seven older Clippy warnings in the tests and an example of `telepathy-audio`. The generated bindings match the code.
