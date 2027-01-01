@@ -14,6 +14,13 @@ import UIKit
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    // Like call audio, cues should play in Silent Mode. Leave activation to the
+    // first stream and allow other apps' audio to keep playing.
+    do {
+      try AVAudioSession.sharedInstance().setCategory(.playback, options: .mixWithOthers)
+    } catch {
+      NSLog("Could not configure sound effect playback: %@", error.localizedDescription)
+    }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
