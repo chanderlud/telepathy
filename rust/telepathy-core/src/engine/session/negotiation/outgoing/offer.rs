@@ -1,4 +1,4 @@
-use super::{HelloResponse, LiveOffer, OutgoingCallArgs};
+use super::{HelloResponse, LiveOffer, OutgoingCallArgs, OutgoingLeg};
 use crate::engine::Result;
 use crate::engine::call::slot::{CallId, OwnOffer};
 use crate::engine::error::{
@@ -129,6 +129,14 @@ where
             self.runtime.peer_id().await < peer,
         );
 
+        let ended = async {
+            match args.leg {
+                OutgoingLeg::Direct(id) => self.call_slot.wait_until_over(id).await,
+                OutgoingLeg::Room(room) => self.rooms.wait_until_ended(room).await,
+            }
+        };
+        tokio::pin!(ended);
+
         // Set by the first goodbye in a room negotiation, which can come from the
         // previous room generation. The peer's answer has until this deadline to arrive.
         let mut room_goodbye_grace_deadline: Option<Instant> = None;
@@ -160,9 +168,14 @@ where
                         reason,
                     )));
                 }
-                _ = self.call_over(call) => {
+                _ = &mut ended => {
                     info!(event = "end_call_notified_waiting_hello_ack");
-                    self.leave_offer(io, peer, offer_id, call)?;
+                    if is_in_room {
+                        // The member may already have admitted us while its answer is in flight.
+                        io.send.enqueue(&ProtocolMessage::Withdraw { offer_id })?;
+                    } else {
+                        self.leave_offer(io, peer, offer_id, call)?;
+                    }
                     return Ok(HelloResponse::EndedSilently);
                 }
                 _ = io.send.written(hello_end), if hello_deadline.is_none() => {
