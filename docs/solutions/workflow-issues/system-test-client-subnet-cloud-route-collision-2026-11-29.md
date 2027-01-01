@@ -13,7 +13,7 @@ applies_when:
 related_components:
   - "system-tests/harness/topology.py"
   - "system-tests/harness/namespace_runner.py"
-  - "system-tests/tests/test_topology.py"
+  - "system-tests/tests/harness/test_topology.py"
 tags: [system-tests, network-topology, routing, ci, flaky-tests, forwarding]
 ---
 

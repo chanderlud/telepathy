@@ -1,6 +1,6 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/ui/ui.dart';
 import 'package:telepathy/widgets/contacts/contact_widget.dart';
@@ -25,6 +25,23 @@ void main() {
         .toList();
     return (listRect.height, rowHeights);
   }
+
+  testWidgets(
+      'the session manager is named, and offers a restart once it failed',
+      (WidgetTester tester) async {
+    final Harness harness = await Harness.create();
+    final Finder restart = find.bySemanticsLabel('Restart session manager');
+    setCanvasSize(tester, const Size(1280, 800));
+    harness.stateController.setSessionManager(ManagerState.active);
+    await pumpApp(tester, harness);
+    expect(find.text('Session Manager'), findsOneWidget);
+    expect(restart, findsNothing);
+
+    harness.stateController.setSessionManager(ManagerState.failed);
+    await tester.pump();
+    expect(find.text('Session Manager'), findsOneWidget);
+    expect(restart, findsOneWidget);
+  });
 
   testWidgets(
       'wide compact height shows 3 rows that exactly fill the '

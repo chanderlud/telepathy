@@ -5,7 +5,7 @@ description: Keeps Telepathy’s in-app agreement and notice versions in sync wh
 
 # Update legal versions
 
-The website sync publishes the documents, but the app checks the constants in `lib/core/terms.dart` at launch. Update the relevant constant in the same PR as the document. Use the document’s new **Effective** date in `YYYY-MM-DD` format. The prompt appears when the updated app launches, even if the date is in the future.
+The website sync publishes the documents, but the app checks the constants in `lib/screens/terms/terms.dart` at launch. Update the relevant constant in the same PR as the document. Use the document’s new **Effective** date in `YYYY-MM-DD` format. The prompt appears when the updated app launches, even if the date is in the future.
 
 | Document change | App change |
 | --- | --- |

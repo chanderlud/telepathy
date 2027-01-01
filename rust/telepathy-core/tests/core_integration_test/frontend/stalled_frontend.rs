@@ -1,7 +1,7 @@
 //! A frontend that stops answering holds no call slot, device, session worker or shutdown.
 //! C1 to C5 are coverage rows of phase 1 of
 //! docs/plans/2026-12-18-002-fix-network-race-audit-findings-plan.md.
-use crate::common::*;
+use crate::harness::*;
 use iroh::{PublicKey, SecretKey};
 use std::future::Future;
 use std::sync::atomic::Ordering::Relaxed;
@@ -9,9 +9,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::call::slot::{CallSlot, CallSlotState};
+use telepathy_core::engine::call::slot::{CallSlot, CallSlotState};
 use telepathy_core::types::{
-    CallState, CodecConfig, Contact, ReceivedChat, SessionStatus, Statistics,
+    CallState, CodecConfig, Contact, IncomingCall, ReceivedChat, SessionStatus, Statistics,
 };
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
@@ -519,4 +519,76 @@ async fn frontend_events_chat_flood_ends_call_as_frontend_unresponsive() {
     frontend.release.cancel();
     alice.shutdown().await;
     bob.telepathy.shutdown().await;
+}
+/// The contact withdraws each offer and calls again. Only the last call still rings when the
+/// frontend wakes up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_frontend_that_slept_through_calls_gets_the_one_that_still_rings() {
+    init_test_tracing();
+    let (key, caller_key) = (SecretKey::generate(), SecretKey::generate());
+    let caller = Contact::new("Mei Tanaka".into(), caller_key.public().to_string()).unwrap();
+    let awake = CancellationToken::new();
+    let shown = Arc::new(Mutex::new(Vec::new()));
+    let callbacks = RecordingEvents {
+        incoming_call: Some(observe({
+            let (awake, shown) = (awake.clone(), Arc::clone(&shown));
+            move |call: IncomingCall| {
+                shown.lock().unwrap().push(call);
+                let awake = awake.clone();
+                Box::pin(async move { awake.cancelled().await })
+            }
+        })),
+        ..Default::default()
+    };
+    let network = in_process_network_config(0, shared_relay_map());
+    let contacts = [caller.clone()];
+    let client = started_handle(&network, &codec(), plain_host(), callbacks, &key, &contacts).await;
+    client.set_play_custom_ringtones(true);
+    let mut peer = ScriptedPeer::dial(shared_relay_map(), caller_key, key.public()).await;
+    wait_for_session(&client, &caller, "the client").await;
+    let rings = || client.call_slot().snapshot().state == CallSlotState::PendingIncoming;
+
+    // The pause after the fourth offer that was given up takes four seconds.
+    let mut offer = 0;
+    let mut rang = 0;
+    while rang < 5 {
+        offer += 1;
+        let mut hello = ScriptedControl::hello(offer);
+        if let ScriptedControl::Hello { ringtone, .. } = &mut hello {
+            *ringtone = Some(vec![7; 64 * 1024]);
+        }
+        peer.send(hello).await;
+        let deadline = Instant::now() + Duration::from_millis(250);
+        while !rings() && Instant::now() < deadline {
+            sleep(Duration::from_millis(5)).await;
+        }
+        if rings() {
+            rang += 1;
+            if rang < 5 {
+                peer.withdraw_unknown_offer(offer).await;
+                eventually(|| !rings(), || "the offer is withdrawn".into()).await;
+            }
+        }
+        assert!(offer < 100, "the calls stopped ringing after {rang}");
+    }
+    assert_eq!(shown.lock().unwrap().len(), 3, "the frontend still sleeps");
+
+    awake.cancel();
+    eventually(
+        || shown.lock().unwrap().len() == 4,
+        || "the call that still rings is not shown".into(),
+    )
+    .await;
+    let last = shown.lock().unwrap().pop().unwrap();
+    assert_eq!(
+        last.ringtone.map(|ringtone| ringtone.len()),
+        Some(64 * 1024)
+    );
+    assert!(client.answer_call(last.prompt_id, true));
+    timeout(BOUND, async {
+        while peer.next_frame().await != ScriptedFrame::HelloAck {}
+    })
+    .await
+    .expect("the caller hears that its call was accepted");
+    client.shutdown().await;
 }

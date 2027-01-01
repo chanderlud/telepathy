@@ -9,13 +9,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:telepathy/controllers/audio_settings_controller.dart';
-import 'package:telepathy/controllers/profiles_controller.dart';
+import 'package:telepathy/controllers/audio/audio_settings_controller.dart';
+import 'package:telepathy/controllers/profiles/profiles_controller.dart';
 import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/lib.dart';
 import 'package:telepathy/core/rust/player.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 
 import 'fake_contact.dart';
 
@@ -170,6 +170,7 @@ class SvgAwareAssetBundle extends CachingAssetBundle {
 /// Serves `rootBundle` loads (`readSeaBytes`) from [load], keyed by asset
 /// path. A gated return value lets a test hold a sound asset open.
 void stubRootBundle(Future<ByteData?> Function(String key) load) {
+  rootBundle.clear();
   TestWidgetsFlutterBinding.ensureInitialized()
       .defaultBinaryMessenger
       .setMockMessageHandler('flutter/assets', (ByteData? message) async {

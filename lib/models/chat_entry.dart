@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
-import 'package:telepathy/core/utils/io_shim.dart';
+import 'package:telepathy/core/platform/io_shim.dart';
 
 /// A message in the chat. Its attachment records belong to it alone, so a peer
 /// that reuses a file name cannot change what another message shows.

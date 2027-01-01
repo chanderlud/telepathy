@@ -12,7 +12,7 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-audio/src/internal/processing.rs
+  - rust/telepathy-audio/src/dsp/samples.rs
 tags: [audio, simd, avx2, wasm, bounds]
 ---
 

@@ -80,9 +80,10 @@ Nineteen root causes, twenty-four IDs (`facade-2` is `runtime-1`, `facade-1` is
 `ux-2`). Suspected and not reproduced: room-media-2 (a contact's saved output
 volume is dropped when its session is retired), ux-S1 to ux-S3 (wired only in
 `main.dart`'s local callback closures), audio-3, the unbiased
-accept-handle select recorded in cli-system-2.md, room-2-1 and room-2-2, and
-flutter-2-S1 to S3. The third wave confirmed nothing: its one attempt at a test
-never reached its assertion and is not kept. Details, fix
+accept-handle select recorded in cli-system-2.md, and flutter-2-S1 to S3. The
+third wave confirmed nothing: its one attempt at a test never reached its
+assertion and is not kept. Its room-2-1 and room-2-2 were confirmed on
+2026-12-27, and room-2-2 is fixed. Details, fix
 directions and the lists of what each scope investigated and ruled out are in
 the scope docs.
 
@@ -170,7 +171,7 @@ core and deleted the Flutter recreation; see [facade.md](facade.md#resolution-fa
 | audio: the `telepathy-audio` crate (second wave) | unit test in `telepathy-audio/src/internal/traits.rs` | [audio.md](audio.md) |
 | cli-system: the CLI protocol and the system-test harness | `telepathy-cli/tests/cli_integration_test/` (`commands.rs`, `shutdown.rs`); `test_teardown_scenarios.py`, `test_cli_process.py` and five scenarios | [cli-system.md](cli-system.md) |
 | cli-system, second wave: malformed commands and the harness's sender and event paths | `telepathy-cli/tests/cli_integration_test/commands.rs`; `test_cli_process.py` and the `cli_malformed_command_answered.yaml` scenario | [cli-system-2.md](cli-system-2.md) |
-| room, third wave: registry, controller reconcile, connection registry and audio tasks | no reproduction kept (two suspected) | [room-2.md](room-2.md) |
+| room, third wave: registry, controller reconcile, connection registry and audio tasks | no reproduction kept (two suspected, both confirmed later) | [room-2.md](room-2.md) |
 | flutter, third wave: screens, call and chat widgets, room and settings flows | no reproduction kept (three suspected) | [flutter-2.md](flutter-2.md) |
 
 Integration test files live in `rust/telepathy-core/tests/core_integration_test/`.

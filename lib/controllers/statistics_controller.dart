@@ -2,8 +2,8 @@ import 'dart:collection';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
-import 'package:telepathy/core/utils/format_utils.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/formatting.dart';
+import 'package:telepathy/core/types.dart';
 
 class StatisticsController extends ChangeNotifier {
   static const int lossWindowSize = 100;
@@ -33,20 +33,16 @@ class StatisticsController extends ChangeNotifier {
       formatBandwidth(_statistics?.downloadBandwidth.toInt());
 
   void setStatistics(Statistics statistics) {
-    int loss = statistics.loss.toInt();
-    int? removed;
-
-    if (_lossWindow.length > lossWindowSize) {
-      removed = _lossWindow.removeFirst();
-    }
-
-    if (_cachedLossWindowMax < loss) {
-      _cachedLossWindowMax = loss;
-    } else if (removed == _cachedLossWindowMax && removed != null) {
-      _cachedLossWindowMax = _lossWindow.reduce(max);
-    }
-
+    final int loss = statistics.loss.toInt();
+    final int removed = _lossWindow.removeFirst();
     _lossWindow.add(loss);
+
+    if (loss > _cachedLossWindowMax) {
+      _cachedLossWindowMax = loss;
+    } else if (removed == _cachedLossWindowMax) {
+      _cachedLossWindowMax = max(1, _lossWindow.reduce(max));
+    }
+
     _lossWindowVersion++;
     _statistics = statistics;
     notifyListeners();

@@ -1,5 +1,5 @@
 import 'package:flutter/widgets.dart';
-import 'package:telepathy/widgets/chat/attachment_list.dart';
+import 'package:telepathy/widgets/chat/attachments/attachment_list.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/ui/ui.dart';
 

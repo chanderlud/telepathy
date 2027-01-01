@@ -57,5 +57,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Chat disabled'), findsOneWidget);
+    expect(find.bySemanticsLabel('Attach file'), findsNothing);
+    expect(find.bySemanticsLabel('Send message'), findsNothing);
   });
 }

@@ -1,5 +1,5 @@
-import 'package:telepathy/core/rust/flutter/utils.dart';
-import 'package:telepathy/core/utils/room_format_utils.dart';
+import 'package:telepathy/core/rust/flutter/peer_ids.dart';
+import 'package:telepathy/models/room_details.dart';
 
 class Room {
   /// The most members a room can have, counting the local user. The Rust core

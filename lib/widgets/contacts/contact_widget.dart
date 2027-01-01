@@ -3,10 +3,10 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
-import 'package:telepathy/core/utils/index.dart';
+import 'package:telepathy/widgets/dialogs.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/flutter.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 
 import 'call_start_lifecycle.dart';
 import 'contact_row_style.dart';
@@ -139,7 +139,9 @@ class ContactWidgetState extends State<ContactWidget> {
                     controller: _nicknameInput,
                     label: 'Nickname',
                     onChanged: (String value) {
-                      if (_isCallTarget(state)) return;
+                      // A blank field is a name being retyped, and the
+                      // contact keeps the one it has.
+                      if (_isCallTarget(state) || value.trim().isEmpty) return;
                       widget.contact.setNickname(nickname: value);
                     },
                   ),
@@ -179,6 +181,8 @@ class ContactWidgetState extends State<ContactWidget> {
     );
     unawaited(
         profilesController.saveContact(widget.contact, telepathy: telepathy));
+    // A field that was left blank starts from the name in use next time.
+    if (mounted) _nicknameInput.text = widget.contact.nickname();
   }
 
   Future<bool> _confirmDelete(BuildContext context) async {
@@ -285,18 +289,12 @@ class ContactWidgetState extends State<ContactWidget> {
                 // Tight, because a loose slot leaves the call button floating
                 // mid-row.
                 Expanded(
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(connectedStatus.relayed ? 'relayed' : 'direct'),
-                      const SizedBox(width: 5),
-                      Flexible(
-                        fit: FlexFit.loose,
-                        child: Text(connectedStatus.remoteAddress,
-                            overflow: TextOverflow.ellipsis, maxLines: 1),
-                      ),
-                    ],
+                  child: Text(
+                    '${connectedStatus.relayed ? 'relayed' : 'direct'} '
+                    '${connectedStatus.remoteAddress}',
+                    textAlign: TextAlign.end,
+                    overflow: TextOverflow.ellipsis,
+                    maxLines: 1,
                   ),
                 ),
               if (active || pending)
@@ -307,21 +305,11 @@ class ContactWidgetState extends State<ContactWidget> {
                     semanticLabel: 'End call icon',
                     size: 32,
                   ),
-                  onPressed: () async {
-                    outgoingSoundHandle?.cancel();
-
-                    stateController.cancelCurrentStartOperation();
-                    if (!stateController.beginCallEnding()) return;
-                    await telepathy.endCall(callId: stateController.callId);
-                    stateController.endOfCall();
-
-                    List<int> bytes = await readSeaBytes('call_ended');
-                    otherSoundHandle = await playSoundEffect(
-                      player: player,
-                      bytes: bytes,
-                      sound: 'call-ended',
-                    );
-                  },
+                  onPressed: () => endCallOnScreen(
+                    stateController: stateController,
+                    telepathy: telepathy,
+                    player: player,
+                  ),
                 ),
               if (!active && !pending && online)
                 TpIconButton(

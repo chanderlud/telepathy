@@ -12,8 +12,8 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/media/connections.rs
-  - rust/telepathy-core/src/internal/room/controller.rs
+  - rust/telepathy-core/src/engine/media/connections/
+  - rust/telepathy-core/src/engine/room/controller/
 tags: [rooms, audio, mute, rejoin, ordering]
 ---
 
@@ -42,5 +42,5 @@ and applies all of them at once. A removal still holds the connection itself, be
 
 ## Test coverage
 
-- `a_member_that_rejoins_a_muted_room_hears_it_after_unmute` in `call/accepted_offers.rs`.
+- `a_member_that_rejoins_a_muted_room_hears_it_after_unmute` in `call/scripted_call/room_offers.rs`.
 - `test_room_member_that_rejoined_while_muted_hears_the_unmute` in the system tests.

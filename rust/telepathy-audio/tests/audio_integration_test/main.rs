@@ -1,8 +1,10 @@
 #![cfg(not(target_family = "wasm"))]
 
-mod codec_settings;
-mod common;
-mod custom_io;
-mod processing;
-mod processors;
-mod sea_codec;
+mod devices;
+mod doubles;
+mod dsp;
+mod errors;
+mod io;
+mod player;
+mod processor;
+mod sea;

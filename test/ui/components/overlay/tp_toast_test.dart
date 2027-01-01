@@ -1,3 +1,4 @@
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -44,6 +45,24 @@ List<String> _recordAnnouncements(WidgetTester tester) {
 
 void main() {
   setUpAll(loadNunito);
+
+  testWidgets('a screen reader finds the message, which is no button',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(tpTestApp(
+      toastHost: true,
+      home: _Trigger(
+          onShow: (BuildContext c) => TpToast.show(c, 'Peer ID copied')),
+    ));
+    await tester.tap(find.text('Copy peer ID'));
+    await tester.pumpAndSettle();
+
+    final SemanticsNode message =
+        tester.getSemantics(find.bySemanticsLabel('Peer ID copied'));
+    expect(message.flagsCollection.isButton, isFalse);
+    expect(message.parent!.flagsCollection.isLiveRegion, isTrue);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+  });
 
   testWidgets('shows, announces, and hides after its duration',
       (WidgetTester tester) async {

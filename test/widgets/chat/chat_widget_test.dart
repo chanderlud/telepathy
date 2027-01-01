@@ -5,15 +5,16 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
-import 'package:telepathy/controllers/chat_controller.dart';
-import 'package:telepathy/core/utils/console.dart';
-import 'package:telepathy/core/utils/io_shim.dart';
+import 'package:telepathy/controllers/chat/chat_controller.dart';
+import 'package:telepathy/core/logging/console.dart';
+import 'package:telepathy/core/platform/io_shim.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/ui/ui.dart';
 import 'package:telepathy/widgets/chat/chat_widget.dart';
 
 import '../../support/fake_contact.dart';
 import '../home/support/layout_harness.dart';
+import 'support/fake_chat_message.dart';
 import 'support/received_chat.dart';
 
 /// A 1 x 1 PNG; the preview is sized explicitly, so its pixels don't matter.
@@ -73,6 +74,7 @@ void main() {
     await tester.tap(find.bySemanticsLabel('Preview $_photo'));
     await tester.pumpAndSettle();
     expect(preview, findsOneWidget);
+    expect(tester.getSemantics(preview).flagsCollection.isImage, isTrue);
     expect(find.byType(TpDialog), findsNothing,
         reason: 'the preview shows the bare image over the scrim');
 
@@ -87,6 +89,34 @@ void main() {
     await tester.pumpAndSettle();
     expect(preview, findsNothing);
   });
+
+  testWidgets('a message with as many files as it can carry can be sent',
+      (WidgetTester tester) async {
+    final ChatStateController chat = await _pumpChat(tester);
+    for (int i = 1; i <= ChatStateController.maxDraftFiles; i++) {
+      await chat.addAttachment(
+        'Hafenrundfahrt Hamburg, Speicherstadt $i.jpg',
+        () => Stream<List<int>>.value(_png),
+        generation: chat.callGeneration,
+      );
+    }
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    expect(tester.getSize(find.byType(ListView).last).height, greaterThan(200),
+        reason: 'the conversation keeps some of the panel');
+    expect(find.bySemanticsLabel('Send message').hitTestable(), findsOneWidget);
+
+    final Finder last = find.bySemanticsLabel(
+        'Remove attachment Hafenrundfahrt Hamburg, Speicherstadt 50.jpg');
+    await tester.ensureVisible(last);
+    await tester.pumpAndSettle();
+    await tester.tap(last);
+    await tester.pumpAndSettle();
+    expect(chat.attachments, hasLength(49));
+  },
+      variant: const TargetPlatformVariant(
+          <TargetPlatform>{TargetPlatform.android, TargetPlatform.linux}));
 
   testWidgets(
       'right-clicking an attachment opens its menu, which a click '
@@ -115,6 +145,20 @@ void main() {
     expect(find.text('Copy'), findsOneWidget);
     expect(find.bySemanticsLabel('Attachment preview'), findsNothing,
         reason: 'a right-click opens the menu, not the preview');
+  }, variant: TargetPlatformVariant.desktop());
+
+  testWidgets('a pasted picture that was sent has no menu',
+      (WidgetTester tester) async {
+    final ChatStateController chat = await _pumpChat(tester);
+    chat.messageSent(FakeChatMessage(text: 'Look', time: '18:43'),
+        sentText: 'Look',
+        sentAttachments: <DraftAttachment>[('image.png', _png, file: null)]);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('image.png'), buttons: kSecondaryMouseButton);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(TpMenuItem), findsNothing);
   }, variant: TargetPlatformVariant.desktop());
 
   testWidgets(

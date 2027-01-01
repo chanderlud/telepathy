@@ -14,9 +14,9 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/call/slot.rs
-  - rust/telepathy-core/src/internal/directory/state.rs
-  - rust/telepathy-core/src/internal/session/negotiation/incoming.rs
+  - rust/telepathy-core/src/engine/call/slot/
+  - rust/telepathy-core/src/engine/directory/calls.rs
+  - rust/telepathy-core/src/engine/session/negotiation/incoming/
 tags: [call-offer, consent, replay, accept-prompt, session-collision]
 ---
 
@@ -58,9 +58,9 @@ Once another call owns the slot, or none does, it answers nothing. No exit has t
 
 ## Tests
 
-`call/accepted_offers.rs` replays offers from a scripted caller, because the app never repeats an
-offer id, also after the call's setup failed. The rules have unit tests in `call/slot.rs`, and
-`the_answer_to_a_crossed_offer_ends_with_the_users_own_call` in `directory/state.rs` covers the crossing.
+`call/scripted_call/` replays offers from a scripted caller, because the app never repeats an
+offer id, also after the call's setup failed. The rules have unit tests in `rust/telepathy-core/src/engine/call/slot/`, and
+`the_answer_to_a_crossed_offer_ends_with_the_users_own_call` in `rust/telepathy-core/src/engine/directory/calls.rs` covers the crossing.
 
 ## Related
 

@@ -37,7 +37,7 @@ new revision applied.
 ## Fix
 
 > **Superseded (2026-12-18).** `ManagerStates` grew into `FrontendEvents`
-> (`internal/frontend_events.rs`): one dispatcher owned by the handle for every
+> (`engine/frontend_events/mod.rs`): one dispatcher owned by the handle for every
 > frontend observation (manager states, call states, session statuses and
 > chat), so no task that owns a resource awaits the frontend. The modes and
 > guarantees below still hold for manager states; the dispatcher is now spawned

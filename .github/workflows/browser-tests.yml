@@ -1,6 +1,6 @@
 name: Browser Tests
 
-# Runs the web build in headless Chromium against the Compose relay and DNS
+# Runs the web build in headless Chromium against the Compose relay and PKARR
 # server: browser to browser, and browser to the native telepathy-cli.
 
 on:

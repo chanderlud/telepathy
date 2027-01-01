@@ -1,15 +1,15 @@
 //! MEDIA-03: the input settings change while a call is being set up or a room is
 //! open. The remote side hears a 440 Hz tone at the wrong pitch when the
 //! announced rate is not the rate the frames were made at.
-use crate::common::*;
+use crate::harness::*;
 use iroh::SecretKey;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{AudioDeviceInfo, AudioDeviceList, AudioHost, DeviceError};
-use telepathy_audio::internal::traits::{AudioInput, AudioOutput};
 use telepathy_audio::io::StreamErrorCallback;
+use telepathy_audio::processor::{AudioInput, AudioOutput};
 use telepathy_core::types::{CodecConfig, Contact};
 
 const HEADSET: &str = "bluetooth-headset";

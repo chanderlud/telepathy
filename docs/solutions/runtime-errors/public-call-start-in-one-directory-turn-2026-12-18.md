@@ -96,10 +96,10 @@ turn, where it changes nothing, or after it, where it is the user's `end_call`.
   `start_matching_pending_outgoing_reports_in_progress_without_a_second_permit`,
   `start_matching_a_pending_offer_answers_only_that_offer`,
   `start_without_a_session_or_slot_changes_nothing` and
-  `start_on_a_drained_or_closed_directory_reports_no_session` (`directory/state.rs`);
+  `start_on_a_drained_or_closed_directory_reports_no_session` (`rust/telepathy-core/src/engine/directory/mod.rs`);
   `start_dropped_before_its_turn_ran_under_a_full_mailbox_places_no_call` and
   `start_dropped_after_its_turn_ran_still_hands_the_call_to_the_session`
-  (`directory/tests.rs`); `race_audit_directory_start_cancelled_while_the_peer_calls_leaves_no_prompt_on_an_idle_slot`
+  (`rust/telepathy-core/src/engine/directory/tests/task/mailbox.rs`); `race_audit_directory_start_cancelled_while_the_peer_calls_leaves_no_prompt_on_an_idle_slot`
   (coverage C8). Two end-to-end tests for the old two-turn start were removed on 2026-12-26. They
   could not reach the old interleaving, and passed with its bug put back.
 - The stale permit the old hand-off could leave has its own entry:

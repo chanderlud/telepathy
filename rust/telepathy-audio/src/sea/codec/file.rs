@@ -1,15 +1,14 @@
-use super::{
-    bits::{BitPacker, BitUnpacker},
-    chunk::{SeaChunk, SeaChunkType},
-    common::{SEAC_MAGIC, SeaEncoderTrait, SeaError},
-    decoder::Decoder,
-    encoder_cbr::CbrEncoder,
-    encoder_vbr::VbrEncoder,
-    lms::SeaLMS,
-};
+use super::bits::{BitPacker, BitUnpacker};
+use super::chunk::{SeaChunk, SeaChunkType};
+use super::decoder::Decoder;
+use super::encoder::{ActiveEncoder, CbrEncoder, SeaEncoderTrait, VbrEncoder};
+use super::error::SeaError;
+use super::lms::SeaLMS;
 use crate::format::AudioFormat;
 use crate::sea::encoder::EncoderSettings;
 use nnnoiseless::FRAME_SIZE;
+
+pub(super) const SEAC_MAGIC: u32 = u32::from_be_bytes(*b"seac"); // 0x73 0x65 0x61 0x63
 
 const DEFAULT_SCALE_FACTOR_FRAMES: usize = 20;
 
@@ -84,15 +83,6 @@ impl SeaFileHeader {
         output[10..14].copy_from_slice(&self.sample_rate.to_le_bytes());
         output
     }
-}
-
-#[expect(
-    clippy::large_enum_variant,
-    reason = "keeping encoders inline avoids heap allocation and per-chunk pointer indirection"
-)]
-pub(crate) enum ActiveEncoder {
-    Cbr(CbrEncoder),
-    Vbr(VbrEncoder),
 }
 
 pub(crate) struct ChunkSerializer {
@@ -198,10 +188,10 @@ impl SeaFile {
         // Snapshot LMS using clone_from to reuse allocation
         match encoder {
             ActiveEncoder::Cbr(encoder) => {
-                self.lms_snapshot.clone_from(encoder.get_lms());
+                self.lms_snapshot.clone_from(encoder.begin_chunk());
             }
             ActiveEncoder::Vbr(encoder) => {
-                self.lms_snapshot.clone_from(encoder.get_lms());
+                self.lms_snapshot.clone_from(encoder.begin_chunk());
             }
         }
 

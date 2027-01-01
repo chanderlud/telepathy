@@ -1,4 +1,4 @@
-use crate::common::{
+use crate::harness::{
     CallbackCapturingAudioHost, DEFAULT_SAMPLE_RATE, StreamErrorProbe,
     assert_no_call_ended_before_connected, build_client, call_state_snapshot, init_test_tracing,
     shared_relay_map, wait_for_call_ended_contains, wait_for_connected, wait_for_initial_sessions,
@@ -93,7 +93,7 @@ async fn outgoing_call_busy_emits_localized_copy() {
 
 #[test]
 fn outgoing_call_did_not_respond_emits_localized_copy() {
-    use telepathy_core::internal::error::peer_no_response_message;
+    use telepathy_core::engine::error::peer_no_response_message;
 
     assert_eq!(
         peer_no_response_message("Bob"),
@@ -108,7 +108,7 @@ fn outgoing_call_did_not_respond_emits_localized_copy() {
 
 #[test]
 fn outgoing_call_goodbye_emits_localized_copy() {
-    use telepathy_core::internal::error::{GoodbyeReason, peer_goodbye_reason_message};
+    use telepathy_core::engine::error::{GoodbyeReason, peer_goodbye_reason_message};
 
     assert_eq!(
         peer_goodbye_reason_message("Bob", GoodbyeReason::SessionStopped),
@@ -242,7 +242,7 @@ async fn normal_hangup_emits_silent_call_ended_for_remote_peer() {
 
 #[test]
 fn session_stopped_error_emits_localized_copy() {
-    use telepathy_core::internal::error::{
+    use telepathy_core::engine::error::{
         CALL_END_SESSION_STOPPED, CallEndMessage, Error, ErrorKind,
     };
 
@@ -265,7 +265,7 @@ fn session_stopped_error_emits_localized_copy() {
 
 #[test]
 fn generic_controller_failure_emits_localized_copy() {
-    use telepathy_core::internal::error::{CALL_END_GENERIC, CallEndMessage, Error, ErrorKind};
+    use telepathy_core::engine::error::{CALL_END_GENERIC, CallEndMessage, Error, ErrorKind};
 
     let error: Error = ErrorKind::TransportSend.into();
     let rendered = CallEndMessage::from_error(&error).into_string();

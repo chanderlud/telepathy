@@ -47,7 +47,7 @@ Chat is accepted only while the call that will write it is running, and it belon
 that call. Since stage 5 of the [actor plan](../../plans/2026-12-12-001-refactor-telepathy-core-actors-plan.md)
 each direct call has its own port:
 
-1. The controller opens a fresh [call port](../../../rust/telepathy-core/src/internal/call/port.rs)
+1. The controller opens a fresh [call port](../../../rust/telepathy-core/src/engine/call/port.rs)
    on its session before the Connected callback. The port holds bounded chat and video
    queues of eight entries each and is keyed by the slot owner, including its generation.
 2. `send_chat` checks the frame size, then requires the slot to hold `ActiveDirect` for

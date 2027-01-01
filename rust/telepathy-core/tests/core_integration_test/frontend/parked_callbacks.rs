@@ -2,21 +2,20 @@
 //! in docs/findings/2026-12-18-network-race-audit/ (call-video.md, call-video-2.md,
 //! room-media.md and session.md).
 
-use crate::common::{
-    CallbackCapturingAudioHost, CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE, Observe,
+use crate::harness::{
+    CallbackCapturingAudioHost, CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE, Gate, Observe,
     PendingAcceptProbe, StreamErrorProbe, TwoClientShutdownGuard, assert_call_slot_idle,
     build_client, build_client_with, build_client_with_accept_probe, call_state_snapshot,
     init_test_tracing, observe, shared_relay_map, wait_for_connected, wait_for_log_line,
     wait_for_sessions, wait_for_slot_idle,
 };
-use crate::signals::Gate;
 use iroh::SecretKey;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::call::slot::CallSlotState;
+use telepathy_core::engine::call::slot::CallSlotState;
 use telepathy_core::types::Contact;
 use telepathy_core::types::{CallState, CodecConfig};
 use tokio::time::timeout;

@@ -161,6 +161,49 @@ async def test_two_tabs_of_one_browser_call_each_other(open_app, discovery) -> N
     await first.wait_for_call_ended()
 
 
+async def test_closing_the_tab_hangs_up(open_app, discovery) -> None:
+    first = await open_app("first-tab")
+    second = await open_app("second-tab", beside=first)
+    await second.switch_to_new_profile("Second tab")
+    await _connect_call(first, second, discovery)
+
+    await second.close_tab()
+
+    # A connection that nobody closed times out after half a minute.
+    await expect(first.end_call_button()).to_have_count(0, timeout=10_000)
+    await expect(first.page.get_by_text("The call ended unexpectedly")).to_have_count(0)
+
+
+async def test_closing_the_tab_withdraws_a_call_that_still_rings(
+    open_app, start_cli, discovery
+) -> None:
+    cli = await start_cli("tomas-cli")
+    app = await open_app("ingrid-browser")
+    await _pair_with_cli(app, cli, discovery)
+    await app.call()
+    await cli.event(lambda e: e.get("type") == "accept_call_prompt")
+
+    await app.close_tab()
+
+    # An offer that nobody withdrew rings for ten seconds.
+    await cli.event(lambda e: e.get("type") == "accept_call_canceled", timeout=5)
+
+
+async def test_closing_the_tab_leaves_a_room(open_app, start_cli, discovery) -> None:
+    cli = await start_cli("tomas-cli")
+    app = await open_app("ingrid-browser")
+    browser_peer_id = await app.own_peer_id()
+    await discovery.wait_for_pkarr_record(browser_peer_id)
+    await app.add_room("Søndagsklubben", cli.peer_id)
+    await app.call()
+    await cli.command("join_room", members=[cli.peer_id, browser_peer_id])
+    await cli.event(_call_state({"RoomJoin": browser_peer_id}))
+
+    await app.close_tab()
+
+    await cli.event(_call_state({"RoomLeave": browser_peer_id}), timeout=10)
+
+
 async def test_a_file_is_attached_sent_and_saved(open_app, discovery, tmp_path) -> None:
     budget = tmp_path / "budget-ü.pdf"
     budget.write_bytes(b"%PDF-1.7\n" + bytes(range(256)) * 1024)

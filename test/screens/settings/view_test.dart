@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -5,8 +6,8 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
-import 'package:telepathy/controllers/audio_devices_controller.dart';
-import 'package:telepathy/controllers/audio_settings_controller.dart';
+import 'package:telepathy/controllers/audio/audio_devices_controller.dart';
+import 'package:telepathy/controllers/audio/audio_settings_controller.dart';
 import 'package:telepathy/controllers/interface_controller.dart';
 import 'package:telepathy/controllers/network_settings_controller.dart';
 import 'package:telepathy/controllers/preferences_controller.dart';
@@ -15,9 +16,12 @@ import 'package:telepathy/controllers/statistics_controller.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/lib.dart';
 import 'package:telepathy/core/rust/player.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/screens/settings/header.dart';
+import 'package:telepathy/screens/settings/logs.dart';
 import 'package:telepathy/screens/settings/menu.dart';
+import 'package:telepathy/screens/settings/sections/audio_video.dart';
+import 'package:telepathy/screens/settings/sections/general.dart';
 import 'package:telepathy/screens/settings/view.dart';
 
 import '../../support/app_shell_harness.dart';
@@ -45,6 +49,20 @@ void main() {
     await tester.pump();
 
     expect(find.byType(SettingsMenu), findsNothing);
+  });
+
+  testWidgets('every section can be reached on a phone in landscape',
+      (WidgetTester tester) async {
+    await _pumpSettingsPage(tester,
+        maxWidth: 640, window: const Size(640, 360));
+
+    await tester.scrollUntilVisible(find.text('View Log'), 50,
+        scrollable: find.descendant(
+            of: find.byType(SettingsMenu), matching: find.byType(Scrollable)));
+    await tester.tap(find.text('View Log'));
+    await tester.pump();
+
+    expect(find.byType(LogsSettings), findsOneWidget);
   });
 
   testWidgets('narrow menu dismisses when focus leaves it',
@@ -90,8 +108,156 @@ void main() {
 
     await tester.tapAt(const Offset(850, 800));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
 
+    expect(tester.getTopLeft(find.byType(SettingsMenu)).dx, 0,
+        reason: 'the menu does not start to leave');
+  });
+
+  testWidgets('a page exactly 600 px wide has the narrow menu',
+      (WidgetTester tester) async {
+    await _pumpSettingsPage(tester, maxWidth: 600);
+    expect(find.byType(SettingsMenu), findsNothing);
+    expect(tester.getTopLeft(find.text('Primary Color')).dx, lessThan(200),
+        reason: 'no room is kept for a menu that is closed');
+
+    await _openMenu(tester);
     expect(find.byType(SettingsMenu), findsOneWidget);
+
+    await tester.tap(find.text('Audio & Video'));
+    await tester.pumpAndSettle();
+    expect(find.text('Audio Options'), findsOneWidget);
+
+    await tester.tapAt(const Offset(850, 800));
+    await tester.pump();
+    expect(find.byType(SettingsMenu), findsNothing);
+  });
+
+  testWidgets('a page resized across the breakpoint keeps a usable menu',
+      (WidgetTester tester) async {
+    final ValueNotifier<double> width = ValueNotifier<double>(700);
+    addTearDown(width.dispose);
+    await _pumpSettingsPage(tester, maxWidth: 700, resizedTo: width);
+    expect(find.byType(SettingsMenu), findsOneWidget);
+
+    width.value = 500;
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsMenu), findsNothing,
+        reason: 'a page that became narrow closes its menu');
+    expect(tester.getTopLeft(find.text('Primary Color')).dx, lessThan(200));
+
+    await _openMenu(tester);
+    width.value = 700;
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsMenu), findsOneWidget);
+    expect(_menuButton, findsNothing);
+    await tester.tapAt(const Offset(850, 800));
+    await tester.pump();
+    expect(find.byType(SettingsMenu), findsOneWidget,
+        reason: 'the menu of a wide page stays');
+
+    width.value = 500;
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsMenu), findsNothing);
+
+    width.value = 700;
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsMenu), findsOneWidget);
+    expect(tester.getTopLeft(find.text('Primary Color')).dx, greaterThan(200),
+        reason: 'the content makes room for the menu again');
+  });
+
+  testWidgets('the menu slides in from the edge and out again',
+      (WidgetTester tester) async {
+    double menuLeft() => tester.getTopLeft(find.byType(SettingsMenu)).dx;
+    final ValueNotifier<double> width = ValueNotifier<double>(500);
+    addTearDown(width.dispose);
+    await _pumpSettingsPage(tester, maxWidth: 500, resizedTo: width);
+
+    await tester.tap(_menuButton);
+    await tester.pump();
+    expect(menuLeft(), lessThan(-150));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(menuLeft(), inExclusiveRange(-200, 0));
+    await tester.pumpAndSettle();
+    expect(menuLeft(), 0);
+
+    // It starts from outside again the next time.
+    await tester.tap(_menuButton);
+    await tester.pumpAndSettle();
+    await tester.tap(_menuButton);
+    await tester.pump();
+    expect(menuLeft(), lessThan(-150));
+    await tester.tap(_menuButton);
+    await tester.pumpAndSettle();
+
+    width.value = 700;
+    await tester.pump();
+    expect(menuLeft(), lessThan(-150));
+    await tester.pumpAndSettle();
+    expect(menuLeft(), 0, reason: 'a page that became wide shows its menu');
+  });
+
+  testWidgets('a wide page starts with its menu in place',
+      (WidgetTester tester) async {
+    await _pumpSettingsPage(tester, maxWidth: 700);
+    expect(tester.getTopLeft(find.byType(SettingsMenu)).dx, 0);
+    expect(tester.hasRunningAnimations, isFalse);
+  });
+
+  testWidgets('an open narrow menu takes the keyboard',
+      (WidgetTester tester) async {
+    await _pumpSettingsPage(tester, maxWidth: 500);
+    await _openMenu(tester);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
+
+    final BuildContext focused = FocusManager.instance.primaryFocus!.context!;
+    expect(
+        focused.findAncestorWidgetOfExactType<SettingsMenu>() ??
+            focused.findAncestorWidgetOfExactType<SettingsHeader>(),
+        isNotNull,
+        reason: 'Tab goes on from the menu');
+    expect(find.byType(SettingsMenu), findsOneWidget);
+  });
+
+  testWidgets('each section gets the width it needs',
+      (WidgetTester tester) async {
+    tester.view.devicePixelRatio = 1;
+    Future<double> widthOf(String section, Type content) async {
+      await tester.tap(find.text(section));
+      await tester.pumpAndSettle();
+      return tester.getSize(find.byType(content)).width;
+    }
+
+    await _pumpSettingsPage(tester, maxWidth: 1600);
+    tester.view.physicalSize = const Size(2600, 900);
+    await tester.pumpAndSettle();
+
+    expect(await widthOf('General', GeneralSettings), 650);
+    expect(await widthOf('View Log', LogsSettings), 2000);
+    expect(await widthOf('Audio & Video', AVSettings), 650);
+  });
+
+  testWidgets('the menu leads to the overlay only where there is one',
+      (WidgetTester tester) async {
+    final List<SettingsSection> chosen = <SettingsSection>[];
+    for (final bool hasOverlay in <bool>[false, true]) {
+      await pumpPageInShell(
+        tester,
+        SettingsMenu(
+          selected: SettingsSection.general,
+          onSectionSelected: chosen.add,
+          showOverlayItem: hasOverlay,
+        ),
+      );
+      expect(find.text('View Log'), findsOneWidget);
+      expect(find.text('Overlay'), hasOverlay ? findsOneWidget : findsNothing);
+    }
+
+    await tester.tap(find.text('Overlay'));
+    expect(chosen, <SettingsSection>[SettingsSection.overlay]);
   });
 
   testWidgets('menu items report selection and switch sections by keyboard',
@@ -152,6 +318,8 @@ Future<void> _pumpSettingsPage(
   WidgetTester tester, {
   required double maxWidth,
   FocusNode? outsideFocusNode,
+  ValueListenable<double>? resizedTo,
+  Size window = const Size(900, 900),
 }) async {
   final options = SharedPreferencesAsync();
   final audioSettingsController = AudioSettingsController(options: options);
@@ -162,10 +330,19 @@ Future<void> _pumpSettingsPage(
   await interfaceController.init();
   final telepathy = _FakeTelepathy();
 
+  // With [resizedTo] the page keeps its state while its width changes, as it
+  // does when the window is resized.
   final page = TestPage(
-    child: SettingsPage(
-      constraints: BoxConstraints(maxWidth: maxWidth, maxHeight: 900),
-    ),
+    child: resizedTo == null
+        ? SettingsPage(
+            constraints: BoxConstraints(maxWidth: maxWidth, maxHeight: 900),
+          )
+        : ValueListenableBuilder<double>(
+            valueListenable: resizedTo,
+            builder: (BuildContext context, double width, _) => SettingsPage(
+              constraints: BoxConstraints(maxWidth: width, maxHeight: 900),
+            ),
+          ),
   );
   final home = outsideFocusNode == null
       ? page
@@ -182,7 +359,7 @@ Future<void> _pumpSettingsPage(
   await pumpInShell(
     tester,
     home,
-    size: const Size(900, 900),
+    size: window,
     providers: [
       ChangeNotifierProvider<StateController>.value(value: StateController()),
       ChangeNotifierProvider<AudioSettingsController>.value(

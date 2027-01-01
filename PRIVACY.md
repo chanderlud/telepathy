@@ -41,9 +41,9 @@ Telepathy needs some outside services to connect people. They can't read your ca
 
 **Discovery.** Telepathy refreshes your published record about every five minutes while it is running. It looks up the Peer IDs of your contacts and Room members when it needs to reach them. The IDs and their timing can suggest who you know.
 
-Telepathy publishes and looks up Peer IDs over HTTPS by default. If discovery fails, Telepathy does not send Peer IDs through DNS. If you choose an HTTP discovery server or relay on your device or private network, others on that network may see Peer IDs.
+Telepathy uses encrypted connections to discovery servers and relays on the internet, and never sends Peer IDs through DNS. If you or a contact uses an HTTP server on a private network, others on that network may see Peer IDs.
 
-**DNS.** Telepathy uses DNS to find servers by name. Depending on your device and network, these requests may go to your network’s provider or a public provider such as Cloudflare, Google or Quad9. Your network may see the server names.
+**DNS.** Telepathy uses DNS to find servers by name. These requests may go to your network's provider or a public one such as Cloudflare, Google or Quad9. Your network may see the names.
 
 **n0** makes iroh, the networking software in Telepathy, and runs free public servers for it. n0 explains [what its relays can see](https://docs.iroh.computer/concepts/security-privacy). It says it watches its public relays for abuse and gives no guarantees about privacy or uptime. We don't know how long n0 keeps connection records. You can [choose other discovery and relay servers](https://telepathy.nexus/docs/self-hosting).
 
@@ -125,7 +125,7 @@ To report a security problem, follow the [security policy](https://github.com/ch
 
 ## Older versions
 
-In version 2.11.0 and earlier, Telepathy saves the files people send you without asking, and the app has no list of them.
+In version 2.11.0 and earlier, Telepathy saves the files people send you without asking and doesn't list them. The installed apps look up Peer IDs through DNS, partly unencrypted. After an update, Telepathy uses n0's servers instead of your own DNS server or public HTTP servers, unless you enter HTTPS addresses.
 
 In version 2.10.0 and earlier:
 

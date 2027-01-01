@@ -15,6 +15,21 @@ Both paths preserve nested client namespaces, veth pairs, forwarding rules,
 reachability probes, and `tc netem`. Both generate per-run relay certificates
 outside the checkout, capture Compose logs, and tear Compose down.
 
+`tests/sessions/test_peer_lookup.py` records every packet of a client while it looks up a contact. It
+fails if the client asks a DNS server, or if a packet to anything but the relay and the
+PKARR server contains a Peer ID.
+
+## Where the Tests Are
+
+| Folder in `system-tests/` | Contents |
+| --- | --- |
+| `tests/calls`, `tests/rooms`, `tests/sessions` | Tests of the product with real CLIs, by subject |
+| `tests/harness`, `tests/launchers`, `tests/pytest_hooks` | Tests of the harness, of the scripts that start the suite, and of `conftest.py` |
+| `tests/conftest.py` | The fixtures: the network, a pair of CLIs and rooms of three, four and twenty |
+| `scenarios` | The YAML scenarios that some of these tests run |
+| `harness` | The network, the CLI process, the scenario runner and the namespace runner |
+| `harness/clients` | What a test does with running CLIs: identities, sessions, calls, rooms and parked callbacks |
+
 Browser end-to-end tests share this Compose stack; see
 [BROWSER-TESTS.md](BROWSER-TESTS.md).
 
@@ -94,6 +109,10 @@ Clients reach the relay on `192.168.254.2:3340` and the PKARR server at
 `http://192.168.254.2:8080/pkarr`. Nested `100.80.0.0/12` client traffic is
 masqueraded through the Slirp TAP interface.
 
+A SIGINT or SIGTERM for the launcher stops pytest first, as it does for the privileged
+wrapper below. The namespaces end with their last process, so a killed pytest leaves none
+behind.
+
 A lock in `~/.cache/telepathy-system-tests.lock` serializes one account's runs,
 because Compose services bind fixed host ports. A second invocation fails clearly
 instead of stopping an active run. The lock does not cover other accounts, and all
@@ -116,6 +135,17 @@ alias `192.168.253.1` for the relay and PKARR server. The wrapper enables
 forwarding for the run, restores the prior sysctl value, removes the test loopback
 alias, restores artifact ownership to the sudo caller, captures logs, and stops
 Compose.
+
+A SIGINT or SIGTERM for the wrapper stops pytest first. Pytest and the processes it
+started get 30 seconds to stop the CLIs and remove their network. What still runs then is
+killed, also a process whose parent has ended. A killed pytest can leave `ns-*`
+namespaces and their forwarding rules behind. The next run removes those it needs.
+
+`tests/harness/test_network.py` creates network namespaces of its own, so it needs root and is skipped
+without it. Under the user-namespace launcher it runs as the root of that namespace.
+`tests/launchers/test_user_namespace.py` starts the user-namespace launcher itself, always as the user.
+Under the privileged wrapper pytest is root and hands the launcher to the user with
+`setpriv`. Without root the test runs on a host that lets its users make namespaces.
 
 Client veth subnets come from `100.80.0.0/12` (`CLIENT_NETWORK` in
 `system-tests/harness/topology.py`), outside the `10.0.0.0/8` ranges that cloud
@@ -190,10 +220,11 @@ artifacts until investigation ends.
 On this branch, the real local unprivileged path completed:
 
 - smoke: `4 passed in 3.69s`
-- full suite: `624 passed, 8 skipped in 210.07s`
+- full suite, one iteration with 8 workers: `316 passed, 51 skipped in 98.25s`
 
-The eight skips are the privileged-wrapper fake tests, which do not apply when the
-suite itself is already running as mapped root inside the local user namespace.
+The skips are the tests of the two launchers, which refuse to start as root. The suite
+itself runs as mapped root inside the local user namespace. Run `tests/launchers` without
+the launcher to include them.
 Compose teardown was verified after the run. GitHub Actions then validated the
 privileged entrypoint: all three PR sweeps passed, and full CI and Smoke reached
 success.
@@ -206,5 +237,6 @@ success.
   printed run directory. Do not replace it with host networking in local mode.
 - Compose startup failure: inspect `relay.log` and `dns.log`; check fixed ports
   `3340`, `3478`, `5300`, and `8080` and whether another run holds the lock.
+  `iroh-dns-server` needs its DNS port even though no test uses it.
 - Namespace forwarding failure: inspect live topology snapshots before cleanup;
   preserve `cleanup.json` semantics.

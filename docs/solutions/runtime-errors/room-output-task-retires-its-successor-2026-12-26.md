@@ -12,7 +12,7 @@ symptoms:
 root_cause: async_timing
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/room/controller.rs
+  - rust/telepathy-core/src/engine/room/controller/
 tags: [rooms, audio-output, rejoin, connection-id, race]
 ---
 
@@ -45,5 +45,5 @@ reports its own end has to name itself.
 
 ## Tests
 
-`room::join_races::a_member_that_rejoins_on_its_session_is_heard_again` holds the listener's room in
+`room::members::rejoined_leg::a_member_that_rejoins_on_its_session_is_heard_again` holds the listener's room in
 the opening of a speaker while a member leaves and rejoins, so the rejoin is always handled first.

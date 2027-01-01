@@ -5,7 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
-import 'package:telepathy/core/utils/index.dart';
+import 'package:telepathy/core/updates/update_checker.dart';
+import 'package:telepathy/core/updates/update_dialog.dart';
 import 'package:telepathy/screens/terms/legal_link.dart';
 import 'package:telepathy/ui/ui.dart';
 
@@ -28,7 +29,9 @@ class GeneralSettingsState extends State<GeneralSettings> {
   void initState() {
     super.initState();
     _controller = context.read<InterfaceController>();
-    _primaryColorInput.text = '#${_controller.primaryColor.toRadixString(16)}';
+    // Without its leading zeros, a color with little opacity is refused.
+    _primaryColorInput.text =
+        '#${_controller.primaryColor.toRadixString(16).padLeft(8, '0')}';
   }
 
   @override
@@ -86,8 +89,9 @@ class GeneralSettingsState extends State<GeneralSettings> {
                 label: 'Primary Color',
                 controller: _primaryColorInput,
                 onChanged: (String value) {
-                  int? color =
-                      int.tryParse(value.replaceAll('#', ''), radix: 16);
+                  // Three or six digits are an opaque color. Other lengths, such as
+                  // a color that is half typed, would have no opacity.
+                  final int? color = TpColorPicker.parseHex(value)?.toARGB32();
 
                   setState(() {
                     _primaryColorError =

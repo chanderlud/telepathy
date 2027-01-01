@@ -1,11 +1,13 @@
 #[cfg(not(target_family = "wasm"))]
-use crate::internal::media::check_ringtone;
+use crate::engine::media::check_ringtone;
 use crate::types::DartError;
 #[cfg(not(target_family = "wasm"))]
 use std::path::Path;
 use std::sync::Arc;
 use telepathy_audio::Host;
-use telepathy_audio::player::{AudioPlayer, SoundHandle, wav_to_sea};
+#[cfg(not(target_family = "wasm"))]
+use telepathy_audio::player::wav_to_sea;
+use telepathy_audio::player::{AudioPlayer, SoundHandle};
 #[cfg(not(target_family = "wasm"))]
 use tokio::fs::File;
 #[cfg(not(target_family = "wasm"))]
@@ -70,7 +72,10 @@ impl FlutterSoundHandle {
 pub async fn load_ringtone(path: String) -> Result<Vec<u8>, DartError> {
     let path = Path::new(&path);
 
-    if path.extension().and_then(|extension| extension.to_str()) != Some("wav") {
+    let is_wav = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("wav"));
+    if !is_wav {
         return Err("Unsupported file type".to_string().into());
     }
 
@@ -113,57 +118,75 @@ pub async fn load_ringtone(_path: String) -> Result<Vec<u8>, DartError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
-    use tokio::fs::File;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::time::sleep;
 
-    #[ignore]
-    #[tokio::test]
-    async fn test_player() {
-        let mut sea_bytes = Vec::new();
-        let mut sea_file = File::open("../../assets/sounds/mute.sea").await.unwrap();
-        sea_file.read_to_end(&mut sea_bytes).await.unwrap();
-
-        let player = SoundPlayer::new(0.1);
-        let handle = player.play(sea_bytes).await.unwrap();
-        handle.cancel();
-
-        sleep(std::time::Duration::from_secs(2)).await;
-        sleep(std::time::Duration::from_secs(1)).await;
+    fn scratch_file(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("{}-{name}", uuid::Uuid::new_v4()))
     }
 
-    #[ignore]
+    async fn load_error(path: &Path) -> String {
+        load_ringtone(path.to_str().unwrap().into())
+            .await
+            .expect_err("the file holds no audio")
+            .message
+    }
+
+    /// The Windows file picker offers these files too.
     #[tokio::test]
-    async fn test_wav_to_sea() {
-        let wav_files = vec![
-            "../../assets/wav-sounds/call_ended.wav",
-            "../../assets/wav-sounds/connected.wav",
-            "../../assets/wav-sounds/deafen.wav",
-            "../../assets/wav-sounds/disconnected.wav",
-            "../../assets/wav-sounds/incoming.wav",
-            "../../assets/wav-sounds/mute.wav",
-            "../../assets/wav-sounds/outgoing.wav",
-            "../../assets/wav-sounds/reconnected.wav",
-            "../../assets/wav-sounds/undeafen.wav",
-            "../../assets/wav-sounds/unmute.wav",
-        ];
+    async fn a_ringtone_can_have_an_upper_case_extension() {
+        for (name, is_wav) in [
+            ("KLINGELN.WAV", true),
+            ("Klingeln.Wav", true),
+            ("klingeln.wav", true),
+            ("klingeln.wave", false),
+            ("wav", false),
+        ] {
+            let path = scratch_file(name);
+            std::fs::write(&path, b"RIFF").unwrap();
+            let error = load_error(&path).await;
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(error != "Unsupported file type", is_wav, "{name}: {error}");
+        }
+    }
 
-        for wav_file_str in wav_files {
-            let mut wav_bytes = Vec::new();
-            let mut wav_file = File::open(wav_file_str).await.unwrap();
-            wav_file.read_to_end(&mut wav_bytes).await.unwrap();
+    #[tokio::test]
+    async fn only_a_file_above_the_limit_is_too_large() {
+        let path = scratch_file("silence.wav");
+        let file = std::fs::File::create(&path).unwrap();
+        for (length, too_large) in [
+            (MAX_RINGTONE_WAV_LENGTH, false),
+            (MAX_RINGTONE_WAV_LENGTH + 1, true),
+        ] {
+            file.set_len(length).unwrap();
+            let error = load_error(&path).await;
+            assert_eq!(error == "Ringtone file is too large", too_large, "{error}");
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(MAX_RINGTONE_WAV_LENGTH, 33_554_432);
+    }
 
-            let now = Instant::now();
-            let len = wav_bytes.len();
-            let other_data = wav_to_sea(wav_bytes, 5.0).await.unwrap();
-            println!("wav to sea took {:?}", now.elapsed());
-            println!("{}%", other_data.len() as f32 / len as f32);
-
-            let mut output_file = File::create(wav_file_str.replace(".wav", ".sea"))
-                .await
-                .unwrap();
-            output_file.write_all(&other_data).await.unwrap();
+    /// The size of a pipe is reported as zero, so only the bytes that were read count.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_that_grows_while_it_is_read_is_bounded_too() {
+        for (length, too_large) in [
+            (MAX_RINGTONE_WAV_LENGTH, false),
+            (MAX_RINGTONE_WAV_LENGTH + 2, true),
+        ] {
+            let path = scratch_file("pipe.wav");
+            let made = std::process::Command::new("mkfifo").arg(&path).status();
+            assert!(made.unwrap().success());
+            let writer = std::thread::spawn({
+                let path = path.clone();
+                move || {
+                    use std::io::Write;
+                    let mut pipe = std::fs::File::options().write(true).open(path).unwrap();
+                    let _ = pipe.write_all(&vec![0; length as usize]);
+                }
+            });
+            let error = load_error(&path).await;
+            writer.join().unwrap();
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(error == "Ringtone file is too large", too_large, "{error}");
         }
     }
 }

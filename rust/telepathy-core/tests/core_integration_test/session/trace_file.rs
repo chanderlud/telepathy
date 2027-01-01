@@ -3,11 +3,11 @@
 //! These tests install the production subscriber and change the working directory. Both
 //! belong to the process, so they rely on nextest running each test in its own.
 
-use crate::common::{
-    ClientHarness, DEFAULT_SAMPLE_RATE, build_client, shared_relay_map, wait_for_connected,
-    wait_for_room_join_count, wait_for_slot_idle,
+use crate::harness::{
+    ClientHarness, DEFAULT_SAMPLE_RATE, ScriptedAttachment, ScriptedControl, ScriptedPeer,
+    build_client, shared_relay_map, wait_for_connected, wait_for_room_join_count,
+    wait_for_slot_idle,
 };
-use crate::scripted_peer::{ScriptedAttachment, ScriptedControl, ScriptedPeer};
 use iroh::SecretKey;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

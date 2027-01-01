@@ -3,7 +3,7 @@
 
 #![cfg(target_family = "wasm")]
 
-use crate::internal::traits::{CHANNEL_SIZE, RingBufferInput};
+use crate::processor::{RingBufferInput, ring_frames};
 use crate::{Error, WasmError};
 use rtrb::RingBuffer;
 use std::sync::Arc;
@@ -123,7 +123,8 @@ impl WebAudioWrapper {
 
         source.connect_with_audio_node(&worklet_node)?;
 
-        let (mut input_producer, input_consumer) = RingBuffer::<f32>::new(CHANNEL_SIZE);
+        let (mut input_producer, input_consumer) =
+            RingBuffer::<f32>::new(ring_frames(sample_rate as u32));
         let notify = Arc::new(Condvar::new());
         let notify_clone = notify.clone();
 

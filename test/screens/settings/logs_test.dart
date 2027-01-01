@@ -2,7 +2,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:telepathy/core/utils/index.dart';
+import 'package:telepathy/core/logging/console.dart';
 import 'package:telepathy/screens/settings/logs.dart';
 
 import '../../support/control_finders.dart';

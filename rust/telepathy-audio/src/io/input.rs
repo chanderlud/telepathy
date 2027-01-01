@@ -13,22 +13,20 @@
 
 use crate::devices::AudioHost;
 use crate::error::{ConfigError, Error};
-use crate::internal::processor::input_processor;
-use crate::internal::state::InputProcessorState;
-use crate::internal::thread::{self, JoinHandle};
-use crate::internal::traits::AudioInput;
 use crate::io::StreamErrorCallback;
 use crate::io::traits::AudioDataSink;
 use crate::io::{ProcessorEnd, ProcessorExitCallback};
+use crate::platform::thread::{self, JoinHandle};
 #[cfg(target_family = "wasm")]
 use crate::platform::web_audio::WebAudioWrapper;
+use crate::processor::AudioInput;
+use crate::processor::InputProcessorState;
+use crate::processor::input_processor;
 use crate::sea::encoder::{EncoderSettings, MAX_VBR_EFFORT, SeaEncoder};
 use atomic_float::AtomicF32;
 use bytes::Bytes;
 use nnnoiseless::{DenoiseState, RnnModel};
 use std::sync::Arc;
-#[cfg(not(target_family = "wasm"))]
-use std::sync::Condvar;
 use std::sync::atomic::AtomicBool;
 
 struct AudioInputConfig {
@@ -378,45 +376,4 @@ pub enum CodecBitrateMode {
     Cbr,
     /// Variable bit rate encoding.
     Vbr,
-}
-
-/// Feeds the input ring from the device callback without taking a lock. Dropping
-/// it ends the stream.
-#[cfg(not(target_family = "wasm"))]
-pub(crate) struct RingBufferSender {
-    producer: Option<rtrb::Producer<f32>>,
-    notify: Arc<Condvar>,
-}
-
-#[cfg(not(target_family = "wasm"))]
-impl RingBufferSender {
-    pub(crate) fn new(producer: rtrb::Producer<f32>, notify: Arc<Condvar>) -> Self {
-        Self {
-            producer: Some(producer),
-            notify,
-        }
-    }
-
-    /// Writes the samples as one chunk and wakes the reader. A chunk that does
-    /// not fit in the ring is dropped whole.
-    pub(crate) fn write(&mut self, len: usize, samples: impl Iterator<Item = f32>) {
-        let Some(producer) = self.producer.as_mut() else {
-            return;
-        };
-        let Ok(chunk) = producer.write_chunk_uninit(len) else {
-            return;
-        };
-        chunk.fill_from_iter(samples);
-        self.notify.notify_one();
-    }
-}
-
-#[cfg(not(target_family = "wasm"))]
-impl Drop for RingBufferSender {
-    fn drop(&mut self) {
-        // Abandon first, then notify: a reader woken in between would
-        // otherwise see a live producer and park again (audio-1).
-        drop(self.producer.take());
-        self.notify.notify_one();
-    }
 }

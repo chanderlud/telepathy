@@ -1,7 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/widgets/contacts/contacts_list.dart';
 
 /// Caches the sorted contacts, because [StateController] notifies far more
@@ -14,31 +14,28 @@ class SortedContactsList extends StatefulWidget {
 }
 
 class _SortedContactsListState extends State<SortedContactsList> {
-  List<Contact>? _cachedSortedContacts;
+  List<Contact> _cachedSortedContacts = const <Contact>[];
   int? _previousContactsHashCode;
   int? _previousSessionsHashCode;
+
+  /// Connected contacts lead, then the ones that are connecting. Two connected
+  /// statuses are never equal, because each has its own address.
+  static int _rank(SessionStatus status) => switch (status) {
+        SessionStatus_Connected() => 0,
+        SessionStatus_Connecting() => 1,
+        SessionStatus_Inactive() || SessionStatus_Unknown() => 2,
+      };
 
   List<Contact> _sortContacts(
       ProfilesController profilesController, StateController stateController) {
     final List<Contact> contacts = profilesController.contacts.values.toList();
 
     contacts.sort((a, b) {
-      final SessionStatus aStatus = stateController.sessionStatus(a);
-      final SessionStatus bStatus = stateController.sessionStatus(b);
-
-      if (aStatus == bStatus) {
-        return a.nickname().compareTo(b.nickname());
-      } else if (aStatus.runtimeType == SessionStatus_Connected) {
-        return -1;
-      } else if (bStatus.runtimeType == SessionStatus_Connected) {
-        return 1;
-      } else if (aStatus.runtimeType == SessionStatus_Connecting) {
-        return -1;
-      } else if (bStatus.runtimeType == SessionStatus_Connecting) {
-        return 1;
-      } else {
-        return 0;
-      }
+      final int byStatus = _rank(stateController.sessionStatus(a))
+          .compareTo(_rank(stateController.sessionStatus(b)));
+      return byStatus != 0
+          ? byStatus
+          : a.nickname().toLowerCase().compareTo(b.nickname().toLowerCase());
     });
 
     return contacts;
@@ -53,8 +50,7 @@ class _SortedContactsListState extends State<SortedContactsList> {
   }
 
   void _refreshCacheIfNeeded(
-      ProfilesController profilesController, StateController stateController,
-      {required bool force}) {
+      ProfilesController profilesController, StateController stateController) {
     final int contactsHash = Object.hashAll(
       profilesController.contacts.entries.map(
         (e) => Object.hash(e.key, e.value.nickname()),
@@ -65,10 +61,7 @@ class _SortedContactsListState extends State<SortedContactsList> {
     final bool contactsChanged = _previousContactsHashCode != contactsHash;
     final bool sessionsChanged = _previousSessionsHashCode != sessionsHash;
 
-    if (force ||
-        _cachedSortedContacts == null ||
-        contactsChanged ||
-        sessionsChanged) {
+    if (contactsChanged || sessionsChanged) {
       _cachedSortedContacts =
           _sortContacts(profilesController, stateController);
       _previousContactsHashCode = contactsHash;
@@ -81,10 +74,10 @@ class _SortedContactsListState extends State<SortedContactsList> {
     final profilesController = context.watch<ProfilesController>();
     final stateController = context.watch<StateController>();
 
-    _refreshCacheIfNeeded(profilesController, stateController, force: false);
+    _refreshCacheIfNeeded(profilesController, stateController);
 
     return ContactsList(
-      contacts: _cachedSortedContacts ?? const <Contact>[],
+      contacts: _cachedSortedContacts,
       rooms: profilesController.rooms.values.toList(),
     );
   }

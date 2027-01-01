@@ -1,17 +1,19 @@
 //! The findings are in docs/findings/2026-12-01-core-race-hunt/state_lifecycle.md.
 
-use crate::common::{
-    CallbackSpec, DEFAULT_SAMPLE_RATE, MANAGER_BOUND, ManagerLifecycle, RecordingTelepathyHandle,
-    SessionStatusProbe, build_client, build_client_with, call_state_snapshot,
+use crate::harness::{
+    CallbackCapturingAudioHost, CallbackSpec, DEFAULT_SAMPLE_RATE, EventLog, Gate,
+    InputSampleRateGate, MANAGER_BOUND, ManagerLifecycle, RecordingTelepathyHandle,
+    SessionStatusProbe, StreamErrorProbe, build_client, build_client_with, call_state_snapshot,
     in_process_network_config, init_test_tracing, observe, shared_address_lookup, shared_relay_map,
-    unstarted_handle, wait_for_connected, wait_for_sessions, wait_for_slot_idle,
+    unstarted_handle, wait_for_call_ended_contains, wait_for_connected, wait_for_sessions,
+    wait_for_slot_idle,
 };
-use crate::signals::{EventLog, Gate};
 use iroh::SecretKey;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::types::{CallState, CodecConfig, Contact, ManagerState, NetworkConfig};
-use tokio::time::{Duration, timeout};
+use tokio::time::{Duration, Instant, timeout};
 
 type RecordingHandle = RecordingTelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>>;
 
@@ -109,6 +111,176 @@ async fn repeated_readiness_waits_follow_identity_changes_without_duplicate_star
             "Starting", "Active", "Stopped", "Starting", "Active", "Stopped"
         ],
     );
+}
+
+/// A worker that panicked may leave a published session nobody reads. Every session of that
+/// manager lifetime ends with it, and the next lifetime connects the contacts again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_panics_restarts_the_manager_and_every_session() {
+    init_test_tracing();
+    let codec = CodecConfig::new(true, true, 5.0);
+    let mut keys = [(); 3].map(|()| SecretKey::generate());
+    // The client dials, and the lower key keeps the connection it dialed.
+    keys.sort_by_key(SecretKey::public);
+    let [key, caller_key, bystander_key] = keys;
+    let contact = |name: &str, key: &SecretKey| {
+        Contact::new(name.to_string(), key.public().to_string()).unwrap()
+    };
+    let me = contact("Ife Bankole", &key);
+    let (caller, bystander) = (
+        contact("Mei Tanaka", &caller_key),
+        contact("Björn", &bystander_key),
+    );
+    let device = InputSampleRateGate::default();
+    device.release();
+    let log = ManagerStateLog::default();
+    let states = {
+        let log = log.clone();
+        observe(move |state: ManagerState| {
+            log.record(format!("{state:?}"));
+            Box::pin(async {})
+        })
+    };
+    let client = build_client_with(
+        shared_relay_map(),
+        key,
+        vec![caller.clone(), bystander.clone()],
+        &codec,
+        CallbackCapturingAudioHost::new(StreamErrorProbe::new(), StreamErrorProbe::new())
+            .with_input_sample_rate_gate(device.clone()),
+        Arc::default(),
+        CallbackSpec {
+            lifecycle: ManagerLifecycle::Restartable,
+            manager_state: Some(states),
+            ..Default::default()
+        },
+    )
+    .await;
+    let peer = async |key| {
+        let host = MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        );
+        build_client(
+            shared_relay_map(),
+            key,
+            vec![me.clone()],
+            &codec,
+            host,
+            Arc::default(),
+        )
+        .await
+    };
+    let caller_client = peer(caller_key).await;
+    let bystander_client = peer(bystander_key).await;
+    // The next manager lifetime dials the contacts that were started.
+    client.telepathy.start_session(&caller).await;
+    client.telepathy.start_session(&bystander).await;
+    wait_for_sessions(&client, &caller, &caller_client, &me).await;
+    wait_for_sessions(&client, &bystander, &bystander_client, &me).await;
+    let bystander_id = bystander.get_peer_id();
+    let before = client.telepathy.session_id(&bystander_id).await.unwrap();
+
+    device.release_panicking_one();
+    caller_client.telepathy.start_call(&me).await.unwrap();
+
+    let heard = wait_for_states(&log, 6).await;
+    assert_eq!(heard[2..], ["Stopped", "Failed", "Starting", "Active"]);
+    wait_for_sessions(&client, &bystander, &bystander_client, &me).await;
+    let after = client.telepathy.session_id(&bystander_id).await;
+    assert_ne!(after, Some(before), "no session outlives its manager");
+
+    client.telepathy.shutdown().await;
+    caller_client.telepathy.shutdown().await;
+    bystander_client.telepathy.shutdown().await;
+}
+
+/// The call is active when its devices open, and the manager lifetime that ends with the
+/// panic leaves active calls to their controllers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_driver_that_panics_on_the_speaker_ends_the_call_and_the_next_one_connects() {
+    init_test_tracing();
+    let (key_a, key_b) = (SecretKey::generate(), SecretKey::generate());
+    let contact_a = Contact::new("Bảo Trân".into(), key_a.public().to_string()).unwrap();
+    let contact_b = Contact::new("Emre Yıldız".into(), key_b.public().to_string()).unwrap();
+    let client = async |key, contact: &Contact, host, calls: &Arc<Mutex<Vec<CallState>>>| {
+        build_client_with(
+            shared_relay_map(),
+            key,
+            vec![contact.clone()],
+            &CodecConfig::new(true, true, 5.0),
+            host,
+            Arc::clone(calls),
+            CallbackSpec {
+                lifecycle: ManagerLifecycle::Restartable,
+                ..Default::default()
+            },
+        )
+        .await
+    };
+    let host = || CallbackCapturingAudioHost::new(StreamErrorProbe::new(), StreamErrorProbe::new());
+    let (host_a, calls_a, calls_b) = (host(), Arc::default(), Arc::default());
+    let client_a = client(key_a, &contact_b, host_a.clone(), &calls_a).await;
+    let client_b = client(key_b, &contact_a, host(), &calls_b).await;
+    client_a.telepathy.start_session(&contact_b).await;
+    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+
+    host_a.panic_output_open.store(true, Relaxed);
+    client_a.telepathy.start_call(&contact_b).await.unwrap();
+
+    let ended = "The call ended unexpectedly";
+    wait_for_call_ended_contains(&calls_a, ended, false, "the call").await;
+    wait_for_slot_idle(&client_a, "the caller").await;
+    wait_for_slot_idle(&client_b, "the callee").await;
+    calls_a.lock().unwrap().clear();
+    client_a.telepathy.start_manager_and_wait().await.unwrap();
+    client_a.telepathy.start_session(&contact_b).await;
+    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    client_a.telepathy.start_call(&contact_b).await.unwrap();
+    wait_for_connected(&calls_a, "the next call").await;
+
+    client_a.telepathy.shutdown().await;
+    client_b.telepathy.shutdown().await;
+}
+
+/// Without the waits, a manager that cannot start would report failures without a pause.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_manager_that_cannot_start_waits_longer_after_each_failure() {
+    init_test_tracing();
+    let failures = EventLog::<Instant>::default();
+    let manager_state = {
+        let failures = failures.clone();
+        observe(move |state| {
+            if matches!(state, ManagerState::Failed) {
+                failures.record(Instant::now());
+            }
+            Box::pin(async {})
+        })
+    };
+    // It has no identity, so each start fails at once.
+    let handle = unstarted_handle(
+        &runtime_config(),
+        CallbackSpec {
+            lifecycle: ManagerLifecycle::Restartable,
+            manager_state: Some(manager_state),
+            ..Default::default()
+        },
+        SessionStatusProbe::default(),
+    );
+    handle.start_manager().await;
+
+    let failed_three_times = failures.wait_for_len(3).await;
+    let stopped = timeout(Duration::from_secs(5), handle.shutdown()).await;
+
+    assert!(failed_three_times, "the manager gave up");
+    stopped.expect("shutdown ends the wait");
+    let at = failures.snapshot();
+    // Each wait counts from the start before it, which is a moment before its failure.
+    let slack = Duration::from_millis(100);
+    assert!(at[1] - at[0] > Duration::from_millis(500) - slack);
+    assert!(at[2] - at[1] > Duration::from_millis(1_000) - slack);
 }
 
 #[tokio::test(flavor = "multi_thread")]

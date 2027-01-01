@@ -17,13 +17,13 @@
 
 use crate::devices::AudioHost;
 use crate::error::{ConfigError, Error};
-use crate::internal::NETWORK_FRAME;
-use crate::internal::processor::output_processor;
-use crate::internal::state::OutputProcessorState;
-use crate::internal::thread::{self, JoinHandle};
 use crate::io::StreamErrorCallback;
 use crate::io::traits::AudioDataSource;
 use crate::io::{ProcessorEnd, ProcessorExitCallback};
+use crate::platform::thread::{self, JoinHandle};
+use crate::processor::NETWORK_FRAME;
+use crate::processor::OutputProcessorState;
+use crate::processor::output_processor;
 use crate::sea::codec::file::SeaFileHeader;
 use crate::sea::decoder::SeaDecoder;
 use atomic_float::AtomicF32;

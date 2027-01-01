@@ -21,7 +21,7 @@ tags: [test-infrastructure, race-free, probes, deterministic-tests, mock-callbac
 
 ## Context
 
-The room-race fix work added substantial integration coverage under `rust/telepathy-core/tests/core_integration_test/room/lifecycle.rs`. The first cut of these tests used `tokio::time::sleep` to wait for the session manager to dial and for session statuses to propagate. Three problems surfaced immediately:
+The room-race fix work added substantial integration coverage under `rust/telepathy-core/tests/core_integration_test/room/ending/leaving.rs`. The first cut of these tests used `tokio::time::sleep` to wait for the session manager to dial and for session statuses to propagate. Three problems surfaced immediately:
 
 1. **Flakes on slow CI.** A sleep short enough to keep the suite fast (e.g., 250ms) would occasionally fire before the session manager's dial task was scheduled. The test would assert state that had not yet converged.
 2. **Slowness on local runs.** A sleep long enough to be reliable (e.g., 2s) made the suite noticeably slow and made stress runs (`--stress-count 10`) painful.
@@ -33,7 +33,7 @@ A code-review finding on the branch (P2: "Sleep-synchronized race test") made th
 
 **Inject cloneable probe objects into mock callbacks. Each probe records the events the test cares about and exposes a bounded `wait_for(...)` API. Tests await specific conditions, never arbitrary durations.**
 
-The probes live in `rust/telepathy-core/tests/core_integration_test/common.rs` and are passed to a client through `CallbackSpec`, which says how its frontend differs from one that answers everything at once.
+The probes live in `rust/telepathy-core/tests/core_integration_test/harness/recording_frontend.rs` and are passed to a client through `CallbackSpec`, which says how its frontend differs from one that answers everything at once.
 
 ### `Gate` and `EventLog`
 
@@ -91,7 +91,7 @@ A 1-second bounded poll after the positive assertions confirm that the expected 
 
 A probe-then-`wait_for` test fails for one of two reasons only: the implementation is broken (the event never fires and the probe times out), or the test's expectation is wrong (the event fires the wrong number of times and `wait_for` panics with observed vs expected). Neither is a flake.
 
-The `Notify`-loop pattern in `wait_for` is subtle: the future from `Notify::notified()` must be pinned and `enable()`d before re-checking the condition, otherwise a notification that fires between the condition check and the `await` is lost. The `wait_for` implementations in `common.rs` handle this correctly; copy them rather than re-deriving.
+The `Notify`-loop pattern in `wait_for` is subtle: the future from `Notify::notified()` must be pinned and `enable()`d before re-checking the condition, otherwise a notification that fires between the condition check and the `await` is lost. The `wait_for` implementations in `harness/` handle this correctly; copy them rather than re-deriving.
 
 ## When to Apply
 

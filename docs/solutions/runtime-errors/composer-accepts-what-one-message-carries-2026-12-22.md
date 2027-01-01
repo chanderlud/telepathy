@@ -12,9 +12,9 @@ symptoms:
 root_cause: missing_validation
 resolution_type: code_fix
 related_components:
-  - lib/controllers/chat_controller.dart
-  - lib/controllers/chat_input_controller.dart
-  - lib/core/utils/clipboard_extensions.dart
+  - lib/controllers/chat/chat_controller.dart
+  - lib/controllers/chat/chat_input_controller.dart
+  - lib/controllers/chat/clipboard_extensions.dart
 tags: [flutter, chat, file-picker, clipboard, limits]
 ---
 
@@ -37,4 +37,4 @@ them, so that is accepted.
 
 ## Tests
 
-`test/widgets/chat/chat_paste_limits_test.dart` and `chat_pick_race_test.dart`.
+`test/widgets/chat/composer/chat_paste_limits_test.dart` and `chat_pick_race_test.dart`.

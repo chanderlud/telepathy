@@ -4,7 +4,7 @@ use std::env;
 use std::fs;
 use std::io;
 use telepathy_audio::sea::{
-    codec::{common::SeaError, file::SeaFileHeader},
+    codec::{SeaError, file::SeaFileHeader},
     encoder::{EncoderSettings, SeaEncoder},
 };
 

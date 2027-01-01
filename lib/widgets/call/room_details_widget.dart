@@ -1,11 +1,11 @@
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
-import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/ui/ui.dart';
+import 'package:telepathy/widgets/contacts/call_start_lifecycle.dart';
 import 'package:telepathy/widgets/contacts/peer_menu.dart';
 
 class RoomDetailsWidget extends StatelessWidget {
@@ -58,21 +58,11 @@ class RoomDetailsWidget extends StatelessWidget {
                     semanticLabel: 'End call icon',
                     size: 32,
                   ),
-                  onPressed: () async {
-                    outgoingSoundHandle?.cancel();
-                    stateController.cancelCurrentStartOperation();
-
-                    if (!stateController.beginCallEnding()) return;
-                    await telepathy.endCall(callId: stateController.callId);
-                    stateController.endOfCall();
-
-                    List<int> bytes = await readSeaBytes('call_ended');
-                    otherSoundHandle = await playSoundEffect(
-                      player: player,
-                      bytes: bytes,
-                      sound: 'call-ended',
-                    );
-                  },
+                  onPressed: () => endCallOnScreen(
+                    stateController: stateController,
+                    telepathy: telepathy,
+                    player: player,
+                  ),
                 ),
               ],
             ),

@@ -4,15 +4,17 @@ import 'dart:core';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:telepathy/core/utils/index.dart';
+import 'package:telepathy/core/constants/app_constants.dart';
+import 'package:telepathy/core/platform/io_shim.dart';
+import 'package:telepathy/widgets/dialogs.dart';
 import 'package:telepathy/screens/settings/header.dart';
 import 'package:telepathy/screens/settings/logs.dart';
 import 'package:telepathy/screens/settings/menu.dart';
 import 'package:telepathy/screens/settings/sections/audio_video.dart';
 import 'package:telepathy/screens/settings/sections/blocked_peers.dart';
 import 'package:telepathy/screens/settings/sections/general.dart';
-import 'package:telepathy/screens/settings/sections/networking.dart';
-import 'package:telepathy/screens/settings/sections/overlay.dart';
+import 'package:telepathy/screens/settings/sections/networking/networking.dart';
+import 'package:telepathy/screens/settings/sections/overlay/overlay_settings.dart';
 import 'package:telepathy/screens/settings/sections/profiles.dart';
 import 'package:telepathy/screens/settings/sections/received_files.dart';
 import 'package:telepathy/ui/ui.dart';
@@ -80,7 +82,7 @@ class SettingsPageState extends State<SettingsPage>
   void initState() {
     super.initState();
 
-    showMenu = widget.constraints.maxWidth > 600;
+    showMenu = !_isNarrow;
 
     _animationController = AnimationController(
       duration: const Duration(milliseconds: 100),
@@ -100,10 +102,16 @@ class SettingsPageState extends State<SettingsPage>
 
   @override
   void dispose() {
+    _searchController.dispose();
     _menuFocusNode.dispose();
     _animationController.dispose();
     super.dispose();
   }
+
+  /// Whether the menu slides over the page instead of standing beside it. The
+  /// home page is narrow up to the same width.
+  bool get _isNarrow =>
+      widget.constraints.maxWidth <= AppConstants.wideLayoutBreakpoint;
 
   double _contentTopPadding(bool isNarrow, SettingsSection section) {
     if (isNarrow) {
@@ -127,7 +135,7 @@ class SettingsPageState extends State<SettingsPage>
 
     if (visible) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && showMenu == true && widget.constraints.maxWidth < 600) {
+        if (mounted && showMenu == true && _isNarrow) {
           _menuFocusNode.requestFocus();
         }
       });
@@ -135,7 +143,7 @@ class SettingsPageState extends State<SettingsPage>
   }
 
   void _dismissNarrowMenu() {
-    if (widget.constraints.maxWidth >= 600 || showMenu != true) return;
+    if (!_isNarrow || showMenu != true) return;
     _setMenuVisibility(false);
   }
 
@@ -160,7 +168,7 @@ class SettingsPageState extends State<SettingsPage>
 
   @override
   Widget build(BuildContext context) {
-    BoxConstraints constraints = widget.constraints;
+    final bool isNarrow = _isNarrow;
     double width;
 
     if (_section == SettingsSection.overlay) {
@@ -171,12 +179,12 @@ class SettingsPageState extends State<SettingsPage>
       width = 650;
     }
 
-    if (constraints.maxWidth > 600 && showMenu == false) {
+    if (!isNarrow && showMenu == false) {
       _animationController.reverse();
       showMenu = null;
-    } else if (constraints.maxWidth > 600 && showMenu == true) {
+    } else if (!isNarrow && showMenu == true) {
       showMenu = null;
-    } else if (constraints.maxWidth < 600 && showMenu == null) {
+    } else if (isNarrow && showMenu == null) {
       _animationController.forward();
       showMenu = false;
     }
@@ -188,8 +196,7 @@ class SettingsPageState extends State<SettingsPage>
             Align(
               alignment: Alignment.topCenter,
               child: Padding(
-                  padding: EdgeInsets.only(
-                      left: constraints.maxWidth < 600 ? 0 : 200),
+                  padding: EdgeInsets.only(left: isNarrow ? 0 : 200),
                   child: SingleChildScrollView(
                     child: Column(
                       children: [
@@ -197,8 +204,7 @@ class SettingsPageState extends State<SettingsPage>
                           padding: EdgeInsets.only(
                               left: 20,
                               right: 20,
-                              top: _contentTopPadding(
-                                  constraints.maxWidth < 600, _section)),
+                              top: _contentTopPadding(isNarrow, _section)),
                           child: SizedBox(
                             width: width,
                             child: LayoutBuilder(builder: (BuildContext context,
@@ -238,7 +244,7 @@ class SettingsPageState extends State<SettingsPage>
                 },
                 child: Stack(
                   children: [
-                    if (constraints.maxWidth > 600 || (showMenu ?? true))
+                    if (!isNarrow || (showMenu ?? true))
                       TapRegion(
                         groupId: _menuTapRegionGroup,
                         onTapOutside: (_) => _dismissNarrowMenu(),
@@ -265,7 +271,7 @@ class SettingsPageState extends State<SettingsPage>
                     TapRegion(
                       groupId: _menuTapRegionGroup,
                       child: SettingsHeader(
-                        isNarrow: constraints.maxWidth < 600,
+                        isNarrow: isNarrow,
                         showMenu: showMenu ?? true,
                         onBack: _leave,
                         onToggleMenu: () =>
@@ -294,7 +300,7 @@ class SettingsPageState extends State<SettingsPage>
         (_key.currentState?.unsavedChanges ?? false)) {
       bool leave = await unsavedConfirmation(context);
 
-      if (!leave) {
+      if (!leave || !mounted) {
         return;
       }
     }

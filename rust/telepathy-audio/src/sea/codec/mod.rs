@@ -1,12 +1,13 @@
 pub mod bits;
 mod chunk;
-pub mod common;
 mod decoder;
-mod dqt;
-mod encoder_base;
-mod encoder_cbr;
-mod encoder_vbr;
-mod encoder_vbr_beam;
+mod encoder;
+mod error;
 pub mod file;
 mod lms;
-mod qt;
+mod quantization;
+
+pub use error::SeaError;
+
+#[cfg(test)]
+mod tests;

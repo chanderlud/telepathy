@@ -12,8 +12,8 @@ symptoms:
 root_cause: wrong_api
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/runtime/mod.rs
-  - rust/telepathy-core/src/internal/media/audio.rs
+  - rust/telepathy-core/src/engine/runtime/mod.rs
+  - rust/telepathy-core/src/engine/media/devices/
 tags: [wasm, flutter-rust-bridge, spawn, join-handle, panic]
 ---
 

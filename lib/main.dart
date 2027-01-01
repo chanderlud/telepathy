@@ -6,17 +6,22 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences/util/legacy_to_async_migration_util.dart';
 import 'package:provider/provider.dart';
-import 'package:telepathy/app.dart';
-import 'package:telepathy/app_providers.dart';
+import 'package:telepathy/app/app.dart';
+import 'package:telepathy/app/app_providers.dart';
 import 'package:telepathy/controllers/index.dart';
-import 'package:telepathy/core/core_event_handler.dart';
-import 'package:telepathy/core/utils/index.dart';
+import 'package:telepathy/app/core_event_handler.dart';
+import 'package:telepathy/core/calls/sound_effects.dart';
+import 'package:telepathy/core/logging/console.dart';
+import 'package:telepathy/core/logging/frontend_errors.dart';
+import 'package:telepathy/core/platform/io_shim.dart';
+import 'package:telepathy/core/platform/page_exit.dart'
+    if (dart.library.js_interop) 'package:telepathy/core/platform/page_exit_web.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/overlay.dart';
 import 'package:telepathy/core/rust/flutter.dart';
-import 'package:telepathy/core/rust/types.dart';
-import 'package:telepathy/core/rust_init.dart'
-    if (dart.library.js_interop) 'package:telepathy/core/rust_init_web.dart';
+import 'package:telepathy/core/types.dart';
+import 'package:telepathy/core/platform/rust_init.dart'
+    if (dart.library.js_interop) 'package:telepathy/core/platform/rust_init_web.dart';
 import 'package:telepathy/screens/terms/terms_gate.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:telepathy/core/rust/flutter/logging.dart';
@@ -120,44 +125,25 @@ Future<Widget> _start(List<String> args, SharedPreferencesAsync options,
       codecConfig: networkSettingsController.codecConfig,
       onEvent: events.handle);
   events.telepathy = telepathy;
+  // Otherwise the others in the call would wait until the connection times out.
+  onPageExit(() => unawaited(telepathy.endCall()));
+  if (kIsWeb) unawaited(loadShortSounds());
   // The backend writes some settings its own way, and replaces stored ones it cannot
   // read by the defaults.
   networkSettingsController.networkSettings = telepathy.networkSettings();
 
-  // The manager dials these contacts itself. It needs them before it starts, or
-  // a contact that connects early would be refused.
-  await telepathy.setIdentity(
-    key: profilesController.keypair,
-    contacts: profilesController.contacts.values
-        .map((Contact contact) => contact.pubClone())
-        .toList(),
-    blocked: profilesController.blocked.keys.toList(),
+  await startBackend(
+    telepathy,
+    profiles: profilesController,
+    audioSettings: audioSettingsController,
+    preferences: preferencesController,
   );
-  await telepathy.startManager();
 
   final audioDevices = AudioDevices(telepathy: telepathy);
   audioDevices.addListener(() => audioSettingsController.rememberDeviceNames(
         inputDevices: audioDevices.inputDevices,
         outputDevices: audioDevices.outputDevices,
       ));
-
-  telepathy.setRmsThreshold(decimal: audioSettingsController.inputSensitivity);
-  telepathy.setInputVolume(decibel: audioSettingsController.inputVolume);
-  telepathy.setOutputVolume(decibel: audioSettingsController.outputVolume);
-  telepathy.setDenoise(denoise: audioSettingsController.useDenoise);
-  telepathy.setPlayCustomRingtones(
-      play: preferencesController.playCustomRingtones);
-  unawaited(telepathy.setInputDevice(
-      deviceId: audioSettingsController.inputDeviceId));
-  unawaited(telepathy.setOutputDevice(
-      deviceId: audioSettingsController.outputDeviceId));
-  await preferencesController.restoreCustomRingtone(telepathy);
-  telepathy.setEfficiencyMode(enabled: preferencesController.efficiencyMode);
-
-  if (audioSettingsController.denoiseModel != null) {
-    unawaited(
-        updateDenoiseModel(audioSettingsController.denoiseModel, telepathy));
-  }
 
   final InterfaceController interfaceController =
       InterfaceController(options: options);
@@ -180,4 +166,35 @@ Future<Widget> _start(List<String> args, SharedPreferencesAsync options,
     ),
     child: TelepathyApp(privacyChanged: privacyChanged),
   );
+}
+
+/// Gives [telepathy] the active profile, starts it, and hands it the settings
+/// that were stored in an earlier run.
+Future<void> startBackend(
+  Telepathy telepathy, {
+  required ProfilesController profiles,
+  required AudioSettingsController audioSettings,
+  required PreferencesController preferences,
+}) async {
+  // The manager dials these contacts itself. It needs them before it starts, or
+  // a contact that connects early would be refused.
+  await telepathy.setIdentity(
+    key: profiles.keypair,
+    contacts: profiles.contacts.values
+        .map((Contact contact) => contact.pubClone())
+        .toList(),
+    blocked: profiles.blocked.keys.toList(),
+  );
+  await telepathy.startManager();
+
+  telepathy.setRmsThreshold(decimal: audioSettings.inputSensitivity);
+  telepathy.setInputVolume(decibel: audioSettings.inputVolume);
+  telepathy.setOutputVolume(decibel: audioSettings.outputVolume);
+  telepathy.setDenoise(denoise: audioSettings.useDenoise);
+  telepathy.setPlayCustomRingtones(play: preferences.playCustomRingtones);
+  unawaited(telepathy.setInputDevice(deviceId: audioSettings.inputDeviceId));
+  unawaited(telepathy.setOutputDevice(deviceId: audioSettings.outputDeviceId));
+  await preferences.restoreCustomRingtone(telepathy);
+  telepathy.setEfficiencyMode(enabled: preferences.efficiencyMode);
+  await audioSettings.restoreDenoiseModel(telepathy);
 }

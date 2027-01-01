@@ -12,7 +12,7 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - lib/controllers/profiles_controller.dart
+  - lib/controllers/profiles/
   - lib/models/room.dart
   - test/support/fake_contact.dart
 tags: [flutter, rooms, contacts, peer-id, test-fakes]

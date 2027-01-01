@@ -10,6 +10,8 @@ use tokio::runtime::{Builder, Runtime};
 
 pub(crate) const COMMAND_BOUND: Duration = Duration::from_secs(10);
 pub(crate) const STARTUP_BOUND: Duration = Duration::from_secs(30);
+/// A malformed command is rejected locally, so a correct CLI answers at once.
+pub(crate) const REPLY_BOUND: Duration = Duration::from_secs(5);
 
 pub(crate) struct Cli {
     child: Child,
@@ -81,6 +83,25 @@ impl Cli {
     pub(crate) fn send(&mut self, command: Value) {
         writeln!(self.stdin, "{command}").expect("write command");
         self.stdin.flush().expect("flush command");
+    }
+
+    /// Writes `bytes` as they are, without a line ending.
+    pub(crate) fn send_bytes(&mut self, bytes: &[u8]) {
+        self.stdin.write_all(bytes).expect("write bytes");
+        self.stdin.flush().expect("flush bytes");
+    }
+
+    /// The most memory the CLI has held at once, in KiB.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn peak_memory_kib(&self) -> u64 {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", self.child.id()))
+            .expect("read the CLI's process status");
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmHWM:"))
+            .and_then(|value| value.trim().strip_suffix("kB"))
+            .and_then(|value| value.trim().parse().ok())
+            .expect("the process status has a peak memory line")
     }
 
     fn parse(line: &str) -> Value {
@@ -290,4 +311,14 @@ pub(crate) fn acks(lines: &[Value]) -> Vec<Value> {
         .filter(|line| line["kind"] == "ack")
         .cloned()
         .collect()
+}
+
+pub(crate) fn start_running_audio_test(cli: &mut Cli) {
+    cli.send(json!({"id": "audio-1", "cmd": "audio_test"}));
+    cli.wait_for_unless_rejected(
+        "statistics from the running audio test",
+        STARTUP_BOUND,
+        Some("audio-1"),
+        |value| value["type"] == "statistics",
+    );
 }

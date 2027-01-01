@@ -13,10 +13,10 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/runtime/intent.rs
-  - rust/telepathy-core/src/internal/runtime/manager/iteration.rs
-  - rust/telepathy-core/src/internal/session/connect.rs
-  - lib/controllers/profiles_controller.dart
+  - rust/telepathy-core/src/engine/runtime/intent/
+  - rust/telepathy-core/src/engine/runtime/manager/iteration/mod.rs
+  - rust/telepathy-core/src/engine/session/connect.rs
+  - lib/controllers/profiles/
 tags: [admission, contacts, identity-switch, callbacks, handshake, frontend]
 ---
 

@@ -48,14 +48,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
-      - name: Test job selection
-        run: python3 .github/scripts/test_select_jobs.py
+      - name: Test the CI scripts
+        run: python3 -m unittest discover -t .github/scripts -s .github/scripts/tests
 
-      - name: Test release packaging
-        run: python3 .github/scripts/test_package_release.py
-
-      - name: Check action pins
-        run: python3 .github/scripts/test_action_pins.py
+      # In this job because it needs no toolchain and no selection.
+      - name: Check the layout of files and folders
+        run: python3 .github/scripts/check_layout.py
 
       # The default branch is the reference even for a pull request stacked on
       # another one, so the top of a stack runs the checks for the whole stack.
@@ -215,7 +213,7 @@ jobs:
         run: flutter test test
 
       - name: Run Flutter tests that need a browser
-        run: flutter test --platform chrome test/core/utils/file_utils_web_test.dart test/screens/settings/sections/general_web_test.dart test/widgets/chat/received_attachment_web_test.dart
+        run: flutter test --platform chrome test/core/files/saved_files_web_test.dart test/screens/settings/sections/general_web_test.dart test/widgets/chat/attachments/received_attachment_web_test.dart
 
   test_rust:
     needs: [select_jobs, lint_rust]

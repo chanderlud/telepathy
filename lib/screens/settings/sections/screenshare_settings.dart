@@ -5,9 +5,9 @@ import 'package:provider/provider.dart';
 import 'package:telepathy/core/constants/audio_constants.dart'
     as audio_constants;
 import 'package:telepathy/controllers/index.dart';
-import 'package:telepathy/core/utils/index.dart';
+import 'package:telepathy/widgets/dialogs.dart';
 import 'package:telepathy/models/index.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/ui/ui.dart';
 
 class ScreenshareSettings extends StatefulWidget {
@@ -36,8 +36,7 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
 
     var capabilitiesFuture =
         networkSettingsController.screenshareConfig.capabilities();
-    var recordingConfigFuture =
-        networkSettingsController.screenshareConfig.recordingConfig();
+    var recordingConfigFuture = networkSettingsController.recordingConfig();
 
     unawaited(Future.wait([capabilitiesFuture, recordingConfigFuture])
         .then((List<dynamic> results) {
@@ -83,6 +82,9 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
     var encoders = _capabilities?.encoders() ?? [];
     var devices = _capabilities?.devices() ?? [];
     final canCapture = devices.isNotEmpty && encoders.isNotEmpty;
+    // A finished save fills the form again, so nothing can be chosen while the
+    // backend checks one.
+    final bool canEdit = canCapture && !_loading;
 
     double width = widget.constraints.maxWidth < 650
         ? widget.constraints.maxWidth
@@ -116,7 +118,7 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
           children: [
             TpSelect<String>(
               label: 'Encoder',
-              enabled: canCapture,
+              enabled: canEdit,
               items: encoders
                   .map((d) => TpSelectItem(value: d, label: d))
                   .toList(),
@@ -134,7 +136,7 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
             ),
             TpSelect<String>(
               label: 'Capture Device',
-              enabled: canCapture,
+              enabled: canEdit,
               items:
                   devices.map((d) => TpSelectItem(value: d, label: d)).toList(),
               value: _recordingConfig?.device() ?? devices.firstOrNull,
@@ -154,7 +156,7 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
         const SizedBox(height: 20),
         TpSelect<String>(
           label: 'Framerate (FPS)',
-          enabled: canCapture,
+          enabled: canEdit,
           items: const [
             TpSelectItem(value: '15', label: '15 FPS'),
             TpSelectItem(value: '30', label: '30 FPS'),
@@ -189,7 +191,7 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
               value: bitrateValue,
               label: '${(bitrateValue / 1000000).round()}mbps',
               semanticLabel: 'Bitrate',
-              onChanged: !canCapture
+              onChanged: !canEdit
                   ? null
                   : (double value) {
                       final int newBitrate = value.round();
@@ -208,7 +210,7 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
         const SizedBox(height: 20),
         TpButton(
             label: _loading ? 'Verifying' : 'Save',
-            onPressed: !canCapture || _temporaryConfig == null || _loading
+            onPressed: !canEdit || _temporaryConfig == null
                 ? null
                 : () async {
                     if (_loading) return;
@@ -221,29 +223,28 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
                         context.read<NetworkSettingsController>();
 
                     try {
-                      await networkSettingsController.screenshareConfig
-                          .updateRecordingConfig(
-                              encoder: _temporaryConfig!.encoder,
-                              device: _temporaryConfig!.device,
-                              bitrate: _temporaryConfig!.bitrate,
-                              framerate: _temporaryConfig!.framerate,
-                              height: _temporaryConfig!.height);
+                      await networkSettingsController
+                          .updateRecordingConfig(_temporaryConfig!);
                     } on DartError catch (e) {
+                      // The check can outlast the page.
+                      if (!context.mounted) return;
                       setState(() {
                         _loading = false;
                       });
 
-                      if (context.mounted) {
-                        showErrorDialog(
-                            context, 'Error in Encoder Selection', e.message);
-                      }
+                      showErrorDialog(
+                          context, 'Error in Encoder Selection', e.message);
 
                       return;
                     }
 
-                    unawaited(
-                        networkSettingsController.saveScreenshareConfig());
+                    // The form fills an edit from this copy, so an old one
+                    // would undo this save with the next.
+                    final RecordingConfig? stored =
+                        await networkSettingsController.recordingConfig();
+                    if (!context.mounted) return;
                     setState(() {
+                      _recordingConfig = stored;
                       _temporaryConfig = null;
                       _loading = false;
                     });

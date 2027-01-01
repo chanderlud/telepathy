@@ -146,7 +146,7 @@ pub async fn start_manager(&mut self) {
 ```
 
 ```rust
-// internal.rs — all runtime-dependent ops share the bounded helper
+// All runtime-dependent operations share the bounded helper
 async fn await_runtime_applied(&self, operation: &CancellationToken) -> Result<()> {
     if self.inner.start_session.is_none() {
         return Err(ErrorKind::RuntimeNotReady.into());
@@ -166,7 +166,7 @@ async fn await_runtime_applied(&self, operation: &CancellationToken) -> Result<(
 }
 ```
 
-**Test coverage:** `try_start_session_waits_for_runtime_then_dials` in `rust/telepathy-core/tests/core_integration_test/runtime/readiness.rs` uses a `ManagerStartingGate` to hold the manager in setup, asserts `try_start_session` is Pending while the gate holds (proves it waits), then releases the gate and asserts completion within 5s (proves it proceeds once the runtime is applied). The CLI system test `test_start_manager_ack_precedes_active_event` in `system-tests/tests/test_scenarios.py` asserts the ack returns in under 1s and the Active event arrives strictly after.
+**Test coverage:** `try_start_session_waits_for_runtime_then_dials` in `rust/telepathy-core/tests/core_integration_test/runtime/readiness.rs` uses a `ManagerStartingGate` to hold the manager in setup, asserts `try_start_session` is Pending while the gate holds (proves it waits), then releases the gate and asserts completion within 5s (proves it proceeds once the runtime is applied). The CLI system test `test_start_manager_ack_precedes_active_event` in `system-tests/tests/sessions/test_connecting.py` asserts the ack returns in under 1s and the Active event arrives strictly after.
 
 ## Related
 

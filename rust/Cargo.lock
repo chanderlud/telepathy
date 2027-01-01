@@ -4558,6 +4558,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "iroh",
+ "iroh-dns",
  "iroh-relay",
  "jni 0.22.4",
  "kanal",
@@ -4566,6 +4567,7 @@ dependencies = [
  "noq-proto",
  "objc2",
  "objc2-foundation",
+ "reqwest",
  "ring",
  "rustls",
  "rustls-pure",
@@ -4584,6 +4586,7 @@ dependencies = [
  "url",
  "uuid",
  "wasmtimer",
+ "web-time",
  "widestring",
  "windows 0.101.0",
 ]

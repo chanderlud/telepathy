@@ -49,7 +49,8 @@ tags: [room-races, dial-scheduler, reconcile, backoff, generation-stamp, notify-
 
 ## Solution
 
-All changes in `rust/telepathy-core/src/internal/core.rs` and `internal/state.rs`.
+The scheduler is in `rust/telepathy-core/src/engine/runtime/room_dials/mod.rs` and the manager loop
+in `engine/runtime/manager/iteration/mod.rs`.
 
 **1. In-memory in-flight dial tracking.**
 
@@ -129,18 +130,17 @@ session.leave_room(room_generation);
 self.request_room_reconcile();
 ```
 
-`timeout(Duration::ZERO, notified())` is the load-bearing idiom: it drains a pending permit non-blockingly (the `Notified` future resolves immediately when a permit is latched) and is a no-op otherwise. The generation clear is conditional on an actual drain to avoid dropping a fresh reconcile that races between the two calls. (Source: `rust/telepathy-core/src/internal/core.rs:2314-2329`.)
+`timeout(Duration::ZERO, notified())` is the load-bearing idiom: it drains a pending permit non-blockingly (the `Notified` future resolves immediately when a permit is latched) and is a no-op otherwise. The generation clear is conditional on an actual drain to avoid dropping a fresh reconcile that races between the two calls.
 
 **6. Teardown idempotency: cancel room intent before any await.**
 
-`cleanup_room_controller` now calls `end_sessions.cancel()` as its very first action (helpers.rs:728), before any I/O teardown await. This prevents the room's per-peer task group from issuing stale `request_room_reconcile()` notifies — and from consuming queued `RoomMessage`s — during the teardown window. Combined with component 3 (`request_room_reconcile` fires from teardown), this converts teardown from a race-prone sequence (cancel-after-I/O) into an idempotent one (cancel-then-teardown).
+`cleanup_room_controller` now calls `end_sessions.cancel()` as its very first action, before any I/O teardown await. This prevents the room's per-peer task group from issuing stale `request_room_reconcile()` notifies — and from consuming queued `RoomMessage`s — during the teardown window. Combined with component 3 (`request_room_reconcile` fires from teardown), this converts teardown from a race-prone sequence (cancel-after-I/O) into an idempotent one (cancel-then-teardown).
 
 **7. Bounded backoff on both dial and re-arm.**
 
 ```rust
 const ROOM_DIAL_BACKOFF_BASE_MS: u64 = 100;
 const ROOM_DIAL_BACKOFF_MAX_MS: u64 = 30_000;
-const ROOM_DIAL_MAX_RETRIES: u32 = 10; // ~80s of active retrying before exhaustion
 ```
 
 `RoomDialScheduler::rearm()` applies the same backoff curve to per-session re-arm notifications: first re-arm per room generation fires immediately, subsequent ones throttle 100ms → 30s. The 1Hz churn drops to at most one negotiation per 30s steady-state, while mesh healing (the departing peer's own rejoin) is unaffected.
@@ -162,14 +162,14 @@ The `Acquire`/`Release` ordering on the generation counter is mandatory: `Releas
 - **For any cross-task signaling that must be conditional ("reconcile only if X is still true"), use a version-stamped Notify, not a bare Notify.** The version (generation, revision, epoch) is the consumer's discard predicate.
 - **Track in-flight dial tasks in memory, not just realized sessions.** Two dials for the same peer can both complete before either inserts a session; the resulting collision is a symptom, not a fix.
 - **Use one reconciler for one resource type.** Multiple ad-hoc "should I dial now?" checks in different code paths will drift apart. Routing every trigger through one function makes the policy explicit.
-- **Bound consecutive dial failures.** `ROOM_DIAL_MAX_RETRIES = 10` and the 30-second backoff cap bound the work for an unreachable peer. An admitted room leg clears the failure count. Dropping a connected leg schedules a reconnect backoff without consuming the failure budget. [Room dial retries count failed attempts](room-dial-success-resets-retries.md)
+- **Bound the rate of dials, not their number.** The 30-second backoff cap, a limit for each dial and a limit on dials at once bound the work for unreachable members. A retry limit left a member that joined late out of the room, because only one side dials. [A room member that joined late was never dialed](room-member-that-joins-late-is-never-dialed-2026-12-27.md) An admitted room leg clears the failure count, which sets the backoff. [Room dial retries count failed attempts](room-dial-success-resets-retries.md)
 - **Apply the same backoff curve to re-arm notifications as to dial launches.** Otherwise the re-arm path becomes a churn amplifier even when the dial path is bounded.
 - **For any Notify-driven select loop with a long-running branch, drain the Notify at branch exit.** `timeout(Duration::ZERO, notified())` drops a pending permit non-blockingly. Without this drain, a permit latched during the branch is consumed after exit, re-launching the branch against stale state. The generation-stamp on the produce side does not help when the permit's generation is still current.
 - **Cancel room task groups before any await in teardown.** `end_sessions.cancel()` runs as the first line of `cleanup_room_controller`, before I/O teardown. This prevents the room tasks from issuing stale reconciles or consuming queued messages during the teardown window.
 
 ### Test coverage
 
-**Race / integration (room/lifecycle.rs):**
+**Race / integration (room/members/dialing.rs):**
 - `concurrent_room_end_immediately_rejoins_without_direct_negotiation` — three peers tear down and rejoin concurrently; asserts no ghost direct prompts (`accept_probe.opened == 0`), no `CallEnded` states, exactly two Join events per peer pair.
 - `room_reconciles_a_missing_session_without_another_join` — a missing session is reconciled into existence without re-issuing `join_room`.
 - `room_reconcile_discards_stale_generation_after_teardown` — directly targets the generation-stamped Notify: a stale notify after teardown must not latch a direct call.
@@ -178,8 +178,8 @@ The `Acquire`/`Release` ordering on the generation counter is mandatory: `Releas
 - `six_peer_room_builds_the_canonical_mesh` — six-peer mesh converges to one canonical session per peer pair.
 - `reciprocal_room_joins_use_one_canonical_session_without_churn` — both sides `join_room` concurrently without churn.
 
-**Unit (core.rs `#[cfg(test)] mod tests`):**
-- `stops_redialing_a_peer_after_the_retry_bound` — `RoomDialScheduler` halts after `ROOM_DIAL_MAX_RETRIES` failed attempts.
+**Unit (`engine/runtime/room_dials/tests.rs`):**
+- `an_absent_member_is_dialed_at_the_longest_backoff_until_it_comes` — `RoomDialScheduler` keeps dialing a member that is not there yet.
 - `throttles_session_rearms_with_backoff_per_room_generation` — `rearm()` gate throttles per-generation re-arms at 100ms → 30s and resets on generation change.
 
 **System test (system-tests/scenarios/call_timeout_then_room_join.yaml):** extended to assert the dialer's `accept_call_canceled` event precedes the subsequent room join, covering the timeout-then-rejoin path end-to-end.

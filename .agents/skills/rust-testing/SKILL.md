@@ -31,13 +31,13 @@ Add `--stress-count 10` to that command after changing sessions, calls, rooms, n
 
 ## Where tests go
 
-Unit tests go in the file's single `#[cfg(test)] mod tests`, which is its last item. Add to that module instead of starting a second one. If a test needs another condition, put a `#[cfg]` on the test. If the whole module needs one, write it as a separate attribute below `#[cfg(test)]`, because Clippy's item order lint does not recognize `#[cfg(all(test, ...))]`.
+[The layout rule](../../rules/code-layout.md) says which tests are integration tests and when unit tests get files of their own. Prefer an integration test. A Rust file has one `#[cfg(test)] mod tests`, as its last item: `mod tests;` with the tests in `tests.rs` or a `tests/` folder, or an inline module for a few short tests. If a test needs another condition, put a `#[cfg]` on the test. If the whole module needs one, write it as a separate attribute below `#[cfg(test)]`, because Clippy's item order lint does not recognize `#[cfg(all(test, ...))]`.
 
 Each crate has one integration binary with modules under `tests/<binary>/`: `core_integration_test`, `audio_integration_test` and `cli_integration_test`.
 
-- Core modules are grouped by area, so filters look like `call::` or `room::join_races::`. Add a test to the module for the behavior it asserts. Keep a finding ID such as `race_audit_session_` in the test name, not the file name. The finding's mechanism and fix stay in `docs/findings/`, and [the comment rules](../../rules/comments.md) say what the test itself may explain.
-- `common` holds the shared core harness. The CLI tests share a process harness in `harness.rs`.
-- `scripted_peer` is a helper that speaks the session control protocol directly, for tests that need exact control over what a peer sends or when it reads. Update its mirrored messages whenever `ProtocolMessage` or the session ALPN changes.
+- Core modules are grouped by area, so filters look like `call::` or `room::members::`. Add a test to the module for the behavior it asserts. Keep a finding ID such as `race_audit_session_` in the test name, not the file name. The finding's mechanism and fix stay in `docs/findings/`, and [the comment rules](../../rules/comments.md) say what the test itself may explain.
+- `harness` holds what the core tests share: the relay, the started client, the recording frontend and the audio hosts. A fixture for one group of tests is in the `mod.rs` of its folder. The CLI tests share a process harness in `harness.rs`, and the audio tests their devices in `doubles`.
+- `harness::scripted_peer` speaks the session control protocol directly, for tests that need exact control over what a peer sends or when it reads. Update its mirrored messages whenever `ProtocolMessage` or the session ALPN changes.
 
 ## Misleading results
 

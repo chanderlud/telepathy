@@ -42,7 +42,7 @@ ran them as root, and their service images were chosen by tag.
   `run_build_tool` now runs a copy of `build_tool` with its committed lockfile. The copy
   finds the scripts through `CARGOKIT_DIR`, which the Android linker wrapper needs.
 - Pin third-party actions to a commit with a version comment. Dependabot updates them
-  and `.github/scripts/test_action_pins.py` rejects a tag.
+  and `.github/scripts/tests/test_action_pins.py` rejects a tag.
 - Install Python packages from `system-tests/requirements.txt` with `--require-hashes`. Keep
   one lock, because pip checks every package once any entry has a hash.
 - Pin service images by the multi-architecture index digest.

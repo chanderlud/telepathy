@@ -1,10 +1,9 @@
 //! See docs/findings/2026-12-01-core-race-hunt/manager_dials.md
 
-use crate::common::{
-    CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE, ManagerLifecycle, build_client_with,
+use crate::harness::{
+    CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE, Gate, ManagerLifecycle, build_client_with,
     init_test_tracing, observe, shared_relay_map,
 };
-use crate::signals::Gate;
 use iroh::{PublicKey, RelayMap, SecretKey};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,7 +14,7 @@ use tokio::task::JoinHandle;
 use tokio::time::sleep;
 
 type Host = MockAudioHost<MockAudioInput, MockAudioOutput>;
-type RecordingHandle = crate::common::RecordingTelepathyHandle<Host>;
+type RecordingHandle = crate::harness::RecordingTelepathyHandle<Host>;
 
 async fn build_gated_client(
     relay_map: &RelayMap,

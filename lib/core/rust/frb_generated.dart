@@ -7,7 +7,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'flutter.dart';
 import 'flutter/logging.dart';
-import 'flutter/utils.dart';
+import 'flutter/peer_ids.dart';
 import 'frb_generated.dart';
 import 'frb_generated.io.dart'
     if (dart.library.js_interop) 'frb_generated.web.dart';
@@ -15,7 +15,14 @@ import 'lib.dart';
 import 'overlay.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'player.dart';
-import 'types.dart';
+import 'types/chat.dart';
+import 'types/codec.dart';
+import 'types/contact.dart';
+import 'types/error.dart';
+import 'types/event.dart';
+import 'types/network.dart';
+import 'types/screenshare.dart';
+import 'types/video.dart';
 
 /// Main entrypoint of the Rust API
 class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
@@ -74,7 +81,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 405398261;
+  int get rustContentHash => 107220914;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -86,47 +93,50 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
 }
 
 abstract class RustLibApi extends BaseApi {
-  Future<Capabilities> crateTypesCapabilitiesDefault();
+  Future<Capabilities> crateTypesScreenshareCapabilitiesDefault();
 
-  List<String> crateTypesCapabilitiesDevices({required Capabilities that});
+  List<String> crateTypesScreenshareCapabilitiesDevices(
+      {required Capabilities that});
 
-  List<String> crateTypesCapabilitiesEncoders({required Capabilities that});
+  List<String> crateTypesScreenshareCapabilitiesEncoders(
+      {required Capabilities that});
 
-  List<(String, Uint8List)> crateTypesChatMessageAttachments(
+  List<(String, Uint8List)> crateTypesChatChatMessageAttachments(
       {required ChatMessage that});
 
-  String crateTypesChatMessageAutoAccessorGetText({required ChatMessage that});
+  String crateTypesChatChatMessageAutoAccessorGetText(
+      {required ChatMessage that});
 
-  void crateTypesChatMessageAutoAccessorSetText(
+  void crateTypesChatChatMessageAutoAccessorSetText(
       {required ChatMessage that, required String text});
 
-  void crateTypesChatMessageClearAttachments({required ChatMessage that});
+  void crateTypesChatChatMessageClearAttachments({required ChatMessage that});
 
-  String crateTypesChatMessageTime({required ChatMessage that});
+  String crateTypesChatChatMessageTime({required ChatMessage that});
 
-  Contact crateTypesContactFromParts(
+  Contact crateTypesContactContactFromParts(
       {required String id,
       required String nickname,
       required String peerId,
       required double outputVolume});
 
-  String crateTypesContactId({required Contact that});
+  String crateTypesContactContactId({required Contact that});
 
-  Contact crateTypesContactNew(
+  Contact crateTypesContactContactNew(
       {required String nickname, required String peerId});
 
-  String crateTypesContactNickname({required Contact that});
+  String crateTypesContactContactNickname({required Contact that});
 
-  double crateTypesContactOutputVolume({required Contact that});
+  double crateTypesContactContactOutputVolume({required Contact that});
 
-  String crateTypesContactPeerId({required Contact that});
+  String crateTypesContactContactPeerId({required Contact that});
 
-  Contact crateTypesContactPubClone({required Contact that});
+  Contact crateTypesContactContactPubClone({required Contact that});
 
-  void crateTypesContactSetNickname(
+  void crateTypesContactContactSetNickname(
       {required Contact that, required String nickname});
 
-  void crateTypesContactSetOutputVolume(
+  void crateTypesContactContactSetOutputVolume(
       {required Contact that, required double decibel});
 
   void cratePlayerFlutterSoundHandleCancel({required FlutterSoundHandle that});
@@ -172,31 +182,37 @@ abstract class RustLibApi extends BaseApi {
   Future<void> crateFlutterPreparedIdentitySwitchCommit(
       {required PreparedIdentitySwitch that});
 
-  int crateTypesRecordingConfigBitrate({required RecordingConfig that});
+  int crateTypesScreenshareRecordingConfigBitrate(
+      {required RecordingConfig that});
 
-  String crateTypesRecordingConfigDevice({required RecordingConfig that});
+  String crateTypesScreenshareRecordingConfigDevice(
+      {required RecordingConfig that});
 
-  String crateTypesRecordingConfigEncoder({required RecordingConfig that});
+  String crateTypesScreenshareRecordingConfigEncoder(
+      {required RecordingConfig that});
 
-  int crateTypesRecordingConfigFramerate({required RecordingConfig that});
+  int crateTypesScreenshareRecordingConfigFramerate(
+      {required RecordingConfig that});
 
-  int? crateTypesRecordingConfigHeight({required RecordingConfig that});
+  int? crateTypesScreenshareRecordingConfigHeight(
+      {required RecordingConfig that});
 
-  Future<Capabilities> crateTypesScreenshareConfigCapabilities(
+  Future<Capabilities> crateTypesScreenshareScreenshareConfigCapabilities(
       {required ScreenshareConfig that});
 
-  Future<ScreenshareConfig> crateTypesScreenshareConfigDefault();
+  Future<ScreenshareConfig> crateTypesScreenshareScreenshareConfigDefault();
 
-  Future<ScreenshareConfig> crateTypesScreenshareConfigNew(
+  Future<ScreenshareConfig> crateTypesScreenshareScreenshareConfigNew(
       {required List<int> buffer});
 
-  Future<RecordingConfig?> crateTypesScreenshareConfigRecordingConfig(
+  Future<RecordingConfig?>
+      crateTypesScreenshareScreenshareConfigRecordingConfig(
+          {required ScreenshareConfig that});
+
+  Uint8List crateTypesScreenshareScreenshareConfigToBytes(
       {required ScreenshareConfig that});
 
-  Uint8List crateTypesScreenshareConfigToBytes(
-      {required ScreenshareConfig that});
-
-  Future<void> crateTypesScreenshareConfigUpdateRecordingConfig(
+  Future<void> crateTypesScreenshareScreenshareConfigUpdateRecordingConfig(
       {required ScreenshareConfig that,
       required String encoder,
       required String device,
@@ -353,30 +369,30 @@ abstract class RustLibApi extends BaseApi {
   void crateFlutterTelepathyUpdateContact(
       {required Telepathy that, required Contact contact});
 
-  Future<CodecConfig> crateTypesCodecConfigDefault();
+  Future<CodecConfig> crateTypesCodecCodecConfigDefault();
 
   Stream<String> crateFlutterLoggingCreateLogStream();
 
-  (String, Uint8List) crateFlutterUtilsGenerateKeys();
+  (String, Uint8List) crateFlutterPeerIdsGenerateKeys();
 
-  bool crateTypesIsAllowedServerUrl({required String url});
+  bool crateTypesNetworkIsAllowedServerUrl({required String url});
 
   Future<Uint8List> cratePlayerLoadRingtone({required String path});
 
   void crateFlutterLoggingLogFrontend(
       {required FrontendLogLevel level, required String message});
 
-  Future<NetworkSettings> crateTypesNetworkSettingsDefault();
+  Future<NetworkSettings> crateTypesNetworkNetworkSettingsDefault();
 
-  String crateFlutterUtilsPeerIdFromKey({required List<int> key});
+  String crateFlutterPeerIdsPeerIdFromKey({required List<int> key});
 
-  String crateFlutterUtilsRoomHash({required List<String> peers});
+  String crateFlutterPeerIdsRoomHash({required List<String> peers});
 
   void crateFlutterLoggingRustSetUp();
 
-  Future<Statistics> crateTypesStatisticsDefault();
+  Future<Statistics> crateTypesEventStatisticsDefault();
 
-  bool crateFlutterUtilsValidatePeerId({required String peerId});
+  bool crateFlutterPeerIdsValidatePeerId({required String peerId});
 
   RustArcIncrementStrongCountFnType get rust_arc_increment_strong_count_ArcHost;
 
@@ -483,7 +499,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   });
 
   @override
-  Future<Capabilities> crateTypesCapabilitiesDefault() {
+  Future<Capabilities> crateTypesScreenshareCapabilitiesDefault() {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -495,20 +511,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCapabilities,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesCapabilitiesDefaultConstMeta,
+      constMeta: kCrateTypesScreenshareCapabilitiesDefaultConstMeta,
       argValues: [],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesCapabilitiesDefaultConstMeta =>
+  TaskConstMeta get kCrateTypesScreenshareCapabilitiesDefaultConstMeta =>
       const TaskConstMeta(
         debugName: 'Capabilities_default',
         argNames: [],
       );
 
   @override
-  List<String> crateTypesCapabilitiesDevices({required Capabilities that}) {
+  List<String> crateTypesScreenshareCapabilitiesDevices(
+      {required Capabilities that}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -520,20 +537,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_list_String,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesCapabilitiesDevicesConstMeta,
+      constMeta: kCrateTypesScreenshareCapabilitiesDevicesConstMeta,
       argValues: [that],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesCapabilitiesDevicesConstMeta =>
+  TaskConstMeta get kCrateTypesScreenshareCapabilitiesDevicesConstMeta =>
       const TaskConstMeta(
         debugName: 'Capabilities_devices',
         argNames: ['that'],
       );
 
   @override
-  List<String> crateTypesCapabilitiesEncoders({required Capabilities that}) {
+  List<String> crateTypesScreenshareCapabilitiesEncoders(
+      {required Capabilities that}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -545,20 +563,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_list_String,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesCapabilitiesEncodersConstMeta,
+      constMeta: kCrateTypesScreenshareCapabilitiesEncodersConstMeta,
       argValues: [that],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesCapabilitiesEncodersConstMeta =>
+  TaskConstMeta get kCrateTypesScreenshareCapabilitiesEncodersConstMeta =>
       const TaskConstMeta(
         debugName: 'Capabilities_encoders',
         argNames: ['that'],
       );
 
   @override
-  List<(String, Uint8List)> crateTypesChatMessageAttachments(
+  List<(String, Uint8List)> crateTypesChatChatMessageAttachments(
       {required ChatMessage that}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
@@ -571,20 +589,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_list_record_string_list_prim_u_8_strict,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesChatMessageAttachmentsConstMeta,
+      constMeta: kCrateTypesChatChatMessageAttachmentsConstMeta,
       argValues: [that],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesChatMessageAttachmentsConstMeta =>
+  TaskConstMeta get kCrateTypesChatChatMessageAttachmentsConstMeta =>
       const TaskConstMeta(
         debugName: 'ChatMessage_attachments',
         argNames: ['that'],
       );
 
   @override
-  String crateTypesChatMessageAutoAccessorGetText({required ChatMessage that}) {
+  String crateTypesChatChatMessageAutoAccessorGetText(
+      {required ChatMessage that}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -596,20 +615,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_String,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesChatMessageAutoAccessorGetTextConstMeta,
+      constMeta: kCrateTypesChatChatMessageAutoAccessorGetTextConstMeta,
       argValues: [that],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesChatMessageAutoAccessorGetTextConstMeta =>
+  TaskConstMeta get kCrateTypesChatChatMessageAutoAccessorGetTextConstMeta =>
       const TaskConstMeta(
         debugName: 'ChatMessage_auto_accessor_get_text',
         argNames: ['that'],
       );
 
   @override
-  void crateTypesChatMessageAutoAccessorSetText(
+  void crateTypesChatChatMessageAutoAccessorSetText(
       {required ChatMessage that, required String text}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
@@ -623,20 +642,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_unit,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesChatMessageAutoAccessorSetTextConstMeta,
+      constMeta: kCrateTypesChatChatMessageAutoAccessorSetTextConstMeta,
       argValues: [that, text],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesChatMessageAutoAccessorSetTextConstMeta =>
+  TaskConstMeta get kCrateTypesChatChatMessageAutoAccessorSetTextConstMeta =>
       const TaskConstMeta(
         debugName: 'ChatMessage_auto_accessor_set_text',
         argNames: ['that', 'text'],
       );
 
   @override
-  void crateTypesChatMessageClearAttachments({required ChatMessage that}) {
+  void crateTypesChatChatMessageClearAttachments({required ChatMessage that}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -648,20 +667,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_unit,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesChatMessageClearAttachmentsConstMeta,
+      constMeta: kCrateTypesChatChatMessageClearAttachmentsConstMeta,
       argValues: [that],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesChatMessageClearAttachmentsConstMeta =>
+  TaskConstMeta get kCrateTypesChatChatMessageClearAttachmentsConstMeta =>
       const TaskConstMeta(
         debugName: 'ChatMessage_clear_attachments',
         argNames: ['that'],
       );
 
   @override
-  String crateTypesChatMessageTime({required ChatMessage that}) {
+  String crateTypesChatChatMessageTime({required ChatMessage that}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -673,19 +692,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_String,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesChatMessageTimeConstMeta,
+      constMeta: kCrateTypesChatChatMessageTimeConstMeta,
       argValues: [that],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesChatMessageTimeConstMeta => const TaskConstMeta(
+  TaskConstMeta get kCrateTypesChatChatMessageTimeConstMeta =>
+      const TaskConstMeta(
         debugName: 'ChatMessage_time',
         argNames: ['that'],
       );
 
   @override
-  Contact crateTypesContactFromParts(
+  Contact crateTypesContactContactFromParts(
       {required String id,
       required String nickname,
       required String peerId,
@@ -704,19 +724,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerContact,
         decodeErrorData: sse_decode_dart_error,
       ),
-      constMeta: kCrateTypesContactFromPartsConstMeta,
+      constMeta: kCrateTypesContactContactFromPartsConstMeta,
       argValues: [id, nickname, peerId, outputVolume],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesContactFromPartsConstMeta => const TaskConstMeta(
+  TaskConstMeta get kCrateTypesContactContactFromPartsConstMeta =>
+      const TaskConstMeta(
         debugName: 'Contact_from_parts',
         argNames: ['id', 'nickname', 'peerId', 'outputVolume'],
       );
 
   @override
-  String crateTypesContactId({required Contact that}) {
+  String crateTypesContactContactId({required Contact that}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -728,19 +749,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_String,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesContactIdConstMeta,
+      constMeta: kCrateTypesContactContactIdConstMeta,
       argValues: [that],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesContactIdConstMeta => const TaskConstMeta(
+  TaskConstMeta get kCrateTypesContactContactIdConstMeta => const TaskConstMeta(
         debugName: 'Contact_id',
         argNames: ['that'],
       );
 
   @override
-  Contact crateTypesContactNew(
+  Contact crateTypesContactContactNew(
       {required String nickname, required String peerId}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
@@ -754,19 +775,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerContact,
         decodeErrorData: sse_decode_dart_error,
       ),
-      constMeta: kCrateTypesContactNewConstMeta,
+      constMeta: kCrateTypesContactContactNewConstMeta,
       argValues: [nickname, peerId],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesContactNewConstMeta => const TaskConstMeta(
+  TaskConstMeta get kCrateTypesContactContactNewConstMeta =>
+      const TaskConstMeta(
         debugName: 'Contact_new',
         argNames: ['nickname', 'peerId'],
       );
 
   @override
-  String crateTypesContactNickname({required Contact that}) {
+  String crateTypesContactContactNickname({required Contact that}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -778,19 +800,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_String,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesContactNicknameConstMeta,
+      constMeta: kCrateTypesContactContactNicknameConstMeta,
       argValues: [that],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesContactNicknameConstMeta => const TaskConstMeta(
+  TaskConstMeta get kCrateTypesContactContactNicknameConstMeta =>
+      const TaskConstMeta(
         debugName: 'Contact_nickname',
         argNames: ['that'],
       );
 
   @override
-  double crateTypesContactOutputVolume({required Contact that}) {
+  double crateTypesContactContactOutputVolume({required Contact that}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -802,20 +825,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_f_32,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesContactOutputVolumeConstMeta,
+      constMeta: kCrateTypesContactContactOutputVolumeConstMeta,
       argValues: [that],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesContactOutputVolumeConstMeta =>
+  TaskConstMeta get kCrateTypesContactContactOutputVolumeConstMeta =>
       const TaskConstMeta(
         debugName: 'Contact_output_volume',
         argNames: ['that'],
       );
 
   @override
-  String crateTypesContactPeerId({required Contact that}) {
+  String crateTypesContactContactPeerId({required Contact that}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -827,19 +850,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_String,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesContactPeerIdConstMeta,
+      constMeta: kCrateTypesContactContactPeerIdConstMeta,
       argValues: [that],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesContactPeerIdConstMeta => const TaskConstMeta(
+  TaskConstMeta get kCrateTypesContactContactPeerIdConstMeta =>
+      const TaskConstMeta(
         debugName: 'Contact_peer_id',
         argNames: ['that'],
       );
 
   @override
-  Contact crateTypesContactPubClone({required Contact that}) {
+  Contact crateTypesContactContactPubClone({required Contact that}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -852,19 +876,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerContact,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesContactPubCloneConstMeta,
+      constMeta: kCrateTypesContactContactPubCloneConstMeta,
       argValues: [that],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesContactPubCloneConstMeta => const TaskConstMeta(
+  TaskConstMeta get kCrateTypesContactContactPubCloneConstMeta =>
+      const TaskConstMeta(
         debugName: 'Contact_pub_clone',
         argNames: ['that'],
       );
 
   @override
-  void crateTypesContactSetNickname(
+  void crateTypesContactContactSetNickname(
       {required Contact that, required String nickname}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
@@ -878,20 +903,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_unit,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesContactSetNicknameConstMeta,
+      constMeta: kCrateTypesContactContactSetNicknameConstMeta,
       argValues: [that, nickname],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesContactSetNicknameConstMeta =>
+  TaskConstMeta get kCrateTypesContactContactSetNicknameConstMeta =>
       const TaskConstMeta(
         debugName: 'Contact_set_nickname',
         argNames: ['that', 'nickname'],
       );
 
   @override
-  void crateTypesContactSetOutputVolume(
+  void crateTypesContactContactSetOutputVolume(
       {required Contact that, required double decibel}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
@@ -905,13 +930,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_unit,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesContactSetOutputVolumeConstMeta,
+      constMeta: kCrateTypesContactContactSetOutputVolumeConstMeta,
       argValues: [that, decibel],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesContactSetOutputVolumeConstMeta =>
+  TaskConstMeta get kCrateTypesContactContactSetOutputVolumeConstMeta =>
       const TaskConstMeta(
         debugName: 'Contact_set_output_volume',
         argNames: ['that', 'decibel'],
@@ -1296,7 +1321,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  int crateTypesRecordingConfigBitrate({required RecordingConfig that}) {
+  int crateTypesScreenshareRecordingConfigBitrate(
+      {required RecordingConfig that}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -1308,20 +1334,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_u_32,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesRecordingConfigBitrateConstMeta,
+      constMeta: kCrateTypesScreenshareRecordingConfigBitrateConstMeta,
       argValues: [that],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesRecordingConfigBitrateConstMeta =>
+  TaskConstMeta get kCrateTypesScreenshareRecordingConfigBitrateConstMeta =>
       const TaskConstMeta(
         debugName: 'RecordingConfig_bitrate',
         argNames: ['that'],
       );
 
   @override
-  String crateTypesRecordingConfigDevice({required RecordingConfig that}) {
+  String crateTypesScreenshareRecordingConfigDevice(
+      {required RecordingConfig that}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -1333,20 +1360,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_String,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesRecordingConfigDeviceConstMeta,
+      constMeta: kCrateTypesScreenshareRecordingConfigDeviceConstMeta,
       argValues: [that],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesRecordingConfigDeviceConstMeta =>
+  TaskConstMeta get kCrateTypesScreenshareRecordingConfigDeviceConstMeta =>
       const TaskConstMeta(
         debugName: 'RecordingConfig_device',
         argNames: ['that'],
       );
 
   @override
-  String crateTypesRecordingConfigEncoder({required RecordingConfig that}) {
+  String crateTypesScreenshareRecordingConfigEncoder(
+      {required RecordingConfig that}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -1358,20 +1386,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_String,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesRecordingConfigEncoderConstMeta,
+      constMeta: kCrateTypesScreenshareRecordingConfigEncoderConstMeta,
       argValues: [that],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesRecordingConfigEncoderConstMeta =>
+  TaskConstMeta get kCrateTypesScreenshareRecordingConfigEncoderConstMeta =>
       const TaskConstMeta(
         debugName: 'RecordingConfig_encoder',
         argNames: ['that'],
       );
 
   @override
-  int crateTypesRecordingConfigFramerate({required RecordingConfig that}) {
+  int crateTypesScreenshareRecordingConfigFramerate(
+      {required RecordingConfig that}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -1383,20 +1412,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_u_32,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesRecordingConfigFramerateConstMeta,
+      constMeta: kCrateTypesScreenshareRecordingConfigFramerateConstMeta,
       argValues: [that],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesRecordingConfigFramerateConstMeta =>
+  TaskConstMeta get kCrateTypesScreenshareRecordingConfigFramerateConstMeta =>
       const TaskConstMeta(
         debugName: 'RecordingConfig_framerate',
         argNames: ['that'],
       );
 
   @override
-  int? crateTypesRecordingConfigHeight({required RecordingConfig that}) {
+  int? crateTypesScreenshareRecordingConfigHeight(
+      {required RecordingConfig that}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -1408,20 +1438,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_opt_box_autoadd_u_32,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesRecordingConfigHeightConstMeta,
+      constMeta: kCrateTypesScreenshareRecordingConfigHeightConstMeta,
       argValues: [that],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesRecordingConfigHeightConstMeta =>
+  TaskConstMeta get kCrateTypesScreenshareRecordingConfigHeightConstMeta =>
       const TaskConstMeta(
         debugName: 'RecordingConfig_height',
         argNames: ['that'],
       );
 
   @override
-  Future<Capabilities> crateTypesScreenshareConfigCapabilities(
+  Future<Capabilities> crateTypesScreenshareScreenshareConfigCapabilities(
       {required ScreenshareConfig that}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
@@ -1436,20 +1466,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCapabilities,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesScreenshareConfigCapabilitiesConstMeta,
+      constMeta: kCrateTypesScreenshareScreenshareConfigCapabilitiesConstMeta,
       argValues: [that],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesScreenshareConfigCapabilitiesConstMeta =>
-      const TaskConstMeta(
-        debugName: 'ScreenshareConfig_capabilities',
-        argNames: ['that'],
-      );
+  TaskConstMeta
+      get kCrateTypesScreenshareScreenshareConfigCapabilitiesConstMeta =>
+          const TaskConstMeta(
+            debugName: 'ScreenshareConfig_capabilities',
+            argNames: ['that'],
+          );
 
   @override
-  Future<ScreenshareConfig> crateTypesScreenshareConfigDefault() {
+  Future<ScreenshareConfig> crateTypesScreenshareScreenshareConfigDefault() {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -1461,20 +1492,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerScreenshareConfig,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesScreenshareConfigDefaultConstMeta,
+      constMeta: kCrateTypesScreenshareScreenshareConfigDefaultConstMeta,
       argValues: [],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesScreenshareConfigDefaultConstMeta =>
+  TaskConstMeta get kCrateTypesScreenshareScreenshareConfigDefaultConstMeta =>
       const TaskConstMeta(
         debugName: 'ScreenshareConfig_default',
         argNames: [],
       );
 
   @override
-  Future<ScreenshareConfig> crateTypesScreenshareConfigNew(
+  Future<ScreenshareConfig> crateTypesScreenshareScreenshareConfigNew(
       {required List<int> buffer}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
@@ -1488,21 +1519,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerScreenshareConfig,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesScreenshareConfigNewConstMeta,
+      constMeta: kCrateTypesScreenshareScreenshareConfigNewConstMeta,
       argValues: [buffer],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesScreenshareConfigNewConstMeta =>
+  TaskConstMeta get kCrateTypesScreenshareScreenshareConfigNewConstMeta =>
       const TaskConstMeta(
         debugName: 'ScreenshareConfig_new',
         argNames: ['buffer'],
       );
 
   @override
-  Future<RecordingConfig?> crateTypesScreenshareConfigRecordingConfig(
-      {required ScreenshareConfig that}) {
+  Future<RecordingConfig?>
+      crateTypesScreenshareScreenshareConfigRecordingConfig(
+          {required ScreenshareConfig that}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -1516,20 +1548,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             sse_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerRecordingConfig,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesScreenshareConfigRecordingConfigConstMeta,
+      constMeta:
+          kCrateTypesScreenshareScreenshareConfigRecordingConfigConstMeta,
       argValues: [that],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesScreenshareConfigRecordingConfigConstMeta =>
-      const TaskConstMeta(
-        debugName: 'ScreenshareConfig_recording_config',
-        argNames: ['that'],
-      );
+  TaskConstMeta
+      get kCrateTypesScreenshareScreenshareConfigRecordingConfigConstMeta =>
+          const TaskConstMeta(
+            debugName: 'ScreenshareConfig_recording_config',
+            argNames: ['that'],
+          );
 
   @override
-  Uint8List crateTypesScreenshareConfigToBytes(
+  Uint8List crateTypesScreenshareScreenshareConfigToBytes(
       {required ScreenshareConfig that}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
@@ -1542,20 +1576,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_list_prim_u_8_strict,
         decodeErrorData: sse_decode_dart_error,
       ),
-      constMeta: kCrateTypesScreenshareConfigToBytesConstMeta,
+      constMeta: kCrateTypesScreenshareScreenshareConfigToBytesConstMeta,
       argValues: [that],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesScreenshareConfigToBytesConstMeta =>
+  TaskConstMeta get kCrateTypesScreenshareScreenshareConfigToBytesConstMeta =>
       const TaskConstMeta(
         debugName: 'ScreenshareConfig_to_bytes',
         argNames: ['that'],
       );
 
   @override
-  Future<void> crateTypesScreenshareConfigUpdateRecordingConfig(
+  Future<void> crateTypesScreenshareScreenshareConfigUpdateRecordingConfig(
       {required ScreenshareConfig that,
       required String encoder,
       required String device,
@@ -1579,14 +1613,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_unit,
         decodeErrorData: sse_decode_dart_error,
       ),
-      constMeta: kCrateTypesScreenshareConfigUpdateRecordingConfigConstMeta,
+      constMeta:
+          kCrateTypesScreenshareScreenshareConfigUpdateRecordingConfigConstMeta,
       argValues: [that, encoder, device, bitrate, framerate, height],
       apiImpl: this,
     ));
   }
 
   TaskConstMeta
-      get kCrateTypesScreenshareConfigUpdateRecordingConfigConstMeta =>
+      get kCrateTypesScreenshareScreenshareConfigUpdateRecordingConfigConstMeta =>
           const TaskConstMeta(
             debugName: 'ScreenshareConfig_update_recording_config',
             argNames: [
@@ -2910,7 +2945,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<CodecConfig> crateTypesCodecConfigDefault() {
+  Future<CodecConfig> crateTypesCodecCodecConfigDefault() {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -2921,13 +2956,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_codec_config,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesCodecConfigDefaultConstMeta,
+      constMeta: kCrateTypesCodecCodecConfigDefaultConstMeta,
       argValues: [],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesCodecConfigDefaultConstMeta =>
+  TaskConstMeta get kCrateTypesCodecCodecConfigDefaultConstMeta =>
       const TaskConstMeta(
         debugName: 'codec_config_default',
         argNames: [],
@@ -2960,7 +2995,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  (String, Uint8List) crateFlutterUtilsGenerateKeys() {
+  (String, Uint8List) crateFlutterPeerIdsGenerateKeys() {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -2970,20 +3005,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_record_string_list_prim_u_8_strict,
         decodeErrorData: null,
       ),
-      constMeta: kCrateFlutterUtilsGenerateKeysConstMeta,
+      constMeta: kCrateFlutterPeerIdsGenerateKeysConstMeta,
       argValues: [],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateFlutterUtilsGenerateKeysConstMeta =>
+  TaskConstMeta get kCrateFlutterPeerIdsGenerateKeysConstMeta =>
       const TaskConstMeta(
         debugName: 'generate_keys',
         argNames: [],
       );
 
   @override
-  bool crateTypesIsAllowedServerUrl({required String url}) {
+  bool crateTypesNetworkIsAllowedServerUrl({required String url}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -2994,13 +3029,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_bool,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesIsAllowedServerUrlConstMeta,
+      constMeta: kCrateTypesNetworkIsAllowedServerUrlConstMeta,
       argValues: [url],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesIsAllowedServerUrlConstMeta =>
+  TaskConstMeta get kCrateTypesNetworkIsAllowedServerUrlConstMeta =>
       const TaskConstMeta(
         debugName: 'is_allowed_server_url',
         argNames: ['url'],
@@ -3057,7 +3092,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<NetworkSettings> crateTypesNetworkSettingsDefault() {
+  Future<NetworkSettings> crateTypesNetworkNetworkSettingsDefault() {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -3068,20 +3103,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_network_settings,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesNetworkSettingsDefaultConstMeta,
+      constMeta: kCrateTypesNetworkNetworkSettingsDefaultConstMeta,
       argValues: [],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesNetworkSettingsDefaultConstMeta =>
+  TaskConstMeta get kCrateTypesNetworkNetworkSettingsDefaultConstMeta =>
       const TaskConstMeta(
         debugName: 'network_settings_default',
         argNames: [],
       );
 
   @override
-  String crateFlutterUtilsPeerIdFromKey({required List<int> key}) {
+  String crateFlutterPeerIdsPeerIdFromKey({required List<int> key}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -3092,20 +3127,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_String,
         decodeErrorData: sse_decode_dart_error,
       ),
-      constMeta: kCrateFlutterUtilsPeerIdFromKeyConstMeta,
+      constMeta: kCrateFlutterPeerIdsPeerIdFromKeyConstMeta,
       argValues: [key],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateFlutterUtilsPeerIdFromKeyConstMeta =>
+  TaskConstMeta get kCrateFlutterPeerIdsPeerIdFromKeyConstMeta =>
       const TaskConstMeta(
         debugName: 'peer_id_from_key',
         argNames: ['key'],
       );
 
   @override
-  String crateFlutterUtilsRoomHash({required List<String> peers}) {
+  String crateFlutterPeerIdsRoomHash({required List<String> peers}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -3116,13 +3151,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_String,
         decodeErrorData: sse_decode_dart_error,
       ),
-      constMeta: kCrateFlutterUtilsRoomHashConstMeta,
+      constMeta: kCrateFlutterPeerIdsRoomHashConstMeta,
       argValues: [peers],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateFlutterUtilsRoomHashConstMeta => const TaskConstMeta(
+  TaskConstMeta get kCrateFlutterPeerIdsRoomHashConstMeta =>
+      const TaskConstMeta(
         debugName: 'room_hash',
         argNames: ['peers'],
       );
@@ -3151,7 +3187,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<Statistics> crateTypesStatisticsDefault() {
+  Future<Statistics> crateTypesEventStatisticsDefault() {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -3162,20 +3198,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_statistics,
         decodeErrorData: null,
       ),
-      constMeta: kCrateTypesStatisticsDefaultConstMeta,
+      constMeta: kCrateTypesEventStatisticsDefaultConstMeta,
       argValues: [],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateTypesStatisticsDefaultConstMeta =>
+  TaskConstMeta get kCrateTypesEventStatisticsDefaultConstMeta =>
       const TaskConstMeta(
         debugName: 'statistics_default',
         argNames: [],
       );
 
   @override
-  bool crateFlutterUtilsValidatePeerId({required String peerId}) {
+  bool crateFlutterPeerIdsValidatePeerId({required String peerId}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -3186,13 +3222,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeSuccessData: sse_decode_bool,
         decodeErrorData: null,
       ),
-      constMeta: kCrateFlutterUtilsValidatePeerIdConstMeta,
+      constMeta: kCrateFlutterPeerIdsValidatePeerIdConstMeta,
       argValues: [peerId],
       apiImpl: this,
     ));
   }
 
-  TaskConstMeta get kCrateFlutterUtilsValidatePeerIdConstMeta =>
+  TaskConstMeta get kCrateFlutterPeerIdsValidatePeerIdConstMeta =>
       const TaskConstMeta(
         debugName: 'validate_peer_id',
         argNames: ['peerId'],
@@ -6474,12 +6510,13 @@ class CapabilitiesImpl extends RustOpaque implements Capabilities {
         RustLib.instance.api.rust_arc_decrement_strong_count_CapabilitiesPtr,
   );
 
-  List<String> devices() => RustLib.instance.api.crateTypesCapabilitiesDevices(
+  List<String> devices() =>
+      RustLib.instance.api.crateTypesScreenshareCapabilitiesDevices(
         that: this,
       );
 
   List<String> encoders() =>
-      RustLib.instance.api.crateTypesCapabilitiesEncoders(
+      RustLib.instance.api.crateTypesScreenshareCapabilitiesEncoders(
         that: this,
       );
 }
@@ -6504,24 +6541,24 @@ class ChatMessageImpl extends RustOpaque implements ChatMessage {
   );
 
   List<(String, Uint8List)> attachments() =>
-      RustLib.instance.api.crateTypesChatMessageAttachments(
+      RustLib.instance.api.crateTypesChatChatMessageAttachments(
         that: this,
       );
 
   String get text =>
-      RustLib.instance.api.crateTypesChatMessageAutoAccessorGetText(
+      RustLib.instance.api.crateTypesChatChatMessageAutoAccessorGetText(
         that: this,
       );
 
   set text(String text) => RustLib.instance.api
-      .crateTypesChatMessageAutoAccessorSetText(that: this, text: text);
+      .crateTypesChatChatMessageAutoAccessorSetText(that: this, text: text);
 
   void clearAttachments() =>
-      RustLib.instance.api.crateTypesChatMessageClearAttachments(
+      RustLib.instance.api.crateTypesChatChatMessageClearAttachments(
         that: this,
       );
 
-  String time() => RustLib.instance.api.crateTypesChatMessageTime(
+  String time() => RustLib.instance.api.crateTypesChatChatMessageTime(
         that: this,
       );
 }
@@ -6545,31 +6582,32 @@ class ContactImpl extends RustOpaque implements Contact {
         RustLib.instance.api.rust_arc_decrement_strong_count_ContactPtr,
   );
 
-  String id() => RustLib.instance.api.crateTypesContactId(
+  String id() => RustLib.instance.api.crateTypesContactContactId(
         that: this,
       );
 
-  String nickname() => RustLib.instance.api.crateTypesContactNickname(
+  String nickname() => RustLib.instance.api.crateTypesContactContactNickname(
         that: this,
       );
 
-  double outputVolume() => RustLib.instance.api.crateTypesContactOutputVolume(
+  double outputVolume() =>
+      RustLib.instance.api.crateTypesContactContactOutputVolume(
         that: this,
       );
 
-  String peerId() => RustLib.instance.api.crateTypesContactPeerId(
+  String peerId() => RustLib.instance.api.crateTypesContactContactPeerId(
         that: this,
       );
 
-  Contact pubClone() => RustLib.instance.api.crateTypesContactPubClone(
+  Contact pubClone() => RustLib.instance.api.crateTypesContactContactPubClone(
         that: this,
       );
 
   void setNickname({required String nickname}) => RustLib.instance.api
-      .crateTypesContactSetNickname(that: this, nickname: nickname);
+      .crateTypesContactContactSetNickname(that: this, nickname: nickname);
 
   void setOutputVolume({required double decibel}) => RustLib.instance.api
-      .crateTypesContactSetOutputVolume(that: this, decibel: decibel);
+      .crateTypesContactContactSetOutputVolume(that: this, decibel: decibel);
 }
 
 @sealed
@@ -6704,23 +6742,28 @@ class RecordingConfigImpl extends RustOpaque implements RecordingConfig {
         RustLib.instance.api.rust_arc_decrement_strong_count_RecordingConfigPtr,
   );
 
-  int bitrate() => RustLib.instance.api.crateTypesRecordingConfigBitrate(
+  int bitrate() =>
+      RustLib.instance.api.crateTypesScreenshareRecordingConfigBitrate(
         that: this,
       );
 
-  String device() => RustLib.instance.api.crateTypesRecordingConfigDevice(
+  String device() =>
+      RustLib.instance.api.crateTypesScreenshareRecordingConfigDevice(
         that: this,
       );
 
-  String encoder() => RustLib.instance.api.crateTypesRecordingConfigEncoder(
+  String encoder() =>
+      RustLib.instance.api.crateTypesScreenshareRecordingConfigEncoder(
         that: this,
       );
 
-  int framerate() => RustLib.instance.api.crateTypesRecordingConfigFramerate(
+  int framerate() =>
+      RustLib.instance.api.crateTypesScreenshareRecordingConfigFramerate(
         that: this,
       );
 
-  int? height() => RustLib.instance.api.crateTypesRecordingConfigHeight(
+  int? height() =>
+      RustLib.instance.api.crateTypesScreenshareRecordingConfigHeight(
         that: this,
       );
 }
@@ -6747,17 +6790,17 @@ class ScreenshareConfigImpl extends RustOpaque implements ScreenshareConfig {
 
   /// Probes FFmpeg again and returns the encoders and capture devices for settings.
   Future<Capabilities> capabilities() =>
-      RustLib.instance.api.crateTypesScreenshareConfigCapabilities(
+      RustLib.instance.api.crateTypesScreenshareScreenshareConfigCapabilities(
         that: this,
       );
 
-  Future<RecordingConfig?> recordingConfig() =>
-      RustLib.instance.api.crateTypesScreenshareConfigRecordingConfig(
+  Future<RecordingConfig?> recordingConfig() => RustLib.instance.api
+          .crateTypesScreenshareScreenshareConfigRecordingConfig(
         that: this,
       );
 
   Uint8List toBytes() =>
-      RustLib.instance.api.crateTypesScreenshareConfigToBytes(
+      RustLib.instance.api.crateTypesScreenshareScreenshareConfigToBytes(
         that: this,
       );
 
@@ -6767,13 +6810,14 @@ class ScreenshareConfigImpl extends RustOpaque implements ScreenshareConfig {
           required int bitrate,
           required int framerate,
           int? height}) =>
-      RustLib.instance.api.crateTypesScreenshareConfigUpdateRecordingConfig(
-          that: this,
-          encoder: encoder,
-          device: device,
-          bitrate: bitrate,
-          framerate: framerate,
-          height: height);
+      RustLib.instance.api
+          .crateTypesScreenshareScreenshareConfigUpdateRecordingConfig(
+              that: this,
+              encoder: encoder,
+              device: device,
+              bitrate: bitrate,
+              framerate: framerate,
+              height: height);
 }
 
 @sealed

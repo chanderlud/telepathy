@@ -45,7 +45,8 @@ Two failure modes follow:
 
 ## Solution
 
-All changes in `rust/telepathy-core/src/internal/core.rs` and `internal/state.rs`.
+The session start is now in `rust/telepathy-core/src/engine/session/bootstrap.rs` and the
+predecessor in `engine/session/state/room.rs`.
 
 **1. Defer predecessor teardown on the new session when the peer is in a room.**
 
@@ -131,8 +132,8 @@ The `Arc::strong_count(&predecessor) >= 4` wait in `room_replacement_map_mismatc
 
 ### Test coverage
 
-- `room_session_collision_handoff_keeps_membership_until_replacement_is_admitted` (room/lifecycle.rs) — a same-identity replacement that never starts room negotiation is shut down; asserts the old session ID is restored to the map, no `RoomLeave` is observed, and the room connection remains effective throughout.
-- `room_replacement_map_mismatch_tears_down_deferred_predecessor` (room/lifecycle.rs) — a third session state takes the map entry before the replacement exits; asserts both the replacement and the deferred predecessor are torn down (their `Weak` handles drop) and the remote peer's session is removed. Uses `Arc::strong_count` and `Weak::upgrade` polling with bounded timeouts to verify lifecycle without sleeping.
+- `room_session_collision_handoff_keeps_membership_until_replacement_is_admitted` (room/members/session_handoff.rs) — a same-identity replacement that never starts room negotiation is shut down; asserts the old session ID is restored to the map, no `RoomLeave` is observed, and the room connection remains effective throughout.
+- `room_replacement_map_mismatch_tears_down_deferred_predecessor` (room/members/session_handoff.rs) — a third session state takes the map entry before the replacement exits; asserts both the replacement and the deferred predecessor are torn down (their `Weak` handles drop) and the remote peer's session is removed. Uses `Arc::strong_count` and `Weak::upgrade` polling with bounded timeouts to verify lifecycle without sleeping.
 
 ## Related Issues
 

@@ -1,13 +1,12 @@
 //! Removing a contact retires only that contact, through a token per peer.
-use crate::common::*;
-use crate::signals::Gate;
+use crate::harness::*;
 use iroh::SecretKey;
 use std::future::{Future, poll_fn};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::call::slot::CallSlotState;
+use telepathy_core::engine::call::slot::CallSlotState;
 use telepathy_core::types::{CallState, CodecConfig, Contact, SessionStatus};
 use tokio::time::{Instant, sleep, timeout};
 
@@ -141,6 +140,44 @@ async fn contact_removal_supersedes_a_start_recorded_before_it() {
         "C9: a start recorded before its contact was removed must be refused at submit"
     );
     assert!(!dialed, "C9: bob was dialed after alice removed him");
+}
+
+/// The frontend takes a deleted contact off its list itself, so the session that the
+/// removal ends reports nothing. An `Inactive` for it would name a contact that is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_contacts_session_ends_without_a_status() {
+    init_test_tracing();
+    let (alice_key, alice_contact) = identity("Alice Nakamura");
+    let (bob_key, bob_contact) = identity("Bob Okafor");
+    let alice = peer(alice_key, &bob_contact, States::default()).await;
+    let bob = peer(bob_key, &alice_contact, States::default()).await;
+    let bob_id = bob_contact.get_peer_id();
+    bob.telepathy.start_session(&alice_contact).await;
+    let connected = SessionStatus::Connected {
+        relayed: false,
+        remote_address: String::new(),
+    };
+    alice
+        .session_status_probe
+        .wait_for(bob_id.as_bytes(), connected)
+        .await;
+    let session = alice.telepathy.session_id(&bob_id).await.unwrap();
+
+    alice.remove_contact(&bob_contact).await;
+    wait_for_log_line(
+        &["session_cleaned_up", &session.to_string()],
+        "the removed contact's session ends",
+    )
+    .await;
+    // The shutdown delivers what the frontend has not heard yet.
+    alice.telepathy.shutdown().await;
+    let last_status = alice.session_status_probe.status(bob_id.as_bytes());
+    bob.telepathy.shutdown().await;
+
+    assert!(
+        matches!(last_status, Some(SessionStatus::Connected { .. })),
+        "the removed contact's session reported {last_status:?}"
+    );
 }
 
 /// The removal must end the dial in flight. Otherwise the re-add coalesces into it and
@@ -314,4 +351,40 @@ async fn race_audit_facade_removing_bystander_contact_ends_active_call() {
         ended_a.is_none() && ended_b.is_none() && slot.state == CallSlotState::ActiveDirect,
         "BUG facade-1: deleting bystander contact C ended the active call with B; expected the call to stay connected: client_a={ended_a:?} client_b={ended_b:?} slot={slot:?}"
     );
+}
+
+/// The user can retry a contact as soon as it shows as offline.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_right_after_a_session_ended_dials_again() {
+    init_test_tracing();
+    let (alice_key, alice_contact) = identity("Alice Nakamura");
+    let (bob_key, bob_contact) = identity("Bob Okafor");
+    let alice = peer(alice_key, &bob_contact, States::default()).await;
+    let bob = peer(bob_key, &alice_contact, States::default()).await;
+    let bob_peer = bob_contact.get_peer_id();
+    let statuses = &alice.session_status_probe;
+
+    alice.telepathy.start_session(&bob_contact).await;
+    for retry in 1..=10 {
+        wait_for_session(&alice.telepathy, &bob_contact, "the dial connects").await;
+        wait_for_session(&bob.telepathy, &alice_contact, "bob admits alice").await;
+        bob.remove_contact(&alice_contact).await;
+        bob.telepathy.update_contact(&alice_contact);
+        statuses
+            .wait_for(bob_peer.as_bytes(), SessionStatus::Inactive)
+            .await;
+        alice
+            .telepathy
+            .try_start_session(&bob_contact)
+            .await
+            .unwrap();
+        timeout(
+            BOUND,
+            statuses.wait_for(bob_peer.as_bytes(), SessionStatus::Connecting),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("nothing dials after retry {retry}"));
+    }
+    alice.telepathy.shutdown().await;
+    bob.telepathy.shutdown().await;
 }

@@ -1,14 +1,18 @@
 //! Network settings are applied whole, or not at all.
 
-use crate::common::{
-    CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE, ManagerLifecycle, build_client_with,
-    init_test_tracing, shared_relay_map,
+use crate::harness::{
+    CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE, ManagerLifecycle, SessionStatusProbe,
+    build_client_with, in_process_network_config, init_test_tracing, loopback, shared_relay_map,
+    unstarted_handle,
 };
 use iroh::SecretKey;
 use std::sync::{Arc, Barrier};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::types::{CodecConfig, NetworkSettings, NetworkSettingsField};
+use telepathy_core::types::{CodecConfig, Contact, NetworkSettings, NetworkSettingsField};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::net::TcpListener;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 type Client = ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>>;
 
@@ -38,7 +42,7 @@ async fn client(lifecycle: ManagerLifecycle) -> Client {
 /// A UDP port on loopback that nothing used a moment ago. Every client already binds
 /// loopback, so a change of settings varies the port.
 fn free_loopback_port() -> u16 {
-    let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind a loopback port");
+    let socket = std::net::UdpSocket::bind((loopback(), 0)).expect("bind a loopback port");
     socket.local_addr().expect("the bound address").port()
 }
 
@@ -224,5 +228,102 @@ async fn a_restart_that_replaces_a_save_keeps_its_settings() {
     let applied = applied.expect("the settings were taken over");
     assert_eq!(applied.connection_error, None);
     assert_eq!(client.telepathy.network_settings(), wanted);
+    client.telepathy.shutdown().await;
+}
+
+/// A discovery server that answers no lookup, and the paths it was asked for.
+async fn silent_discovery_server() -> (String, UnboundedReceiver<String>) {
+    let listener = TcpListener::bind((loopback(), 0)).await.unwrap();
+    let url = format!("http://{}/pkarr", listener.local_addr().unwrap());
+    let (asked, lookups) = unbounded_channel();
+    tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            let mut socket = BufReader::new(socket);
+            let mut request = String::new();
+            socket.read_line(&mut request).await.unwrap();
+            if let Some(path) = request.strip_prefix("GET ") {
+                asked.send(path.to_owned()).unwrap();
+            }
+            open.push(socket);
+        }
+    });
+    (url, lookups)
+}
+
+/// The user looks for a better server exactly when the current one does not answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn contacts_are_looked_up_on_a_new_server_while_the_old_one_does_not_answer() {
+    init_test_tracing();
+    let (old, mut asked_old) = silent_discovery_server().await;
+    let (new, mut asked_new) = silent_discovery_server().await;
+    let config = in_process_network_config(0, shared_relay_map());
+    config.set_address_lookup(None);
+    let contact = SecretKey::generate().public();
+    let telepathy = unstarted_handle(
+        &config,
+        CallbackSpec {
+            lifecycle: ManagerLifecycle::Restartable,
+            ..Default::default()
+        },
+        SessionStatusProbe::default(),
+    );
+    let key = SecretKey::generate().to_bytes();
+    telepathy
+        .set_identity(&key, Vec::new(), Vec::new())
+        .await
+        .unwrap();
+    telepathy.start_manager_and_wait().await.unwrap();
+    let on = |server: String| NetworkSettings {
+        pkarr_relay: Some(server),
+        ..telepathy.network_settings()
+    };
+    let settings = |server| telepathy.apply_network_settings(on(server));
+    settings(old).await.unwrap();
+    let contact_entry = Contact::new("Anaïs".into(), contact.to_string()).unwrap();
+    telepathy.start_session(&contact_entry).await;
+    let name = contact.to_z32();
+    let asked = async |lookups: &mut UnboundedReceiver<String>| {
+        let next = tokio::time::timeout(Duration::from_secs(5), lookups.recv()).await;
+        next.map(|path| path.unwrap().contains(&name))
+    };
+    assert_eq!(asked(&mut asked_old).await, Ok(true));
+
+    let applied = tokio::time::timeout(Duration::from_secs(5), settings(new)).await;
+
+    let applied = applied.expect("the change waits for the old server");
+    assert_eq!(applied.unwrap().connection_error, None);
+    assert_eq!(asked(&mut asked_new).await, Ok(true));
+    tokio::time::timeout(Duration::from_secs(5), telepathy.shutdown())
+        .await
+        .expect("the shutdown waits for a lookup");
+}
+
+/// The relay takes the connection and says nothing, so the app goes on waiting for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_saved_while_the_relay_is_silent_are_applied_at_once() {
+    let client = client(ManagerLifecycle::Restartable).await;
+    let working = client.telepathy.network_settings();
+    let silent = TcpListener::bind((loopback(), 0)).await.unwrap();
+    let broken = NetworkSettings {
+        relays: Some(vec![format!("https://{}", silent.local_addr().unwrap())]),
+        ..working.clone()
+    };
+    let mut first = std::pin::pin!(client.telepathy.apply_network_settings(broken));
+    let connection = tokio::select! {
+        connection = silent.accept() => connection.unwrap(),
+        ended = &mut first => panic!("nothing says why the relay is silent: {ended:?}"),
+    };
+
+    let second = client.telepathy.apply_network_settings(working.clone());
+    let (first, second) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(first, second)
+    })
+    .await
+    .expect("the change waits for the silent relay");
+
+    assert_eq!(second.unwrap().connection_error, None);
+    assert_eq!(first.unwrap().settings, working);
+    drop(connection);
     client.telepathy.shutdown().await;
 }

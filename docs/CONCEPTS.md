@@ -43,6 +43,8 @@ Both peers dial each other at the same time, producing two connections. Resoluti
 ### Deferred Candidate
 When an existing session is kept over an incoming replacement connection, the replacement parks as a candidate until the predecessor session finishes, then promotes. While parked, it may establish transport and retain one received protocol message, but it must not negotiate that message until promotion.
 
+A candidate challenges the session it waits behind. A peer dials only while it has no session, so a candidate behind a connection that stays silent comes from a peer that has lost that connection, for example because its app was killed and started again. When the peer has been silent on the session's connection for eight seconds, counted from its last datagram, and was heard on the candidate's connection later than 5.5 seconds into that silence, the connection is closed and the candidate takes over. A peer that is silent on both connections is away, and the session waits for it. A datagram after the challenge answers it for good, as after two dials that crossed.
+
 Candidate cancellation must interrupt every parked network wait so manager reset and shutdown can complete even if the replacement peer never finishes stream bootstrap.
 
 ## Call Lifecycle
@@ -58,6 +60,9 @@ The `CallId`: a monotonic token given to each call that takes the slot and kept 
 ### Hang-Up
 The user's end of a direct call, applied to the call slot for the generation it was meant for. An active call ends once its controller has stopped its audio and video. Any other call is over at once, and the negotiation that worked on it finds it gone and withdraws or declines the offer. The call ends without an event, because the frontend already knows. Any other end is reported once.
 
+### Device Thread
+The one thread that makes the calls into the audio driver for direct calls, rooms and audio tests, in the order they were asked for: the query for the microphone's rate, the change of the iOS audio session, and the open and the close of every stream. The call that asked waits without blocking, so a hang-up, the end of its session or the end of its peer ends it while a device still opens. A stream that opens after that is closed on the thread and is never heard. A device that has not answered after twelve seconds ends its call with "The microphone did not respond" or "The speaker did not respond". While the driver still hangs, later calls are refused with the message for the device that hangs. macOS holds the open of the microphone while it asks the user, so the limit of that one call ends when it starts. When the system starts no thread, the call fails with "Audio could not be started" and queued closes wait for the next thread. The sound player and the list of devices do not use the thread, and the browser has none.
+
 ### Start Permit
 The signal a public call start leaves on the peer's session inside the same directory turn that took the call slot. It names the call-slot generation it was issued for, and the session honours it only while that call is still dialing. A start that finds the peer's offer ringing accepts it in the same turn and leaves no permit. A start cancelled before its turn changes nothing; after the turn the user ends the call with `end_call`.
 
@@ -70,7 +75,7 @@ The callee records when an offer arrived and whether the caller withdrew it. The
 A direct call the user accepted whose session was lost, connected or not yet, waiting for the caller to re-drive its offer on another session. A call the user accepts while its prompt is parked is held from the start. It keeps the call slot in `AwaitingRedrive`, so other callers get `Busy`, and the frontend keeps showing it. It resolves once. The re-driven offer continues the call unnoticed, a local hang-up ends it without an event, and anything else, including the acceptance expiring, ends it with one `CallEnded`.
 
 ### Offer Deadline
-Each side keeps one deadline per offer and never restarts it. The callee's runs `HELLO_TIMEOUT` from when any session of the peer first received the `Hello` (a deferred candidate's buffered `Hello` included), and covers the prompt wherever the offer moves, but not an offer the user accepted; on expiry the callee ends the ringing call and sends `Reject` with reason `Unanswered` if a session is there to send it. The caller's runs from its first `Hello` write and is strictly longer (`HELLO_TIMEOUT` plus a margin, plus ten seconds when it sent a ringtone), so expiry is normally decided and reported by the callee.
+Each side keeps one deadline per offer and never restarts it. The callee's runs `HELLO_TIMEOUT` from when any session of the peer first received the `Hello` (a deferred candidate's buffered `Hello` included), and covers the prompt wherever the offer moves and the device setup that follows the user's answer. An accepted offer that another session takes over gets `HELLO_TIMEOUT` from then for its setup, and a call that is held waits as its Held Call entry says. On expiry the callee ends the call and sends `Reject` with reason `Unanswered` if a session is there to send it. The caller's runs from its first `Hello` write and is strictly longer (`HELLO_TIMEOUT` plus a margin, plus ten seconds when it sent a ringtone), so expiry is normally decided and reported by the callee.
 
 ### Parked Accept Prompt
 The open prompt of a ringing call whose session was replaced, by a dial of either side. The call slot keeps the prompt, its deadline and the user's answer, so nothing has to move: the replacement session's negotiation for the same offer listens to it from then on. Without one the user can still accept, which makes a Held Call, or decline, which refuses the offer if it is re-driven. It expires at its offer's deadline, and closes at once on a hang-up, on a `Withdraw` for that offer from any session of the peer, or when the peer offers another call. Expiring counts as unanswered for the Prompt Pause.
@@ -84,7 +89,7 @@ The time during which a contact's direct offers are declined without a prompt. I
 A per-client counter incremented on each room join; orders local room replacements. Not comparable across clients and not part of the room hash (the hash covers members only).
 
 ### Goodbye Grace
-An outgoing room negotiation that receives a goodbye mid-negotiation waits briefly (500ms) for an affirmative response before ending, because a teardown goodbye from the previous room generation can cross with a fresh join.
+An outgoing room negotiation that receives a goodbye mid-negotiation waits briefly (500ms) for an affirmative response before ending, because a teardown goodbye from the previous room generation can cross with a fresh join. An outgoing direct offer waits the same time after a goodbye with a reason that the peer may have written for the call both sides just ended. An answer to the offer in that time is handled as usual. Without one the goodbye ends the call with its reason, and the caller withdraws the offer, because the callee may still ring for it. Another goodbye during the wait replaces the held one and keeps its deadline.
 
 ## Flutter UI
 

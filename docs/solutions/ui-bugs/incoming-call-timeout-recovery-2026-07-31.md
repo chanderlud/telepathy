@@ -13,9 +13,9 @@ symptoms:
 root_cause: async_timing
 resolution_type: code_fix
 related_components:
-  - lib/core/utils/dialog_utils.dart
+  - lib/widgets/dialogs.dart
   - lib/main.dart
-  - test/core/utils/dialog_utils_test.dart
+  - test/core/calls/accept_call_prompt_test.dart
 tags: [flutter, incoming-call, dialog-route, cancellation, timeout]
 ---
 

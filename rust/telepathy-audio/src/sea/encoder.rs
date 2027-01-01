@@ -1,8 +1,5 @@
-use crate::sea::codec::file::is_valid_geometry;
-use crate::sea::codec::{
-    common::SeaError,
-    file::{SeaFile, SeaFileHeader},
-};
+use crate::sea::codec::SeaError;
+use crate::sea::codec::file::{SeaFile, SeaFileHeader, is_valid_geometry};
 use bytes::BytesMut;
 use nnnoiseless::FRAME_SIZE;
 
@@ -72,7 +69,6 @@ impl EncoderSettings {
 
 pub struct SeaEncoder {
     file: SeaFile,
-    written_frames: u32,
     chunk_data: Vec<u8>,
 }
 
@@ -106,7 +102,6 @@ impl SeaEncoder {
 
         Ok(SeaEncoder {
             file: SeaFile::new(header, &settings)?,
-            written_frames: 0,
             chunk_data: Vec::new(),
         })
     }
@@ -116,38 +111,17 @@ impl SeaEncoder {
         frame: [i16; FRAME_SIZE],
         buffer: &mut BytesMut,
     ) -> Result<(), SeaError> {
-        let frames = self.file.header.frames_per_chunk as usize;
-
         self.chunk_data.clear();
         self.file.make_chunk(&frame, &mut self.chunk_data)?;
         assert_eq!(self.chunk_data.len(), self.file.header.chunk_size as usize);
 
         buffer.resize(self.chunk_data.len(), 0);
         buffer.copy_from_slice(&self.chunk_data);
-        self.written_frames += frames as u32;
 
         Ok(())
     }
 
     pub fn chunk_size(&self) -> u16 {
         self.file.header.chunk_size
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{EncoderSettings, SeaEncoder};
-    use crate::sea::codec::common::SeaError;
-
-    #[test]
-    fn new_rejects_zero_channels() {
-        let result = SeaEncoder::new(0, 48_000, EncoderSettings::default());
-        assert!(matches!(result, Err(SeaError::InvalidParameters)));
-    }
-
-    #[test]
-    fn new_rejects_zero_sample_rate() {
-        let result = SeaEncoder::new(1, 0, EncoderSettings::default());
-        assert!(matches!(result, Err(SeaError::InvalidParameters)));
     }
 }

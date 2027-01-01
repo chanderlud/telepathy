@@ -9,14 +9,14 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
-import 'package:telepathy/controllers/audio_settings_controller.dart';
-import 'package:telepathy/controllers/chat_controller.dart';
-import 'package:telepathy/controllers/profiles_controller.dart';
+import 'package:telepathy/controllers/audio/audio_settings_controller.dart';
+import 'package:telepathy/controllers/chat/chat_controller.dart';
+import 'package:telepathy/controllers/profiles/profiles_controller.dart';
 import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/controllers/statistics_controller.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/player.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/screens/home/home_page.dart';
 
@@ -146,7 +146,13 @@ class Harness {
     FakeTelepathy? telepathy,
   }) : telepathy = telepathy ?? FakeTelepathy();
 
-  static Future<Harness> create({FakeTelepathy? telepathy}) async {
+  /// [contactFactory] and [peerIdValidator] stand in for the backend's checks
+  /// of a peer ID, which otherwise accept any text.
+  static Future<Harness> create({
+    FakeTelepathy? telepathy,
+    ContactFactory? contactFactory,
+    PeerIdValidator? peerIdValidator,
+  }) async {
     FlutterSecureStorage.setMockInitialValues(<String, String>{});
     SharedPreferencesAsyncPlatform.instance =
         InMemorySharedPreferencesAsync.empty();
@@ -170,9 +176,11 @@ class Harness {
       storage: storage,
       options: options,
       roomHasher: ({required List<String> peers}) => peers.join('|'),
-      contactFactory: ({required nickname, required peerId}) =>
-          FakeContact(id: peerId, contactNickname: nickname),
-      peerIdValidator: (String peerId) => peerId.trim().isNotEmpty,
+      contactFactory: contactFactory ??
+          ({required nickname, required peerId}) =>
+              FakeContact(id: peerId, contactNickname: nickname),
+      peerIdValidator:
+          peerIdValidator ?? (String peerId) => peerId.trim().isNotEmpty,
       peerIdDeriver: ({required key}) => 'layout-peer-id',
     );
     await profilesController.init(const <String>[]);
@@ -207,7 +215,7 @@ class Harness {
     stateController.setStatus('Active');
   }
 
-  /// Pass the navigator key from 'package:telepathy/app.dart' when the test
+  /// Pass the navigator key from 'package:telepathy/app/app.dart' when the test
   /// needs the dialogs that code opens through it.
   Widget buildApp({GlobalKey<NavigatorState>? navigatorKey}) {
     return buildInShell(

@@ -1,4 +1,4 @@
-use crate::common::{
+use crate::harness::{
     CallbackSpec, DEFAULT_SAMPLE_RATE, ManagerLifecycle, RecordingEvents, RecordingTelepathyHandle,
     SessionStatusProbe, build_client_with, in_process_network_config, init_test_tracing,
     shared_relay_map, unstarted_handle,
@@ -7,9 +7,9 @@ use iroh::SecretKey;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::TelepathyHandle;
-use telepathy_core::internal::call::slot::CallSlotState;
-use telepathy_core::internal::error::{Error, ErrorKind};
+use telepathy_core::engine::TelepathyHandle;
+use telepathy_core::engine::call::slot::CallSlotState;
+use telepathy_core::engine::error::{Error, ErrorKind};
 use telepathy_core::overlay::Overlay;
 use telepathy_core::types::{CodecConfig, Contact, ScreenshareConfig};
 use tokio::time::{sleep, timeout};
@@ -42,7 +42,7 @@ async fn wait_for_start_readiness(handle: &RecordingHandle, contact: &Contact) {
 
 async fn restartable_client(
     identity: SecretKey,
-) -> crate::common::ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>> {
+) -> crate::harness::ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>> {
     build_client_with(
         shared_relay_map(),
         identity,

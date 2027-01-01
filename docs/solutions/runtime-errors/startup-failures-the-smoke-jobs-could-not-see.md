@@ -13,10 +13,10 @@ symptoms:
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/flutter/logging.rs
+  - rust/telepathy-core/src/flutter/logging/mod.rs
   - .github/workflows/smoke.yml
   - lib/main.dart
-  - lib/controllers/profiles_controller.dart
+  - lib/controllers/profiles/
 tags: [smoke, ci, startup-crash, tracing, ios, macos, keychain, bash, errexit]
 ---
 
@@ -41,4 +41,4 @@ A negated command under `set -e` is not an assertion. Write the failure out.
 
 ## Test coverage
 
-`rust/telepathy-core/src/flutter/logging.rs` builds the trace file appender in a writable directory and in a read-only one. The second fails with the same panic if the builder's result is ignored again. `test/controllers/profiles_controller_test.dart` starts the profiles against a keychain that refuses every call with `-34018`: with saved profiles in the index, and on a first start. Both start session-only and leave the saved index as it was. A failed preferences write at start-up still fails `init`. The smoke jobs cover the rest: launch each platform's artifact, keep it alive for thirty seconds, and fail on any logged start-up error. [Smoke workflow](../../../.github/workflows/smoke.yml)
+`rust/telepathy-core/src/flutter/logging/mod.rs` builds the trace file appender in a writable directory and in a read-only one. The second fails with the same panic if the builder's result is ignored again. `test/controllers/profiles/` starts the profiles against a keychain that refuses every call with `-34018`: with saved profiles in the index, and on a first start. Both start session-only and leave the saved index as it was. A failed preferences write at start-up still fails `init`. The smoke jobs cover the rest: launch each platform's artifact, keep it alive for thirty seconds, and fail on any logged start-up error. [Smoke workflow](../../../.github/workflows/smoke.yml)

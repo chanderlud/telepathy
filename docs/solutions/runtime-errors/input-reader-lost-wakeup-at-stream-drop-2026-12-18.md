@@ -25,7 +25,7 @@ Finding: [audio-1](../../findings/2026-12-18-network-race-audit/audio.md#audio-1
 ## Problem
 
 The input processor thread reads device samples through `RingBufferInput::read_into`
-(`telepathy-audio/src/internal/traits.rs`). With too few samples it checked
+(`telepathy-audio/src/processor/ring_buffer/mod.rs`). With too few samples it checked
 `is_abandoned()`, took a private mutex and parked in an unbounded `Condvar::wait`.
 The producer side, `RingBufferSender` on native and `WebAudioWrapper` on the web,
 notified the condvar in `Drop::drop` and only afterwards dropped the field that holds
@@ -51,11 +51,11 @@ on the audio thread.
 
 ## Regression tests
 
-- `internal::traits::tests::ring_buffer_input_reader_woken_before_abandon_still_reaches_eof`
+- `processor::ring_buffer::ring_buffer_input_reader_woken_before_abandon_still_reaches_eof`
   replays the old drop order (notify, wait for the reader to re-park, abandon without
   a notification) and requires EOF within 3 s. It failed 25 of 25 attempts before the
   fix.
-- `internal::traits::tests::dropping_the_input_sender_wakes_a_parked_reader_at_end_of_stream`
+- `processor::ring_buffer::tests::dropping_the_input_sender_wakes_a_parked_reader_at_end_of_stream`
   drops a real `RingBufferSender` while a reader is parked with no bound and requires
   the wake to find the producer abandoned.
 

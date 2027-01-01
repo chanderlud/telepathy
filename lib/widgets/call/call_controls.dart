@@ -4,11 +4,16 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
-import 'package:telepathy/core/utils/index.dart';
+import 'package:telepathy/core/constants/audio_constants.dart';
+import 'package:telepathy/core/calls/sound_effects.dart';
+import 'package:telepathy/core/files/asset_loader.dart';
+import 'package:telepathy/core/platform/io_shim.dart';
+import 'package:telepathy/widgets/dialogs.dart';
+import 'package:telepathy/widgets/home/layout_context.dart';
 import 'package:telepathy/screens/settings/view.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/flutter.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/ui/ui.dart';
 
 class VideoControlActions {
@@ -182,9 +187,9 @@ class _CallControlsState extends State<CallControls> {
                 style: const TextStyle(fontSize: 20));
           }
 
-          return SizedBox(
-            height: isCompact ? 30 : 40,
-            child: Center(child: body),
+          return ConstrainedBox(
+            constraints: BoxConstraints(minHeight: isCompact ? 30 : 40),
+            child: Center(heightFactor: 1, child: body),
           );
         }),
         // The sliders fit without scrolling at every regular window size. In a
@@ -210,13 +215,13 @@ class _CallControlsState extends State<CallControls> {
                               style: TextStyle(fontSize: 15)),
                           TpSlider(
                               value: outputVolume,
-                              onChanged: (value) async {
-                                await audioSettingsController
-                                    .updateOutputVolume(value);
+                              onChanged: (value) {
                                 telepathy.setOutputVolume(decibel: value);
+                                unawaited(audioSettingsController
+                                    .updateOutputVolume(value));
                               },
-                              min: -15,
-                              max: 15,
+                              min: minCallVolume,
+                              max: maxCallVolume,
                               height: _sliderHeight,
                               semanticLabel: 'Output Volume',
                               label: '${outputVolume.toStringAsFixed(2)} db'),
@@ -237,13 +242,13 @@ class _CallControlsState extends State<CallControls> {
                               style: TextStyle(fontSize: 15)),
                           TpSlider(
                               value: inputVolume,
-                              onChanged: (value) async {
-                                await audioSettingsController
-                                    .updateInputVolume(value);
+                              onChanged: (value) {
                                 telepathy.setInputVolume(decibel: value);
+                                unawaited(audioSettingsController
+                                    .updateInputVolume(value));
                               },
-                              min: -15,
-                              max: 15,
+                              min: minCallVolume,
+                              max: maxCallVolume,
                               height: _sliderHeight,
                               semanticLabel: 'Input Volume',
                               label: '${inputVolume.toStringAsFixed(2)} db'),
@@ -264,13 +269,13 @@ class _CallControlsState extends State<CallControls> {
                               style: TextStyle(fontSize: 15)),
                           TpSlider(
                               value: inputSensitivity,
-                              onChanged: (value) async {
-                                await audioSettingsController
-                                    .updateInputSensitivity(value);
+                              onChanged: (value) {
                                 telepathy.setRmsThreshold(decimal: value);
+                                unawaited(audioSettingsController
+                                    .updateInputSensitivity(value));
                               },
-                              min: -16,
-                              max: 50,
+                              min: minInputSensitivity,
+                              max: maxInputSensitivity,
                               height: _sliderHeight,
                               semanticLabel: 'Input Sensitivity',
                               label:

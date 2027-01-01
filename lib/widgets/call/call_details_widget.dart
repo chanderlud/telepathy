@@ -2,7 +2,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
-import 'package:telepathy/widgets/common/index.dart';
+import 'package:telepathy/widgets/meters/index.dart';
 import 'package:telepathy/ui/ui.dart';
 
 class CallDetailsWidget extends StatelessWidget {

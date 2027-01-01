@@ -1,9 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:telepathy/core/utils/index.dart';
+import 'package:telepathy/core/formatting.dart';
 import 'package:telepathy/core/rust/flutter.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/models/index.dart';
 
 enum CallLifecycle { idle, connecting, active, ending }
@@ -323,12 +323,16 @@ class StateController extends ChangeNotifier {
 
   void setInAudioTest(bool active) {
     inAudioTest = active;
-    status = inAudioTest ? 'In Audio Test' : 'Inactive';
+    // The backend takes calls again before the end of the test gets here.
+    if (!hasLiveCall) status = inAudioTest ? 'In Audio Test' : 'Inactive';
 
     notifyListeners();
   }
 
+  /// Runs [audioTest], unless a call started while the microphone was asked
+  /// for. The backend takes calls again once the future completes.
   Future<void> runAudioTest(Future<void> Function() audioTest) async {
+    if (hasLiveCall) return;
     setInAudioTest(true);
 
     try {

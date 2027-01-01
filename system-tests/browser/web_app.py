@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from playwright.async_api import BrowserContext, Download, Page, expect
@@ -152,6 +154,31 @@ class WebApp:
         # The contact row's label starts with the nickname, then its status.
         row = page.get_by_role("button", name=re.compile(f"^{re.escape(nickname)}"))
         await expect(row).to_be_visible(timeout=UI_TIMEOUT_MS)
+
+    async def wait_for_short_sounds(self) -> None:
+        """The app loads these when it starts. Names of assets are not in the page otherwise."""
+        await self.page.wait_for_function(
+            "() => ['mute', 'unmute', 'deafen', 'undeafen', 'connected', 'call_ended'].every("
+            "sound => performance.getEntriesByType('resource')"
+            ".some(entry => entry.name.endsWith(`/sounds/${sound}.sea`) && entry.responseEnd))",
+            timeout=UI_TIMEOUT_MS,
+        )
+
+    async def expect_sound(self, act: Callable[[], Awaitable[None]]) -> None:
+        """Waits until the app has played something that is not silence after `act`."""
+        await self.page.evaluate(
+            "() => { const start = AudioBufferSourceNode.prototype.start;"
+            " window.heard = new Promise(resolve => {"
+            "  AudioBufferSourceNode.prototype.start = function (...when) {"
+            "   if (this.buffer.getChannelData(0).some(sample => Math.abs(sample) > 0.01)) resolve();"
+            "   return start.apply(this, when); }; }); }"
+        )
+        await act()
+        await asyncio.wait_for(self.page.evaluate("() => heard"), UI_TIMEOUT_MS / 1_000)
+
+    async def close_tab(self) -> None:
+        """Closes the tab as a user does, so the page runs what it has for that."""
+        await self.page.close(run_before_unload=True)
 
     async def fail_sound(self, name: str) -> None:
         """Fails every later attempt to load one of the app's sounds."""

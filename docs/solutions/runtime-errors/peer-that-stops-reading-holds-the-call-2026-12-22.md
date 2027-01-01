@@ -13,10 +13,10 @@ symptoms:
 root_cause: async_timing
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/session/control_writer.rs
-  - rust/telepathy-core/src/internal/call/controller/mod.rs
-  - rust/telepathy-core/src/internal/session/idle.rs
-  - rust/telepathy-core/src/internal/session/negotiation/outgoing.rs
+  - rust/telepathy-core/src/engine/session/control/writer/mod.rs
+  - rust/telepathy-core/src/engine/call/controller/
+  - rust/telepathy-core/src/engine/session/idle.rs
+  - rust/telepathy-core/src/engine/session/negotiation/outgoing/
 tags: [session, call, backpressure, quic, flow-control, deadlock, teardown]
 ---
 

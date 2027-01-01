@@ -1,7 +1,7 @@
 use crate::Error;
 use crate::devices::{AudioDeviceInfo, AudioDeviceList, AudioHost, DeviceError};
-use crate::internal::traits::{AudioInput, AudioOutput};
 use crate::io::StreamErrorCallback;
+use crate::processor::{AudioInput, AudioOutput};
 use std::thread;
 use std::time::Duration;
 
@@ -131,26 +131,5 @@ impl AudioOutput for MockAudioOutput {
 
     fn write_samples(&mut self, _samples: &[f32]) -> Result<usize, Error> {
         Ok(0)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mock_audio_input_emits_changing_non_silent_samples() {
-        let mut input = MockAudioInput::new(1_000_000);
-        let mut first = [0.0; 4];
-        let mut second = [0.0; 4];
-
-        let first_read = input.read_into(&mut first).unwrap();
-        let second_read = input.read_into(&mut second).unwrap();
-
-        assert_eq!(first_read, first.len());
-        assert_eq!(second_read, second.len());
-        assert!(first.iter().any(|sample| *sample != 0.0));
-        assert!(second.iter().any(|sample| *sample != 0.0));
-        assert_ne!(first, second);
     }
 }

@@ -5,7 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/lib.dart';
-import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/types.dart';
 import 'package:telepathy/models/room.dart';
 import '../support/fake_contact.dart';
 
@@ -81,6 +81,61 @@ void main() {
       expect(controller.inAudioTest, isFalse);
       expect(controller.status, 'Inactive');
     });
+
+    test('leaves a call alone that was accepted as the test ended', () async {
+      final controller = StateController();
+      final completer = Completer<void>();
+      final audioTest = controller.runAudioTest(() => completer.future);
+
+      controller.setAcceptedCall(
+          FakeContact(id: 'peer-a', contactNickname: 'Alice Ng'), 4);
+      completer.complete();
+      await audioTest;
+
+      expect(controller.inAudioTest, isFalse);
+      expect(controller.status, 'Connecting');
+    });
+  });
+
+  testWidgets('the clock of a call ticks every second until it is disposed',
+      (WidgetTester tester) async {
+    final PeriodicNotifier clock = PeriodicNotifier();
+    int ticks = 0;
+    clock.addListener(() => ticks++);
+
+    await tester.pump(const Duration(milliseconds: 999));
+    expect(ticks, 0);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(ticks, 1);
+    await tester.pump(const Duration(seconds: 1));
+    expect(ticks, 2);
+    clock.dispose();
+    await tester.pump(const Duration(seconds: 3));
+    expect(ticks, 2);
+  });
+
+  test('a call that is being hung up does not become active any more', () {
+    final StateController controller = StateController()
+      ..setPendingContact(
+          FakeContact(id: 'peer-a', contactNickname: 'Alice Ng'))
+      ..beginCallEnding();
+
+    expect(controller.promotePendingCall(), isFalse);
+    expect(controller.callLifecycle, CallLifecycle.ending);
+    expect(controller.activeContact, isNull);
+  });
+
+  test('the number of a call that ended is not taken for the next one', () {
+    final Contact alice =
+        FakeContact(id: 'peer-a', contactNickname: 'Alice Ng');
+    final StateController controller = StateController()
+      ..setAcceptedCall(alice, 5)
+      ..endOfCall()
+      ..setPendingContact(alice);
+
+    expect(controller.takesEventOf(5), isFalse,
+        reason: 'a late event of the call before');
+    expect(controller.takesEventOf(6), isTrue);
   });
 
   group('StateController call lifecycle', () {

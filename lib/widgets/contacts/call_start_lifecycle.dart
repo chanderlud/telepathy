@@ -1,8 +1,12 @@
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/controllers/state_controller.dart';
+import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/player.dart';
-import 'package:telepathy/core/rust/types.dart';
-import 'package:telepathy/core/utils/index.dart';
+import 'package:telepathy/core/types.dart';
+import 'package:telepathy/core/calls/microphone_permission.dart';
+import 'package:telepathy/core/calls/sound_effects.dart';
+import 'package:telepathy/core/files/asset_loader.dart';
+import 'package:telepathy/widgets/dialogs.dart';
 
 /// Runs [startRequest] for the call or room that is pending on screen, then
 /// plays the outgoing sound for as long as that call is connecting.
@@ -53,5 +57,32 @@ Future<void> runOutgoingCallStartLifecycle({
     outgoingSoundHandle = soundHandle;
   } else {
     soundHandle?.cancel();
+  }
+}
+
+/// Hangs up the call or room on screen, then plays the call-ended sound unless
+/// another call took its place.
+Future<void> endCallOnScreen({
+  required StateController stateController,
+  required Telepathy telepathy,
+  required SoundPlayer player,
+}) async {
+  outgoingSoundHandle?.cancel();
+  stateController.cancelCurrentStartOperation();
+  if (!stateController.beginCallEnding()) return;
+  await telepathy.endCall(callId: stateController.callId);
+  stateController.endOfCall();
+
+  final List<int> bytes = await readSeaBytes('call_ended');
+  if (stateController.hasLiveCall) return;
+  final FlutterSoundHandle? handle = await playSoundEffect(
+    player: player,
+    bytes: bytes,
+    sound: 'call-ended',
+  );
+  if (stateController.hasLiveCall) {
+    handle?.cancel();
+  } else {
+    otherSoundHandle = handle;
   }
 }

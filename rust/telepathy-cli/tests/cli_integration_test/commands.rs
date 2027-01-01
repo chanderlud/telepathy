@@ -1,23 +1,12 @@
 //! The `race_audit_cli_*` tests recreate findings from
-//! docs/findings/2026-12-18-network-race-audit/ (cli-system.md and cli-system-2.md).
+//! docs/findings/2026-12-18-network-race-audit/cli-system.md.
 
-use crate::harness::{COMMAND_BOUND, Cli, STARTUP_BOUND, ack_ok, acks};
-use serde_json::json;
+use crate::harness::{
+    COMMAND_BOUND, Cli, REPLY_BOUND, STARTUP_BOUND, ack_ok, acks, start_running_audio_test,
+};
+use serde_json::{Value, json};
 use std::process::ExitStatus;
 use std::time::Duration;
-
-/// A malformed command is rejected locally, so a correct CLI answers at once.
-const REPLY_BOUND: Duration = Duration::from_secs(5);
-
-pub(crate) fn start_running_audio_test(cli: &mut Cli) {
-    cli.send(json!({"id": "audio-1", "cmd": "audio_test"}));
-    cli.wait_for_unless_rejected(
-        "statistics from the running audio test",
-        STARTUP_BOUND,
-        Some("audio-1"),
-        |value| value["type"] == "statistics",
-    );
-}
 
 #[test]
 fn race_audit_cli_audio_test_blocks_end_call_and_shutdown() {
@@ -100,35 +89,6 @@ fn race_audit_cli_restart_manager_before_first_start_never_answers() {
 }
 
 #[test]
-fn race_audit_cli_2_malformed_command_is_never_answered_by_id() {
-    let mut cli = Cli::spawn();
-    cli.wait_for_ready();
-
-    // Required `attachments` field missing.
-    cli.send(
-        json!({"id": "chat-1", "cmd": "send_chat", "args": {"contact_id": "bob", "text": "hi"}}),
-    );
-    // Argument with the wrong type.
-    cli.send(json!({"id": "muted-1", "cmd": "set_muted", "args": {"value": "yes"}}));
-    // Unknown command.
-    cli.send(json!({"id": "unknown-1", "cmd": "no_such_command"}));
-
-    let (answered, seen) = cli.collect_replies(REPLY_BOUND);
-    let missing: Vec<&str> = ["chat-1", "muted-1", "unknown-1"]
-        .into_iter()
-        .filter(|id| !answered.iter().any(|a| a == id))
-        .collect();
-
-    assert!(
-        missing.is_empty(),
-        "BUG cli-2-1: a malformed command is never answered by its request id; expected an ack \
-         (ok:false) or a result carrying the id for every command that carries one, observed \
-         only error events with id null for {missing:?}; answered={answered:?} output={seen:?}"
-    );
-    cli.shutdown();
-}
-
-#[test]
 fn a_second_contact_for_the_same_peer_is_refused() {
     let peer_id = "00dc1af0458067c2620394851aaf0f196153809a1577ab45600b131254928943";
     let contact = |request: &str, id: &str, nickname: &str| {
@@ -157,5 +117,108 @@ fn a_second_contact_for_the_same_peer_is_refused() {
     cli.command_ok(contact("rename-1", "zoë", "Zoë H."));
     cli.command_ok(json!({"id": "remove-1", "cmd": "remove_contact", "args": {"id": "zoë"}}));
     cli.command_ok(contact("add-2", "zoë-phone", "Zoë (phone)"));
+    cli.shutdown();
+}
+
+#[test]
+fn session_and_call_commands_refuse_a_contact_they_do_not_know() {
+    let mut cli = Cli::spawn();
+    cli.wait_for_ready();
+
+    for command in ["start_session", "stop_session", "start_call"] {
+        cli.send(json!({"id": command, "cmd": command, "args": {"contact_id": "Zoë"}}));
+        let ack = cli.wait_for_ack(command, COMMAND_BOUND);
+        assert_eq!(
+            (ack["ok"].clone(), ack["error"].clone()),
+            (json!(false), json!("unknown contact_id: Zoë")),
+            "{command}"
+        );
+    }
+    cli.shutdown();
+}
+
+#[test]
+fn frontend_fault_commands_check_their_contact_and_their_prompt() {
+    let mut cli = Cli::spawn();
+    cli.wait_for_ready();
+    cli.command_ok(json!({
+        "id": "add-bob",
+        "cmd": "add_contact",
+        "args": {
+            "id": "bob",
+            "nickname": "Bob 🎧",
+            "peer_id": "5a1f11ff1b2d254f0da4a8902b93356f5cea041fdd89c662adb9ccdb3e66e01b",
+        },
+    }));
+    let mut refused = |id: &str, cmd: &str, args: Value| {
+        cli.send(json!({"id": id, "cmd": cmd, "args": args}));
+        let ack = cli.wait_for_ack(id, REPLY_BOUND);
+        assert_eq!(ack["ok"], false, "{id} was accepted: {ack}");
+        ack["error"].as_str().expect("an error message").to_string()
+    };
+
+    assert_eq!(
+        refused(
+            "stall-statistics-for-bob",
+            "stall_callback",
+            json!({"kind": "statistics", "contact_id": "bob"}),
+        ),
+        "stall kind Statistics does not take a contact_id"
+    );
+    assert_eq!(
+        refused(
+            "stall-session-for-nobody",
+            "stall_callback",
+            json!({"kind": "session_connecting", "contact_id": "nobody"}),
+        ),
+        "unknown contact_id: nobody"
+    );
+    assert_eq!(
+        refused(
+            "release-nothing",
+            "release_callback",
+            json!({"kind": "session_connecting"}),
+        ),
+        "no stall armed for SessionConnecting"
+    );
+    assert_eq!(
+        refused(
+            "crash-for-nobody",
+            "crash_accept_prompt",
+            json!({"contact_id": "nobody"}),
+        ),
+        "unknown contact_id: nobody"
+    );
+    assert_eq!(
+        refused(
+            "accept-closed",
+            "accept_call",
+            json!({"request_id": "7", "accept": true}),
+        ),
+        "accept_call prompt already closed"
+    );
+    assert_eq!(
+        refused(
+            "accept-unknown",
+            "accept_call",
+            json!({"request_id": "seven", "accept": true}),
+        ),
+        "unknown accept_call request_id: seven"
+    );
+
+    cli.command_ok(json!({
+        "id": "stall-session-for-bob",
+        "cmd": "stall_callback",
+        "args": {"kind": "session_connecting", "contact_id": "bob"},
+    }));
+    cli.command_ok(json!({
+        "id": "release-session",
+        "cmd": "release_callback",
+        "args": {"kind": "session_connecting"},
+    }));
+    cli.command_ok(
+        json!({"id": "crash-for-bob", "cmd": "crash_accept_prompt", "args": {"contact_id": "bob"}}),
+    );
+    cli.command_ok(json!({"id": "crash-for-anyone", "cmd": "crash_accept_prompt", "args": {}}));
     cli.shutdown();
 }

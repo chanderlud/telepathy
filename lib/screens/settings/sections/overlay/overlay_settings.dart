@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/widgets.dart' hide Overlay;
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
+import 'package:telepathy/core/constants/overlay_constants.dart';
 import 'package:telepathy/screens/settings/sections/overlay/color_picker_dialog.dart';
 import 'package:telepathy/screens/settings/sections/overlay/overlay_position_widget.dart';
 import 'package:telepathy/core/rust/overlay.dart';
@@ -104,31 +105,27 @@ class OverlaySettingsState extends State<OverlaySettings> {
                   ? 'Disable overlay'
                   : 'Enable overlay',
               onPressed: () async {
-                if (_networkSettingsController.overlayConfig.enabled) {
-                  await _overlay.disable();
-                  _networkSettingsController.overlayConfig.enabled = false;
-
-                  setState(() {
-                    overlayVisible = false;
-                  });
-                } else {
+                final bool enable =
+                    !_networkSettingsController.overlayConfig.enabled;
+                if (enable) {
                   await _overlay.enable();
-                  _networkSettingsController.overlayConfig.enabled = true;
-
-                  if (_stateController.isCallActive) {
-                    unawaited(_overlay.show_());
-
-                    setState(() {
-                      overlayVisible = true;
-                    });
-                  } else {
-                    setState(() {
-                      overlayVisible = false;
-                    });
-                  }
+                } else {
+                  await _overlay.disable();
                 }
-
+                _networkSettingsController.overlayConfig.enabled = enable;
                 unawaited(_networkSettingsController.saveOverlayConfig());
+
+                final bool show = enable && _stateController.isCallActive;
+                if (show) {
+                  unawaited(_overlay.show_());
+                }
+                // The system can take longer to switch than the section
+                // stays open.
+                if (mounted) {
+                  setState(() {
+                    overlayVisible = show;
+                  });
+                }
               },
               width: 110,
               height: 25,
@@ -149,7 +146,7 @@ class OverlaySettingsState extends State<OverlaySettings> {
               setState(() {});
             },
             min: 0,
-            max: 70),
+            max: maxOverlayFontHeight.toDouble()),
         const SizedBox(height: 15),
         Row(
           children: [

@@ -45,7 +45,7 @@ tags: [room-races, pending-admission, cold-join, call-slot, atomic-publish, drop
 
 ## Solution
 
-Three coordinated changes, all in `rust/telepathy-core/src/internal.rs`, `internal/core.rs`, `internal/helpers.rs`, and `internal/state.rs`.
+Three coordinated changes. The registry is now in `rust/telepathy-core/src/engine/room/registry/` and the join in `engine/room/join/mod.rs`. The code below is from the fix.
 
 **1. Acquire + snapshot atomically; install admission before any await.**
 
@@ -121,9 +121,9 @@ The `Drop`-based abort guard converts a class of "remember to clean up at every 
 
 ### Test coverage
 
-- `cold_room_join_admits_member_before_room_state_publication` (room/lifecycle.rs) — gates peer B's `setup_call` via `InputSampleRateGate`, then has peer A dial in while B is parked. Asserts A's dial is admitted and B's `current_room_generation()` is still `None` (proving admission precedes publication). Releases the gate and asserts both reach `RoomCall` with no spurious leaves.
-- `reciprocal_room_joins_use_one_canonical_session_without_churn` (room/lifecycle.rs) — both peers issue `join_room` concurrently and end up with exactly one canonical session per peer, no churn.
-- `room_session_collision_handoff_keeps_membership_until_replacement_is_admitted` (room/lifecycle.rs) — covers the `Drop`-guard path: a cancelled replacement does not leak queued joins.
+- `cold_room_join_admits_member_before_room_state_publication` (room/join/connecting.rs) — gates peer B's `setup_call` via `InputSampleRateGate`, then has peer A dial in while B is parked. Asserts A's dial is admitted and B's `current_room_generation()` is still `None` (proving admission precedes publication). Releases the gate and asserts both reach `RoomCall` with no spurious leaves.
+- `reciprocal_room_joins_use_one_canonical_session_without_churn` (room/members/dialing.rs) — both peers issue `join_room` concurrently and end up with exactly one canonical session per peer, no churn.
+- `room_session_collision_handoff_keeps_membership_until_replacement_is_admitted` (room/members/session_handoff.rs) — covers the `Drop`-guard path: a cancelled replacement does not leak queued joins.
 
 ## Related Issues
 
