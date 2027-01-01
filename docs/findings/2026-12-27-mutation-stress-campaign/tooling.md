@@ -92,6 +92,7 @@ with a run on macOS and iOS. The table of findings covers all seven.
 | MS-TOOLING-80 | Missing test | - | `system-tests/tests` | No system test shows that a contact is looked up on the PKARR server alone | Added |
 | MS-TOOLING-81 | Cleanup | - | `system-tests/`, skill, `CONTRIBUTING.md` | An attribute and the wording of the DNS path were left | Removed |
 | MS-TOOLING-82 | Docs | Low | `docs/CLI.md`, `PRIVACY.md` | Neither says what the end of DNS lookups does to removed options, to older versions and to servers of one's own | Fixed. The effective date is open |
+| MS-TOOLING-83 | Flaky test | Low | `tests/pytest_hooks/test_session.py` | The stand-in CLI wrote its error output after it reported ready, and the test could stop it in between | Fixed, `56945b81` |
 
 Solution notes:
 [command lines](../../solutions/runtime-errors/cli-command-lines-read-the-wrong-way-2026-12-27.md) (01, 02, 03, 05, 21, 32),
