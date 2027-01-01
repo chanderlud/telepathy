@@ -252,6 +252,63 @@ async fn a_relay_caller_gets_direct_addresses_only_after_becoming_a_contact() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn damaged_initial_packets_open_no_session_and_produce_one_diagnostic() {
+    let (key, _) = identity("Alice Nakamura");
+    let (bob_key, bob) = identity("Bob Okafor");
+    let prompts = EventLog::default();
+    let mut client = Client::new(RecordingEvents {
+        incoming_call: Some(observe({
+            let prompts = prompts.clone();
+            move |_| {
+                prompts.record(());
+                Box::pin(async {})
+            }
+        })),
+        ..Default::default()
+    });
+    client.start(&key, &[]).await;
+
+    let dialer = bind_dialer(bob_key).await;
+    let route = UdpSocket::bind((loopback(), 0)).await.unwrap();
+    let address = route.local_addr().unwrap();
+    let target = EndpointAddr::new(key.public()).with_ip_addr(address);
+    let mut packet = [0; 2048];
+    let length = tokio::select! {
+        received = timeout(BOUND, route.recv(&mut packet)) => received.unwrap().unwrap(),
+        _ = dialer.connect(target, SESSION_ALPN) => panic!("the route holds the first packet"),
+    };
+    // Simulate damage in transit while keeping the datagram recognizable as QUIC.
+    packet[length - 1] ^= 1;
+    let to_client = address_of(&key);
+    route.send_to(&packet[..length], to_client).await.unwrap();
+    wait_for_log_line(&["incoming_packet_rejected"], "first damaged packet").await;
+    route.send_to(&packet[..length], to_client).await.unwrap();
+
+    // A clean dial can still get as far as the contact check.
+    assert_refused(
+        &dialer,
+        EndpointAddr::new(key.public()).with_ip_addr(to_client),
+        "Bob",
+    )
+    .await;
+    assert!(client.handle.session_id(&bob.get_peer_id()).await.is_none());
+    client.handle.shutdown().await;
+    dialer.close().await;
+
+    let logged = log_lines_containing(&["incoming_packet_rejected"]);
+    assert_eq!(logged.len(), 1);
+    assert!(logged[0].contains("INFO"));
+    assert!(!logged[0].contains(&address.to_string()));
+    assert!(log_lines_containing(&["incoming_connection", &address.to_string()]).is_empty());
+    assert!(log_lines_containing(&["accept_incoming_failed"]).is_empty());
+    assert_eq!(
+        log_lines_containing(&["incoming_packets_rejected", "count=2"]).len(),
+        1
+    );
+    assert_eq!(prompts.len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_contact_that_dials_before_the_endpoint_is_up_is_admitted() {
     let (key, _) = identity("Alice Nakamura");
     let (bob_key, bob) = identity("Bób Ødegård");

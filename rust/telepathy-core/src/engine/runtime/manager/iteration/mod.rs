@@ -10,8 +10,9 @@ use crate::engine::session::Sessions;
 use crate::engine::{Result, error::ErrorKind};
 use crate::types::ManagerState;
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use iroh::endpoint::Incoming;
+use iroh::endpoint::{ConnectionError, Incoming};
 use iroh::{Endpoint, PublicKey};
+use noq_proto::TransportErrorCode;
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -67,6 +68,7 @@ where
     directory: DirectoryHandle,
     directory_task: Option<JoinHandle<()>>,
     handshakes: Arc<Semaphore>,
+    rejected_initials: u64,
     workers: FuturesUnordered<JoinHandle<WorkerExit>>,
     direct_dials: HashMap<PublicKey, RunningDial>,
     room_dials: RoomDialScheduler,
@@ -96,6 +98,7 @@ where
             directory,
             directory_task: Some(directory_task),
             handshakes: Arc::new(Semaphore::new(MAX_INCOMING_HANDSHAKES)),
+            rejected_initials: 0,
             workers: FuturesUnordered::new(),
             direct_dials: HashMap::new(),
             room_dials: RoomDialScheduler::default(),
@@ -169,9 +172,9 @@ where
                     }
                 }
                 (handshake, Some(incoming)) = next_incoming(&self.endpoint, &self.handshakes) => {
-                    info!(event = "incoming_connection", remote_addr = ?incoming.remote_addr());
                     match incoming.accept() {
                         Ok(accepting) => {
+                            info!(event = "incoming_connection", remote_addr = ?accepting.remote_addr());
                             let sessions = self.sessions.clone();
                             let scope = self.scope.clone();
                             let directory = self.directory.clone();
@@ -181,6 +184,12 @@ where
                                     .await;
                                 WorkerExit::Incoming
                             }.in_current_span()));
+                        }
+                        Err(error) if unauthenticated_initial(&error) => {
+                            self.rejected_initials += 1;
+                            if self.rejected_initials == 1 {
+                                info!(event = "incoming_packet_rejected", "Ignored an unauthenticated QUIC packet before opening a session");
+                            }
                         }
                         Err(error) => warn!(event = "accept_incoming_failed", error = %error),
                     }
@@ -331,6 +340,12 @@ where
 
     async fn drain(mut self, states: &FrontendEvents) -> Result<()> {
         debug!(event = "manager_teardown_start");
+        if self.rejected_initials > 1 {
+            info!(
+                event = "incoming_packets_rejected",
+                count = self.rejected_initials
+            );
+        }
         self.scope.cancel();
         self.room_dials.cancel_all();
         self.sessions.rooms.revoke_admission();
@@ -366,6 +381,14 @@ where
         debug!(event = "endpoint_closed");
         result
     }
+}
+
+// noq reports a failed QUIC Initial check under the same code as other protocol
+// errors. Keep warning on those, including if the library changes its reason.
+fn unauthenticated_initial(error: &ConnectionError) -> bool {
+    matches!(error, ConnectionError::TransportError(error)
+        if error.code == TransportErrorCode::PROTOCOL_VIOLATION
+            && error.reason == "authentication failed")
 }
 
 /// The next incoming connection, taken once there is room for its handshake.
