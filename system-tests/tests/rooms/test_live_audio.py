@@ -9,14 +9,16 @@ import pytest
 from harness.clients.audio import (
     BUILT_IN,
     BUILT_IN_SIGNAL,
+    PROBE,
     USB,
     USB_SIGNAL,
+    ProbeError,
     drain_playback,
     exercise_live_devices_and_denoise,
-    measure_download_rate,
     set_codec,
     set_device,
     wait_for_playback,
+    wait_for_probe,
 )
 from harness.clients.messages import call_state_name, send_ok
 from harness.clients.rooms import RoomCliGroup, join_room_from_all, wait_for_room_mesh_connected
@@ -42,19 +44,20 @@ async def test_room_changes_live_devices_and_denoise_and_keeps_its_codec(
     await exercise_live_devices_and_denoise(alice, bob)
     await set_device(carol, "input", USB)
     await drain_playback(bob)
-    before = await measure_download_rate(bob)
-    while_muted = await drain_playback(bob)
-    assert any(index in BUILT_IN_SIGNAL for index, _ in while_muted)
+    while_muted = await wait_for_playback(bob, BUILT_IN, BUILT_IN_SIGNAL)
     assert not any(index in USB_SIGNAL for index, _ in while_muted)
+    await set_device(alice, "input", PROBE)
+    await wait_for_probe(bob, ProbeError.ROOM_VBR_5)
     await asyncio.gather(set_codec(alice, enabled=False), set_codec(bob, enabled=False))
-    after = await measure_download_rate(bob)
-    await drain_playback(bob)
-    await wait_for_playback(bob, BUILT_IN, BUILT_IN_SIGNAL)
-    assert 0.8 * before < after < 1.2 * before, (before, after)
+    await wait_for_probe(bob, ProbeError.ROOM_VBR_5)
+    await set_device(alice, "input", None)
     await asyncio.gather(
         *(set_codec(actor, enabled=True, vbr=True, residual_bits=5.0) for actor in (alice, bob))
     )
 
+    await drain_playback(bob)
+    await wait_for_playback(bob, BUILT_IN, BUILT_IN_SIGNAL)
+    await drain_playback(bob)
     await send_ok(carol, "carol", {"cmd": "set_muted", "args": {"value": False}})
     await wait_for_playback(bob, BUILT_IN, BUILT_IN_SIGNAL, USB_SIGNAL)
     await set_device(bob, "output", USB)

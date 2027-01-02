@@ -9,11 +9,16 @@ import pytest
 from harness.clients.audio import (
     BUILT_IN,
     BUILT_IN_SIGNAL,
-    drain_playback,
+    PROBE,
+    SUPPRESSED_SIGNAL,
+    USB,
+    USB_SIGNAL,
+    ProbeError,
     exercise_live_devices_and_denoise,
-    measure_download_rate,
     set_codec,
+    set_device,
     wait_for_playback,
+    wait_for_probe,
 )
 from harness.clients.calls import call_and_wait_connected_since
 from harness.clients.messages import is_call_state, send_ok, wait_for_message_since
@@ -67,32 +72,38 @@ async def test_direct_call_renegotiates_codec_in_both_directions(
     await connect_pair_sessions(alice, bob)
     origins = await call_and_wait_connected_since(alice, bob, label="live codec changes")
 
-    async def measure() -> list[float]:
-        traffic = await asyncio.gather(measure_download_rate(alice), measure_download_rate(bob))
-        await asyncio.gather(drain_playback(alice), drain_playback(bob))
-        await asyncio.gather(
-            wait_for_playback(alice, BUILT_IN, BUILT_IN_SIGNAL),
-            wait_for_playback(bob, BUILT_IN, BUILT_IN_SIGNAL),
-        )
-        return traffic
+    async def expect_both(expected: ProbeError) -> None:
+        await asyncio.gather(wait_for_probe(alice, expected), wait_for_probe(bob, expected))
 
-    raw = await measure()
+    await asyncio.gather(set_device(alice, "input", PROBE), set_device(bob, "input", PROBE))
+    await expect_both(ProbeError.PCM)
     await set_codec(alice, enabled=True)
-    cbr = await measure()
+    await expect_both(ProbeError.CBR_8)
     await set_codec(bob, enabled=True, vbr=True, residual_bits=2.0)
-    vbr = await measure()
+    await expect_both(ProbeError.VBR_2)
     await set_codec(bob, enabled=False)
-    cbr_again = await measure()
+    await expect_both(ProbeError.CBR_8)
     await set_codec(alice, enabled=False)
-    raw_again = await measure()
+    await expect_both(ProbeError.PCM)
 
-    for actor, high, medium, low, medium_again, high_again in zip(
-        ("alice", "bob"), raw, cbr, vbr, cbr_again, raw_again, strict=True
-    ):
-        samples = (high, medium, low, medium_again, high_again)
-        assert medium < high * 0.8, (actor, samples)
-        assert low < medium * 0.75, (actor, samples)
-        assert 0.8 * medium < medium_again < 1.2 * medium, (actor, samples)
-        assert 0.8 * high < high_again < 1.2 * high, (actor, samples)
+    await _finish_original_call(alice, bob, origins)
 
+
+@pytest.mark.asyncio
+@pytest.mark.capture_audio_frame_indices
+@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+async def test_direct_call_can_enable_noise_suppression_after_starting_at_24khz(
+    cli_pair: dict[str, CliProcess], profile: NetworkProfile
+) -> None:
+    alice, bob = cli_pair["alice"], cli_pair["bob"]
+    await set_device(alice, "input", USB)
+    await set_device(bob, "output", USB)
+    await connect_pair_sessions(alice, bob)
+    origins = await call_and_wait_connected_since(alice, bob, label="24 kHz headset")
+    await wait_for_playback(bob, USB, USB_SIGNAL)
+    for enabled, expected in [(True, SUPPRESSED_SIGNAL), (False, USB_SIGNAL)]:
+        await send_ok(alice, "alice", {"cmd": "set_denoise", "args": {"value": enabled}})
+        await wait_for_playback(bob, USB, expected)
+    await set_device(alice, "input", None)
+    await wait_for_playback(bob, USB, BUILT_IN_SIGNAL)
     await _finish_original_call(alice, bob, origins)

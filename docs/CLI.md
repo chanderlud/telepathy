@@ -167,10 +167,12 @@ Notes:
 `drain_audio_frame_indices` is a test-only command used with `--capture-audio-frame-indices`. It
 atomically returns and clears up to 512 frame indices decoded from played samples and the IDs
 of the devices that played them. The built-in microphone uses positive indices and the USB
-microphone uses negative indices.
+microphone uses negative indices. Each frame also reports the mean absolute sample error
+against the repeating 480-sample `probe` microphone signal, in signed 16-bit PCM units.
+Use the built-in speaker at unity gain with noise suppression off to measure codec distortion.
 
 ```json
-{"kind":"result","id":"<string>","data":{"indices":[1,2,-4],"output_device_ids":["mock","mock","usb"]}}
+{"kind":"result","id":"<string>","data":{"indices":[1,2,-4],"output_device_ids":["mock","mock","usb"],"probe_errors":[8190,8191,8250]}}
 ```
 
 ### Events
