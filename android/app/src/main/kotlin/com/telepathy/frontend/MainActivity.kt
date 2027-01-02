@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
@@ -38,6 +39,13 @@ class MainActivity: FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "telepathy/clipboard")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "showsCopyFeedback" -> result.success(Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                    else -> result.notImplemented()
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "telepathy/files")
             .setMethodCallHandler { call, result ->
                 val file = File(call.argument<String>("path")!!)

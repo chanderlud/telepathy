@@ -239,17 +239,21 @@ void main() {
     }
   });
 
-  testWidgets('Copy Peer ID copies the row profile peer ID',
+  testWidgets('Copy Peer ID waits for the inactive profile ID to be written',
       (WidgetTester tester) async {
     final profilesController = FakeProfilesController()
       ..addProfile('Ada Lovelace')
       ..addProfile('Grace Hopper');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('telepathy/clipboard'), (call) async => false);
+    final Completer<void> write = Completer<void>();
     final List<Object?> clipboard = <Object?>[];
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       SystemChannels.platform,
       (MethodCall call) async {
         if (call.method == 'Clipboard.setData') {
           clipboard.add((call.arguments as Map<Object?, Object?>)['text']);
+          await write.future;
         }
         return null;
       },
@@ -271,6 +275,38 @@ void main() {
     await tester.pump();
 
     expect(clipboard, <Object?>['peer-profile-1']);
+    expect(find.text('Peer ID copied'), findsNothing);
+    write.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Peer ID copied'), findsOneWidget);
+    expect(find.bySemanticsLabel('Peer ID copied'), findsOneWidget);
+    await tester.pump(TpToast.defaultDuration);
+    await tester.pumpAndSettle();
+    expect(find.text('Peer ID copied'), findsNothing);
+  },
+      variant: const TargetPlatformVariant(<TargetPlatform>{
+        TargetPlatform.iOS,
+        TargetPlatform.android,
+        TargetPlatform.linux,
+      }));
+
+  testWidgets('Copy Peer ID reports an unavailable clipboard', (tester) async {
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (MethodCall call) async {
+        if (call.method == 'Clipboard.setData') throw MissingPluginException();
+        return null;
+      },
+    );
+    await tester.pumpProfileSettings(
+      profilesController: FakeProfilesController()..addProfile('Grace Hopper'),
+    );
+
+    await tester.tap(buttonOf(find.bySemanticsLabel('Copy Peer ID')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Could not copy peer ID'), findsOneWidget);
+    expect(find.text('Peer ID copied'), findsNothing);
   });
 
   // The user can dismiss the confirmation or open something else before storage

@@ -49,6 +49,7 @@ class TpSelectableText extends StatefulWidget {
 
 class _TpSelectableTextState extends State<TpSelectableText> {
   FocusNode? _ownedFocusNode;
+  String? _selectedText;
 
   Future<void> _copy() async {
     final FlutterView? view = View.maybeOf(context);
@@ -87,8 +88,12 @@ class _TpSelectableTextState extends State<TpSelectableText> {
         focusNode: focusNode,
         selectionControls: tpTextSelectionControls,
         magnifierConfiguration: tpTextMagnifierConfiguration,
-        contextMenuBuilder: tpSelectableRegionContextMenu,
-        onSelectionChanged: widget.onSelectionChanged,
+        contextMenuBuilder: (_, region) =>
+            tpSelectableRegionContextMenu(region, () => _selectedText),
+        onSelectionChanged: (selection) {
+          _selectedText = selection?.plainText;
+          widget.onSelectionChanged?.call(selection);
+        },
         child: Builder(
           builder: (BuildContext context) => Semantics(
             container: true,

@@ -54,6 +54,7 @@ void main() {
 
     await copyAttachment(tester, File(path));
 
+    expect(find.text('File copied'), findsOneWidget);
     expect(clipboard.items, hasLength(1));
     expect(clipboard.items.single.values, <Object?>[
       'file:///home/ada/Downloads/Telepathy/Trip%20Photo%202026.png',
@@ -62,6 +63,21 @@ void main() {
     expect(pasted, isNotNull,
         reason: 'the clipboard library only reads file:// URLs back');
     expect(pasted!.toFilePath(), path);
+  }, variant: desktops);
+
+  testWidgets('Copy waits for the desktop clipboard to finish', (tester) async {
+    final Completer<void> write = Completer<void>();
+    clipboard.writing = write.future;
+    const String path = '/home/ada/Downloads/Telepathy/notes.txt';
+
+    await copyAttachment(tester, File(path));
+    expect(find.text('File copied'), findsNothing);
+    expect(clipboard.items, isEmpty);
+
+    write.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('File copied'), findsOneWidget);
+    expect((await clipboard.readFileUri())?.toFilePath(), path);
   }, variant: desktops);
 
   testWidgets('a name without spaces is copied as the plain file URL',
@@ -108,6 +124,8 @@ void main() {
     await copyAttachment(
         tester, File('/home/ada/Downloads/Telepathy/notes.txt'));
 
+    expect(find.text('Could not copy file'), findsOneWidget);
+    expect(find.text('File copied'), findsNothing);
     expect(clipboard.items, isEmpty);
     expect(
         console.logs.skip(logsBefore).map((Log log) => log.message), <Matcher>[
@@ -126,6 +144,7 @@ class _NativeClipboard {
   List<Map<String, Object?>> _items = const <Map<String, Object?>>[];
   int _nextProviderId = 1;
   PlatformException? _refusal;
+  Future<void>? writing;
 
   /// The items on the clipboard, each as its data keyed by platform format.
   List<Map<String, Object?>> get items => _items;
@@ -175,7 +194,8 @@ class _NativeClipboard {
     throw PlatformException(code: 'unexpected-call', message: call.method);
   }
 
-  Object? _writer(MethodCall call) {
+  Future<Object?> _writer(MethodCall call) async {
+    await writing;
     if (call.method != 'writeToClipboard') {
       throw PlatformException(code: 'unexpected-call', message: call.method);
     }

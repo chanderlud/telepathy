@@ -235,10 +235,12 @@ class ProfileSettingsState extends State<ProfileSettings> {
                         const SizedBox(width: 10),
                         TpIconButton(
                             tooltip: 'Copy Peer ID',
-                            onPressed: () {
-                              unawaited(Clipboard.setData(
-                                  ClipboardData(text: profile.peerId)));
-                            },
+                            onPressed: () => unawaited(tpCopyText(
+                                  context,
+                                  profile.peerId,
+                                  success: 'Peer ID copied',
+                                  failure: 'Could not copy peer ID',
+                                )),
                             icon: const TpIcon(
                               TpIcons.copy,
                               semanticLabel: 'Copy Peer ID',
