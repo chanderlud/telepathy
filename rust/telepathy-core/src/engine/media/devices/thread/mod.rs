@@ -140,6 +140,12 @@ impl DeviceThread {
         if WORKS_FOR.get() == self.address() {
             return job();
         }
+        self.queue(device, job);
+    }
+
+    /// Like [`Self::post`], but never in place, for a job that must not run inside the
+    /// driver's own callback.
+    pub(crate) fn queue(&self, device: AudioStreamDirection, job: impl FnOnce() + Portable) {
         _ = self.enqueue(Job {
             call: Box::new(job),
             device: Some(device),

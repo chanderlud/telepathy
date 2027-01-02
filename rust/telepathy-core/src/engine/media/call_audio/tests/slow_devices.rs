@@ -44,12 +44,15 @@ pub(super) struct SlowDevices {
     pub(super) microphone: Gate,
     pub(super) speaker: Gate,
     pub(super) speaker_is_missing: Arc<AtomicBool>,
+    pub(super) invalidate_on_open: Arc<AtomicBool>,
     pub(super) opened: Arc<AtomicUsize>,
     pub(super) open: Arc<AtomicUsize>,
     /// The thread that closed each stream.
     pub(super) closed_on: Arc<Mutex<Vec<Option<String>>>>,
     /// The error callbacks of the microphones, the oldest first.
     pub(super) microphone_errors: Arc<Mutex<Vec<StreamErrorCallback>>>,
+    /// The error callbacks of the speakers, the oldest first.
+    pub(super) speaker_errors: Arc<Mutex<Vec<StreamErrorCallback>>>,
 }
 
 impl SlowDevices {
@@ -101,13 +104,21 @@ impl AudioHost for SlowDevices {
     fn open_output(
         &self,
         _: Option<&str>,
-        _: Option<StreamErrorCallback>,
+        on_error: Option<StreamErrorCallback>,
     ) -> std::result::Result<(impl AudioOutput + Send + 'static, u32, OpenStream), DeviceError>
     {
         self.speaker.pass();
         if self.speaker_is_missing.load(Relaxed) {
             return Err(DeviceError::NoOutputDevice);
         }
+        let mut on_error = on_error;
+        if self.invalidate_on_open.load(Relaxed) {
+            on_error.as_mut().unwrap()(telepathy_audio::CpalError::with_message(
+                telepathy_audio::CpalErrorKind::StreamInvalidated,
+                "speaker disconnected",
+            ));
+        }
+        self.speaker_errors.lock().unwrap().extend(on_error);
         Ok((MockAudioOutput, 48_000, self.stream()))
     }
 }

@@ -102,7 +102,7 @@ async fn a_stalled_speaker_holds_at_most_a_second_of_audio() {
 fn a_microphone_nobody_reads_drops_new_frames_and_keeps_running() {
     let limit = live_queue_frames(48_000);
     let (sender, receiver) = kanal::bounded_async(limit);
-    let sink = KanalSink::new(sender, 0);
+    let sink = KanalSink::new(sender, 0, Arc::default());
     for frame in 0..=limit {
         let frame = Bytes::from(frame.to_be_bytes().to_vec());
         assert!(sink.send(frame).is_ok(), "a full queue is not an error");
@@ -199,16 +199,18 @@ fn a_departed_members_speaker_failure_does_not_veto_the_switch() {
     let speaker = || {
         StreamReporter::new(
             AudioStreamDirection::Output,
+            Arc::default(),
             errors.clone(),
             Arc::default(),
             Some(staging.clone()),
+            #[cfg(not(target_family = "wasm"))]
+            Arc::new(|| {}),
         )
     };
     let leaving = speaker();
     let staying = speaker();
-    let retiring = leaving.retirement();
     leaving.processor_exit(Ok(ProcessorEnd::DeviceEnded));
-    drop(retiring);
+    leaving.retired().store(true, Relaxed);
     staging.commit().unwrap();
     assert!(call.try_recv().is_err());
     staying.processor_exit(Ok(ProcessorEnd::DeviceEnded));

@@ -1,3 +1,4 @@
+mod reopened_streams;
 mod slow_devices;
 
 use super::*;

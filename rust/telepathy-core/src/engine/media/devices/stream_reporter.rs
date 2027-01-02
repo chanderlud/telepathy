@@ -2,6 +2,8 @@ use crate::engine::error::{AudioStreamDirection, AudioStreamError};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use telepathy_audio::CpalError;
+#[cfg(not(target_family = "wasm"))]
+use telepathy_audio::CpalErrorKind;
 use telepathy_audio::error::is_stream_diagnostic;
 use telepathy_audio::io::ProcessorEnd;
 use tokio::sync::Notify;
@@ -17,32 +19,58 @@ pub(super) struct StreamReporter {
     errors: UnboundedSender<AudioStreamError>,
     end_call: Arc<Notify>,
     staging: Option<Staging>,
+    /// Asks for a new stream in place of this one. The browser cannot open one.
+    #[cfg(not(target_family = "wasm"))]
+    reopen: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl StreamReporter {
+    /// `retired` is set once the stream is no longer in use.
     pub(super) fn new(
         direction: AudioStreamDirection,
+        retired: Arc<AtomicBool>,
         errors: UnboundedSender<AudioStreamError>,
         end_call: Arc<Notify>,
         staging: Option<Staging>,
+        #[cfg(not(target_family = "wasm"))] reopen: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
         Self {
             direction,
-            retired: Arc::default(),
+            retired,
             errors,
             end_call,
             staging,
+            #[cfg(not(target_family = "wasm"))]
+            reopen,
         }
     }
 
-    /// Marks the stream as no longer in use once it drops.
-    pub(super) fn retirement(&self) -> StreamRetirement {
-        StreamRetirement(Arc::clone(&self.retired))
+    pub(super) fn retired(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.retired)
     }
 
     pub(super) fn device_error(&self, error: &CpalError) {
         if is_stream_diagnostic(error) {
             warn!(direction = ?self.direction, %error, "audio_stream_diagnostic");
+            return;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if error.kind() == CpalErrorKind::StreamInvalidated {
+            // An invalid replacement must leave the working route in place.
+            if let Some(staging) = &self.staging
+                && staging.record_failure(&AudioStreamError::new(
+                    self.direction,
+                    error.to_string(),
+                    self.retired(),
+                ))
+            {
+                return;
+            }
+            // One change of the device can invalidate a stream several times.
+            if !self.retired.swap(true, Relaxed) {
+                warn!(direction = ?self.direction, %error, "audio_stream_invalidated");
+                (self.reopen)();
+            }
             return;
         }
         self.report(error.to_string());
@@ -61,7 +89,7 @@ impl StreamReporter {
         }
     }
 
-    fn report(&self, message: String) {
+    pub(super) fn report(&self, message: String) {
         if self.retired.load(Relaxed) {
             debug!(direction = ?self.direction, message, "retired_audio_stream_ended");
             return;
@@ -76,20 +104,6 @@ impl StreamReporter {
         if self.errors.send(error).is_err() {
             self.end_call.notify_one();
         }
-    }
-}
-
-pub(super) struct StreamRetirement(Arc<AtomicBool>);
-
-impl StreamRetirement {
-    pub(super) fn retire(&self) {
-        self.0.store(true, Relaxed);
-    }
-}
-
-impl Drop for StreamRetirement {
-    fn drop(&mut self) {
-        self.retire();
     }
 }
 
