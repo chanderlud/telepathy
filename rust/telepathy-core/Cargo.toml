@@ -44,7 +44,9 @@ windows = { version = "0.101", features = ["Win32_Graphics", "Win32_Graphics_Gdi
 widestring = "1.2"
 
 [target.'cfg(target_os = "ios")'.dependencies]
+block2 = "0.6"
 objc2 = "*"
+objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSessionRoute", "AVAudioSessionTypes"] }
 objc2-foundation = "*"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
