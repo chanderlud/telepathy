@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/controllers/state_controller.dart';
+import 'package:telepathy/core/calls/call_actions.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/types.dart';
@@ -26,8 +27,11 @@ Future<void> runOutgoingCallStartLifecycle({
     if (stateController.callLifecycle != CallLifecycle.connecting) return;
     await requestCallNotifications();
     if (stateController.callLifecycle != CallLifecycle.connecting) return;
-    final bool running = await stateController.mobileCall
-        .start(() => stateController.hangUp(telepathy));
+    final bool running = await startMobileCall(
+      stateController: stateController,
+      telepathy: telepathy,
+      player: player,
+    );
     if (!running || stateController.callLifecycle != CallLifecycle.connecting) {
       return;
     }

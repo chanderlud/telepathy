@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
+import 'package:telepathy/core/calls/call_actions.dart';
 import 'package:telepathy/core/constants/audio_constants.dart';
 import 'package:telepathy/core/calls/sound_effects.dart';
 import 'package:telepathy/core/files/asset_loader.dart';
@@ -311,23 +312,12 @@ class _CallControlsState extends State<CallControls> {
                                   semanticLabel: stateController.isMuted
                                       ? 'Unmute microphone'
                                       : 'Mute microphone',
-                                  onPressed: () async {
-                                    if (stateController.isDeafened) {
-                                      return;
-                                    }
-
-                                    stateController.mute();
-                                    final bool muted = stateController.isMuted;
-                                    telepathy.setMuted(muted: muted);
-
-                                    final sound = muted ? 'mute' : 'unmute';
-                                    final bytes = await readSeaBytes(sound);
-                                    otherSoundHandle = await playSoundEffect(
-                                      player: player,
-                                      bytes: bytes,
-                                      sound: sound,
-                                    );
-                                  },
+                                  onPressed: () => setCallMuted(
+                                        stateController: stateController,
+                                        telepathy: telepathy,
+                                        player: player,
+                                        muted: !stateController.isMuted,
+                                      ),
                                   icon: TpIcon(stateController.isDeafened |
                                           stateController.isMuted
                                       ? TpIcons.microphoneOff

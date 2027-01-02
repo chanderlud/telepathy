@@ -5,6 +5,7 @@ struct CallAttributes: ActivityAttributes {
   struct ContentState: Codable, Hashable {
     let name: String
     let muted: Bool
+    let deafened: Bool
     let reconnecting: Bool
     let waiting: Bool
   }

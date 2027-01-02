@@ -15,8 +15,10 @@
 		508522AE18CFA3210718E893 /* CallWidget.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 7072696A871478675DF0149C /* CallWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		516FEBB2479666AC64367DDC /* CallActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D8F2EEC0BAF295A5943FF1F /* CallActivity.swift */; };
 		5CB8B0B3CB63FAB85E29F1FE /* CallAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2F606A98726A50E1D7BC516 /* CallAttributes.swift */; };
+		DA57F104BAFBB6E1EE6FEAC2 /* CallControlIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA57F104BAFBB6E1EE6FEAC1 /* CallControlIntent.swift */; };
 		74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74858FAE1ED2DC5600515810 /* AppDelegate.swift */; };
 		787F20AD695B978CEF1D8E93 /* CallAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2F606A98726A50E1D7BC516 /* CallAttributes.swift */; };
+		DA57F104BAFBB6E1EE6FEAC3 /* CallControlIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA57F104BAFBB6E1EE6FEAC1 /* CallControlIntent.swift */; };
 		94DABBC8CB9A14AE050E3F97 /* Pods_Runner.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9DC1C6207CCC653BD520D54D /* Pods_Runner.framework */; };
 		97C146FC1CF9000F007C117D /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FA1CF9000F007C117D /* Main.storyboard */; };
 		97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FD1CF9000F007C117D /* Assets.xcassets */; };
@@ -91,6 +93,7 @@
 		A55307C053F8A8594B348F1D /* Pods-RunnerTests.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-RunnerTests.debug.xcconfig"; path = "Target Support Files/Pods-RunnerTests/Pods-RunnerTests.debug.xcconfig"; sourceTree = "<group>"; };
 		BC2005F3013B1B96D388202F /* Pods_RunnerTests.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_RunnerTests.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		E2F606A98726A50E1D7BC516 /* CallAttributes.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CallAttributes.swift; sourceTree = "<group>"; };
+		DA57F104BAFBB6E1EE6FEAC1 /* CallControlIntent.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CallControlIntent.swift; sourceTree = "<group>"; };
 		E4C0F6DA6C56A15B80DB8818 /* Pods-Runner.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.release.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.release.xcconfig"; sourceTree = "<group>"; };
 		EDA7E512E9C7CD486F1E8CA1 /* Pods-Runner.profile.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.profile.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.profile.xcconfig"; sourceTree = "<group>"; };
 		F08FC65000A94580DF1A945D /* Pods-RunnerTests.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-RunnerTests.release.xcconfig"; path = "Target Support Files/Pods-RunnerTests/Pods-RunnerTests.release.xcconfig"; sourceTree = "<group>"; };
@@ -211,6 +214,7 @@
 			children = (
 				0CE4DF71E4D91CAD4EDCAC38 /* Info.plist */,
 				E2F606A98726A50E1D7BC516 /* CallAttributes.swift */,
+				DA57F104BAFBB6E1EE6FEAC1 /* CallControlIntent.swift */,
 				1771BE5A89D171B4ED2EA12D /* CallWidget.swift */,
 			);
 			name = CallWidget;
@@ -477,6 +481,7 @@
 				74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */,
 				1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */,
 				787F20AD695B978CEF1D8E93 /* CallAttributes.swift in Sources */,
+				DA57F104BAFBB6E1EE6FEAC3 /* CallControlIntent.swift in Sources */,
 				516FEBB2479666AC64367DDC /* CallActivity.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -486,6 +491,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				5CB8B0B3CB63FAB85E29F1FE /* CallAttributes.swift in Sources */,
+				DA57F104BAFBB6E1EE6FEAC2 /* CallControlIntent.swift in Sources */,
 				B2D1B27088BBADA32E3884A0 /* CallWidget.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

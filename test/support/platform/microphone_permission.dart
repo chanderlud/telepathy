@@ -45,6 +45,9 @@ class FakeMicrophonePermission {
 
   Future<void> showCall(int generation) => _deliver('showCall', generation);
 
+  Future<void> setMuted(int generation, bool muted) =>
+      _deliver(muted ? 'mute' : 'unmute', generation);
+
   Future<void> _deliver(String method, int generation) async {
     await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .handlePlatformMessage(

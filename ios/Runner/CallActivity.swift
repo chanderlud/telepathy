@@ -14,10 +14,20 @@ final class CallActivity: NSObject, FlutterSceneLifeCycleDelegate {
   init(showCall: @escaping (Int64) -> Void) {
     self.showCall = showCall
     super.init()
+    // A scene can become active before the application is ready to start an activity.
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(requestIfActive), name: UIApplication.didBecomeActiveNotification,
+      object: nil)
     // Only the activities present at launch belong to a previous process.
     for stale in LiveCall.activities {
       Task { await stale.end(nil, dismissalPolicy: .immediate) }
     }
+  }
+
+  func generation(for activityID: String) -> Int64? {
+    // Flutter generations restart at launch. The ActivityKit ID also distinguishes processes.
+    guard activity?.id == activityID else { return nil }
+    return generation
   }
 
   func start(_ generation: Int64) {
@@ -45,12 +55,13 @@ final class CallActivity: NSObject, FlutterSceneLifeCycleDelegate {
       let startedAt = fields["startedAt"] as? Int64,
       let name = fields["name"] as? String,
       let muted = fields["muted"] as? Bool,
+      let deafened = fields["deafened"] as? Bool,
       let reconnecting = fields["reconnecting"] as? Bool,
       let waiting = fields["waiting"] as? Bool
     else { return }
 
     let state = CallAttributes.ContentState(
-      name: name, muted: muted, reconnecting: reconnecting, waiting: waiting)
+      name: name, muted: muted, deafened: deafened, reconnecting: reconnecting, waiting: waiting)
     if let activity {
       // Wait for earlier changes so a slow mute cannot overwrite a later unmute.
       update = Task { [update] in
@@ -66,7 +77,7 @@ final class CallActivity: NSObject, FlutterSceneLifeCycleDelegate {
     }
   }
 
-  private func requestIfActive() {
+  @objc private func requestIfActive() {
     // iOS allows local updates in the background, but requires a foreground start.
     guard let (attributes, state) = pending, UIApplication.shared.applicationState == .active
     else { return }
@@ -78,10 +89,6 @@ final class CallActivity: NSObject, FlutterSceneLifeCycleDelegate {
     } catch {
       NSLog("Could not show call Live Activity: %@", error.localizedDescription)
     }
-  }
-
-  func sceneDidBecomeActive(_ scene: UIScene) {
-    requestIfActive()
   }
 
   func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) -> Bool {
