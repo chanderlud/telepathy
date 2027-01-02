@@ -67,7 +67,8 @@ async fn stale_input_device_returns_room_setup_error_without_call_ended() {
     client_a
         .telepathy
         .set_input_device(Some(STALE_INPUT_DEVICE_ID.to_string()))
-        .await;
+        .await
+        .unwrap();
     client_a.telepathy.start_session(&contact_b).await;
     client_b.telepathy.start_session(&contact_a).await;
     wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
@@ -172,7 +173,8 @@ async fn stale_output_device_ends_direct_call_and_allows_retry() {
     client_a
         .telepathy
         .set_output_device(Some(STALE_OUTPUT_DEVICE_ID.to_string()))
-        .await;
+        .await
+        .unwrap();
     client_a.telepathy.start_session(&contact_b).await;
     client_b.telepathy.start_session(&contact_a).await;
     wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
@@ -203,7 +205,8 @@ async fn stale_output_device_ends_direct_call_and_allows_retry() {
     client_a
         .telepathy
         .set_output_device(Some(MOCK_DEVICE_ID.to_string()))
-        .await;
+        .await
+        .unwrap();
     client_a
         .telepathy
         .start_call(&contact_b)
@@ -261,7 +264,8 @@ async fn stale_output_device_ends_room_call_and_allows_retry() {
     client_a
         .telepathy
         .set_output_device(Some(STALE_OUTPUT_DEVICE_ID.to_string()))
-        .await;
+        .await
+        .unwrap();
     client_a.telepathy.start_session(&contact_b).await;
     client_b.telepathy.start_session(&contact_a).await;
     wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
@@ -301,7 +305,8 @@ async fn stale_output_device_ends_room_call_and_allows_retry() {
     client_a
         .telepathy
         .set_output_device(Some(MOCK_DEVICE_ID.to_string()))
-        .await;
+        .await
+        .unwrap();
     let (retry, ()) = tokio::join!(client_a.telepathy.audio_test(), async {
         device_probe
             .wait_for(DeviceSelectionOperation::OpenOutput, MOCK_DEVICE_ID, 1)
@@ -368,7 +373,8 @@ async fn stale_input_device_ends_direct_call_before_connection_and_allows_retry(
     client_a
         .telepathy
         .set_input_device(Some(STALE_INPUT_DEVICE_ID.to_string()))
-        .await;
+        .await
+        .unwrap();
     client_a.telepathy.start_session(&contact_b).await;
     client_b.telepathy.start_session(&contact_a).await;
     wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
@@ -403,7 +409,8 @@ async fn stale_input_device_ends_direct_call_before_connection_and_allows_retry(
     client_a
         .telepathy
         .set_input_device(Some(MOCK_DEVICE_ID.to_string()))
-        .await;
+        .await
+        .unwrap();
     client_a
         .telepathy
         .start_call(&contact_b)
@@ -460,7 +467,8 @@ async fn accepting_callee_stale_input_device_notifies_both_sides_and_releases_sl
     client_b
         .telepathy
         .set_input_device(Some(STALE_INPUT_DEVICE_ID.to_string()))
-        .await;
+        .await
+        .unwrap();
     client_a.telepathy.start_session(&contact_b).await;
     client_b.telepathy.start_session(&contact_a).await;
     wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
@@ -558,7 +566,8 @@ async fn accepting_callee_stale_input_device_releases_slot_when_control_stream_i
     client_b
         .telepathy
         .set_input_device(Some(STALE_INPUT_DEVICE_ID.to_string()))
-        .await;
+        .await
+        .unwrap();
     client_a.telepathy.start_session(&contact_b).await;
     client_b.telepathy.start_session(&contact_a).await;
     wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;

@@ -21,6 +21,7 @@ import 'package:telepathy/screens/settings/sections/networking/networking.dart';
 import 'package:telepathy/screens/settings/view.dart';
 
 import '../../../support/control_finders.dart';
+import '../../../support/fake_contact.dart';
 import '../../../support/mock_app.dart';
 import '../../../support/test_page.dart';
 
@@ -77,6 +78,18 @@ void main() {
     expect(app.audioDevices.periodicTimer, isNull);
     expect(app.audioDevices.hasLoadedDevices, isFalse,
         reason: 'there is nothing to look up');
+
+    app.state
+      ..setAcceptedCall(FakeContact(id: 'riley', contactNickname: 'Riley'), 2)
+      ..promotePendingCall();
+    await tester.pump();
+    expect(
+      find.text('Noise suppression and codec changes apply to this call.'),
+      findsOneWidget,
+    );
+    expect(find.text('Input Device'), findsNothing);
+    expect(find.text('Output Device'), findsNothing);
+
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 3));
   });

@@ -14,7 +14,7 @@ impl<H> TelepathyHandle<H>
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    /// Takes effect when the next call or audio test starts.
+    /// Updates direct calls and audio tests. Rooms use a shared codec.
     pub fn set_codec_config(&self, config: CodecConfig) {
         self.audio.set_codec_config(config);
     }
@@ -49,9 +49,8 @@ where
         self.audio.muted.store(muted, Relaxed);
     }
 
-    /// Changing the denoise flag will not affect the current call
     pub fn set_denoise(&self, denoise: bool) {
-        self.audio.denoise.store(denoise, Relaxed);
+        self.audio.set_denoise(denoise);
     }
 
     pub fn set_play_custom_ringtones(&self, play: bool) {
@@ -75,12 +74,12 @@ where
         self.audio.statistics_paused.store(false, Relaxed);
     }
 
-    pub async fn set_input_device(&self, device_id: Option<String>) {
-        *self.audio.input_device.lock().await = device_id;
+    pub async fn set_input_device(&self, device_id: Option<String>) -> Result<()> {
+        self.devices.switch_input(device_id).await
     }
 
-    pub async fn set_output_device(&self, device_id: Option<String>) {
-        *self.audio.output_device.lock().await = device_id;
+    pub async fn set_output_device(&self, device_id: Option<String>) -> Result<()> {
+        self.devices.switch_output(device_id).await
     }
 
     pub fn list_devices(&self) -> Result<(Vec<AudioDevice>, Vec<AudioDevice>)> {
@@ -106,7 +105,7 @@ where
             RnnModel::default()
         };
 
-        *self.audio.denoise_model.write().await = model;
+        self.audio.set_model(model);
         Ok(())
     }
 }

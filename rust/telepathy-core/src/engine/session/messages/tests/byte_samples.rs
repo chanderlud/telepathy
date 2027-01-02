@@ -147,6 +147,21 @@ fn assert_protocol_message_eq(actual: &ProtocolMessage, expected: &ProtocolMessa
                 offer_id: expected_offer_id,
             },
         ) => assert_eq!(offer_id, expected_offer_id),
+        (
+            ProtocolMessage::AudioConfig {
+                codec_enabled,
+                vbr,
+                residual_bits,
+            },
+            ProtocolMessage::AudioConfig {
+                codec_enabled: enabled,
+                vbr: variable,
+                residual_bits: bits,
+            },
+        ) => assert_eq!(
+            (codec_enabled, vbr, residual_bits),
+            (enabled, variable, bits)
+        ),
         _ => panic!("decoded message differs from the expected variant: {actual:?}"),
     }
 }
@@ -225,6 +240,14 @@ fn fixed_byte_samples_cover_every_protocol_message() {
             &[
                 0x08, 0x00, 0x00, 0x00, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01,
             ],
+        ),
+        (
+            ProtocolMessage::AudioConfig {
+                codec_enabled: true,
+                vbr: false,
+                residual_bits: 5.0,
+            },
+            &[9, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0x14, 0x40],
         ),
     ];
 

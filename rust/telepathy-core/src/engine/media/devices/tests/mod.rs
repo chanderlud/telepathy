@@ -59,11 +59,10 @@ async fn a_stalled_speaker_holds_at_most_a_second_of_audio() {
         let host = MockAudioHost::new(MockAudioInput::default(), 48_000, speaker, 48_000);
         let controls = AudioControls::new(&crate::types::CodecConfig::new(false, false, 5.0));
         let devices = AudioDevices::new(host, Arc::new(controls), &CallSlot::default());
-        let mut output = devices
+        let output = devices
             .setup_output(
                 iroh::SecretKey::generate().public(),
                 sample_rate as f64,
-                false,
                 &StatisticsCollectorState::new(None),
                 Arc::default(),
                 unbounded_channel().0,
@@ -73,7 +72,8 @@ async fn a_stalled_speaker_holds_at_most_a_second_of_audio() {
         let sender = output.sender();
         let send = || {
             sender
-                .try_send(Bytes::from_static(&[1; 960]))
+                .borrow()
+                .try_send(Bytes::from_static(&[0; 961]))
                 .expect("a full queue must not look like a closed one")
         };
 
@@ -85,7 +85,15 @@ async fn a_stalled_speaker_holds_at_most_a_second_of_audio() {
             send();
         }
 
-        assert_eq!(sender.len(), frames, "at {sample_rate} Hz");
+        assert_eq!(sender.borrow().len(), frames, "at {sample_rate} Hz");
+        let old = sender.borrow().clone();
+        devices
+            .switch_output(Some("mock".to_owned()))
+            .await
+            .unwrap();
+        assert!(old.is_closed());
+        assert!(old.is_empty());
+        assert!(send());
         drop(release);
     }
 }
@@ -94,7 +102,7 @@ async fn a_stalled_speaker_holds_at_most_a_second_of_audio() {
 fn a_microphone_nobody_reads_drops_new_frames_and_keeps_running() {
     let limit = live_queue_frames(48_000);
     let (sender, receiver) = kanal::bounded_async(limit);
-    let sink = KanalSink::new(sender, Arc::default());
+    let sink = KanalSink::new(sender, 0, Arc::default());
     for frame in 0..=limit {
         let frame = Bytes::from(frame.to_be_bytes().to_vec());
         assert!(sink.send(frame).is_ok(), "a full queue is not an error");
@@ -144,7 +152,6 @@ async fn a_stream_that_fails_when_nobody_reads_errors_ends_the_call() {
     let host = MockAudioHost::new(EndedMicrophone, 48_000, speaker, 48_000);
     let controls = Arc::new(AudioControls::new(&crate::types::CodecConfig::default()));
     let devices = AudioDevices::new(host, controls, &CallSlot::default());
-    let plan = devices.plan_call_capture(None).await.unwrap();
     let end_call = Arc::new(Notify::new());
     // The reader has to be gone before the microphone opens, which is when it fails.
     let (errors, nobody_reads) = unbounded_channel();
@@ -153,8 +160,8 @@ async fn a_stream_that_fails_when_nobody_reads_errors_ends_the_call() {
     let _input = devices
         .setup_input(
             CallId(1),
-            &plan,
-            (false, false, 5.0),
+            crate::engine::media::Encoding::Loopback,
+            48_000,
             &StatisticsCollectorState::new(None),
             &end_call,
             errors,
@@ -165,4 +172,47 @@ async fn a_stream_that_fails_when_nobody_reads_errors_ends_the_call() {
     tokio::time::timeout(Duration::from_secs(5), end_call.notified())
         .await
         .expect("the call ends");
+}
+
+#[test]
+fn a_speaker_queue_can_close_before_its_replacement_is_ready() {
+    use super::{Playback, play};
+    let (old, speaker) = kanal::bounded(1);
+    let (route, output) = tokio::sync::watch::channel(old);
+    drop(speaker);
+    assert!(matches!(play(&output, Bytes::new()), Playback::Dropped));
+
+    let (new, speaker) = kanal::bounded(1);
+    route.send_replace(new);
+    let frame = Bytes::from_static(b"played on the new speaker");
+    assert!(matches!(play(&output, frame.clone()), Playback::Queued));
+    assert_eq!(speaker.try_recv().unwrap(), Some(frame));
+}
+
+#[test]
+fn a_departed_members_speaker_failure_does_not_veto_the_switch() {
+    use super::stream_reporter::{Staging, StreamReporter};
+    use crate::engine::error::AudioStreamDirection;
+    use telepathy_audio::io::ProcessorEnd;
+    let staging = Staging::new();
+    let (errors, mut call) = unbounded_channel();
+    let speaker = || {
+        StreamReporter::new(
+            AudioStreamDirection::Output,
+            Arc::default(),
+            errors.clone(),
+            Arc::default(),
+            Some(staging.clone()),
+            #[cfg(not(target_family = "wasm"))]
+            Arc::new(|| {}),
+        )
+    };
+    let leaving = speaker();
+    let staying = speaker();
+    leaving.processor_exit(Ok(ProcessorEnd::DeviceEnded));
+    leaving.retired().store(true, Relaxed);
+    staging.commit().unwrap();
+    assert!(call.try_recv().is_err());
+    staying.processor_exit(Ok(ProcessorEnd::DeviceEnded));
+    assert!(!call.try_recv().unwrap().is_retired());
 }

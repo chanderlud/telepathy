@@ -18,13 +18,13 @@ const THRESHOLD: f64 = 58.0;
 /// What an audio test played and reported.
 #[derive(Default)]
 struct Heard {
-    frames: Vec<u64>,
+    frames: Vec<i64>,
     /// The input and the output level of each statistics line.
     levels: Vec<(f64, f64)>,
 }
 
 impl Heard {
-    fn any_in(&self, frames: RangeInclusive<u64>) -> bool {
+    fn any_in(&self, frames: RangeInclusive<i64>) -> bool {
         self.frames.iter().any(|frame| frames.contains(frame))
     }
 }
@@ -70,7 +70,7 @@ fn listen(cli: &mut Cli, enough: impl Fn(&Heard) -> bool) -> Heard {
         let frames = played["data"]["indices"].as_array().expect("frame numbers");
         heard
             .frames
-            .extend(frames.iter().map(|frame| frame.as_u64().expect("a number")));
+            .extend(frames.iter().map(|frame| frame.as_i64().expect("a number")));
     }
     heard
 }
@@ -115,7 +115,7 @@ fn a_muted_microphone_sends_no_frame_until_it_is_unmuted() {
     set(&mut cli, "set_muted", json!(false));
     let unmuted = listen(&mut cli, |heard| heard.frames.len() >= 20);
 
-    assert_eq!(muted.frames, [] as [u64; 0]);
+    assert_eq!(muted.frames, [] as [i64; 0]);
     assert!(
         muted.levels.iter().all(|levels| *levels == (0.0, 0.0)),
         "levels while muted {:?}",
@@ -134,7 +134,7 @@ fn a_deafened_speaker_plays_no_frame_while_the_microphone_is_still_heard() {
     set(&mut cli, "set_deafened", json!(false));
     let undeafened = listen(&mut cli, |heard| heard.frames.len() >= 20);
 
-    assert_eq!(deafened.frames, [] as [u64; 0]);
+    assert_eq!(deafened.frames, [] as [i64; 0]);
     assert!(
         deafened.levels.iter().any(|(input, _)| *input > 0.0)
             && deafened.levels.iter().all(|(_, output)| *output == 0.0),
@@ -151,7 +151,7 @@ fn the_threshold_drops_the_frames_below_it() {
     set(&mut cli, "set_rms_threshold_db", json!(THRESHOLD));
     start_audio_test(&mut cli);
 
-    let heard = listen(&mut cli, |heard| heard.any_in(120..=u64::MAX));
+    let heard = listen(&mut cli, |heard| heard.any_in(120..=i64::MAX));
 
     assert!(
         heard.any_in(30..=40) && !heard.any_in(45..=90) && heard.any_in(105..=115),
@@ -167,7 +167,7 @@ fn the_input_volume_is_applied_before_the_threshold() {
     set(&mut cli, "set_input_volume_db", json!(DOUBLE));
     start_audio_test(&mut cli);
 
-    let heard = listen(&mut cli, |heard| heard.any_in(130..=u64::MAX));
+    let heard = listen(&mut cli, |heard| heard.any_in(130..=i64::MAX));
 
     // Frames 41 to 49 are below the threshold at twice their level, and would play as 82
     // to 98.
@@ -185,7 +185,7 @@ fn the_output_volume_is_applied_after_the_threshold() {
     set(&mut cli, "set_output_volume_db", json!(DOUBLE));
     start_audio_test(&mut cli);
 
-    let heard = listen(&mut cli, |heard| heard.any_in(230..=u64::MAX));
+    let heard = listen(&mut cli, |heard| heard.any_in(230..=i64::MAX));
 
     // Frames 41 to 99 are below the threshold, and would play as 82 to 198.
     assert!(
@@ -204,7 +204,7 @@ fn noise_suppression_takes_the_constant_level_out_of_the_frames() {
     let heard = listen(&mut cli, |heard| heard.frames.len() >= 100);
 
     assert!(
-        heard.frames.iter().all(|frame| *frame < 20),
+        heard.frames.iter().all(|frame| frame.abs() < 20),
         "played {:?}",
         heard.frames
     );
@@ -272,6 +272,10 @@ fn audio_settings_refuse_a_value_of_the_wrong_kind() {
         ("set_muted", json!({"value": 1})),
         ("set_deafened", json!({"value": "on"})),
         ("set_denoise", json!({})),
+        (
+            "set_codec_config",
+            json!({"enabled": true, "vbr": false, "residual_bits": 1e39}),
+        ),
         ("set_efficiency_mode", json!({"value": null})),
         ("set_play_custom_ringtones", json!({"value": "yes"})),
         ("set_input_volume_db", json!({"value": 1e39})),

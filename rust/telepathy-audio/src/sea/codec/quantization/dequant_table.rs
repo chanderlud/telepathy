@@ -1,4 +1,14 @@
+use crate::sea::encoder::DEFAULT_SCALE_FACTOR_BITS;
 use core::array;
+#[cfg(not(target_family = "wasm"))]
+use std::sync::Mutex;
+use std::sync::{Arc, Weak};
+#[cfg(target_family = "wasm")]
+use wasm_sync::Mutex;
+
+// All live encoders and decoders use the same scale factors. Let the
+// tables go when the last stream ends.
+static LIVE_TABLE: Mutex<Weak<SeaDequantTab>> = Mutex::new(Weak::new());
 
 // Exponents that let the scale factors cover the range of the residuals. In
 // theory [12, 11, 10, 9, 8, 7] is enough, but these did better on a diverse
@@ -7,34 +17,29 @@ pub static IDEAL_POW_FACTOR: [f32; 8] = [12.0, 11.65, 11.20, 10.58, 9.64, 8.75, 
 
 #[derive(Debug, PartialEq)]
 pub struct SeaDequantTab {
-    scale_factor_bits: usize,
-
     cached_reciprocals: [Vec<i32>; 9],
     cached_dqt: [Vec<i32>; 9],
 }
 
 impl SeaDequantTab {
-    pub fn init(scale_factor_bits: usize) -> Self {
-        let mut res = SeaDequantTab {
-            scale_factor_bits: 0,
-            cached_reciprocals: array::from_fn(|_| Vec::new()),
-            cached_dqt: array::from_fn(|_| Vec::new()),
-        };
-
-        res.set_scalefactor_bits(scale_factor_bits);
-
-        res
+    pub fn init(scale_factor_bits: usize) -> Arc<Self> {
+        if scale_factor_bits != usize::from(DEFAULT_SCALE_FACTOR_BITS) {
+            return Arc::new(Self::new(scale_factor_bits));
+        }
+        let mut cached = LIVE_TABLE.lock().unwrap();
+        if let Some(table) = cached.upgrade() {
+            return table;
+        }
+        let table = Arc::new(Self::new(scale_factor_bits));
+        *cached = Arc::downgrade(&table);
+        table
     }
 
-    pub fn set_scalefactor_bits(&mut self, scale_factor_bits: usize) {
-        if self.scale_factor_bits == scale_factor_bits {
-            return;
+    fn new(scale_factor_bits: usize) -> Self {
+        Self {
+            cached_reciprocals: array::from_fn(|i| Self::generate_reciprocal(scale_factor_bits, i)),
+            cached_dqt: array::from_fn(|i| Self::generate_dqt(scale_factor_bits, i)),
         }
-
-        self.scale_factor_bits = scale_factor_bits;
-        self.cached_reciprocals =
-            array::from_fn(|i| Self::generate_reciprocal(scale_factor_bits, i));
-        self.cached_dqt = array::from_fn(|i: usize| Self::generate_dqt(scale_factor_bits, i));
     }
 
     fn get_ideal_pow_factor(scale_factor_bits: usize, residual_bits: usize) -> f32 {
@@ -42,7 +47,7 @@ impl SeaDequantTab {
     }
 
     fn calculate_scale_factors(residual_bits: usize, scale_factor_bits: usize) -> Vec<i32> {
-        let mut output: Vec<i32> = Vec::new();
+        let mut output = Vec::with_capacity(1 << scale_factor_bits);
         let power_factor = Self::get_ideal_pow_factor(scale_factor_bits, residual_bits);
 
         let scale_factor_items = 1 << scale_factor_bits;

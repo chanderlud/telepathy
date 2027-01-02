@@ -9,7 +9,8 @@ use crate::engine::call::slot::CallId;
 use crate::engine::directory::DirectoryHandle;
 use crate::engine::error::{AudioStreamError, CallEndMessage, ErrorKind};
 use crate::engine::frontend_events::ChatBacklog;
-use crate::engine::session::messages::ProtocolMessage;
+use crate::engine::media::CodecOptions;
+use crate::engine::session::messages::{AudioHeader, ProtocolMessage};
 use crate::engine::session::{SessionIo, SessionState};
 use crate::engine::video::call::CallVideo;
 use crate::types::ChatMessage;
@@ -25,6 +26,7 @@ use tracing::{debug, error, info, instrument, warn};
 pub(super) struct ControlledCall {
     pub(super) owner: CallId,
     pub(super) peer: PublicKey,
+    pub(super) announced: CodecOptions,
     pub(super) accepted_offer: Option<u64>,
 }
 
@@ -88,6 +90,9 @@ where
         let directory = io.directory;
         let identity = self.runtime.peer_id().await;
         let mut stream_errors_open = true;
+        let controls = &self.devices.controls;
+        let mut changes = controls.codec_changes();
+        let mut announced = call.announced;
 
         let call_slot = &self.call_slot;
         // A hang-up or teardown during device setup ends the call before the frontend
@@ -109,6 +114,7 @@ where
 
                 error = stream_errors.recv(), if stream_errors_open => {
                     if let Some(error) = error {
+                        if error.is_retired() { continue; }
                         let message = CallEndMessage::from_stream_error(&error).into_string();
                         _ = io.send.enqueue(&ProtocolMessage::Goodbye {
                             reason: error.remote_reason(),
@@ -150,6 +156,18 @@ where
                         video.apply(action, peer, io.send).await?;
                     }
                 }
+                Ok(()) = changes.changed() => {
+                    let codec = controls.codec_config();
+                    let local = (codec.enabled, codec.vbr, codec.residual_bits);
+                    if local != announced {
+                        io.send.enqueue(&ProtocolMessage::AudioConfig {
+                            codec_enabled: codec.enabled,
+                            vbr: codec.vbr,
+                            residual_bits: codec.residual_bits.into(),
+                        })?;
+                        announced = local;
+                    }
+                }
                 result = io.recv.next() => {
                     let message: ProtocolMessage = result?;
                     if let Some(outcome) = call.ended_by(&message, state, directory) {
@@ -179,6 +197,10 @@ where
                                 timestamp: Local::now(),
                                 attachments,
                             });
+                        }
+                        ProtocolMessage::AudioConfig { codec_enabled, vbr, residual_bits }
+                            if AudioHeader::accepts_bits(residual_bits) => {
+                            controls.peer_codec(owner, (codec_enabled, vbr, residual_bits as f32));
                         }
                         ProtocolMessage::Video { envelope } => {
                             if let Some(reply) = video.receive(&envelope).await {

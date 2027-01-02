@@ -1,5 +1,16 @@
 use super::{SeaDequantTab, SeaQuantTab, SeaResidualSize, sea_div};
 
+#[test]
+fn live_streams_share_their_dequantization_table() {
+    let first = SeaDequantTab::init(4);
+    let second = SeaDequantTab::init(4);
+    assert!(std::sync::Arc::ptr_eq(&first, &second));
+    assert_ne!(
+        first.get_dqt(5).0.len(),
+        SeaDequantTab::init(3).get_dqt(5).0.len()
+    );
+}
+
 fn all_residual_sizes() -> [SeaResidualSize; 8] {
     [
         SeaResidualSize::One,

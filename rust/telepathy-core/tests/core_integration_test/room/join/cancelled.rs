@@ -67,7 +67,8 @@ async fn cancelled_room_join_after_acquisition_does_not_publish_or_promote_room(
     client
         .telepathy
         .set_input_device(Some(MOCK_DEVICE_ID.to_string()))
-        .await;
+        .await
+        .unwrap();
 
     let operation = CancellationToken::new();
     let cancel_after_setup_starts = {
@@ -284,7 +285,8 @@ async fn cancelled_room_interrupts_gated_peer_output_setup() {
     client_a
         .telepathy
         .set_output_device(Some(MOCK_DEVICE_ID.to_string()))
-        .await;
+        .await
+        .unwrap();
 
     let operation_a = CancellationToken::new();
     // B's `RoomJoin(a)` does not show that A is parked. B emits it after its own

@@ -171,7 +171,7 @@ impl Room {
         let opening = self
             .handle
             .devices
-            .setup_output(member.id, 48_000.0, true, &levels, end, errors);
+            .setup_output(member.id, 48_000.0, &levels, end, errors);
         opening.await.unwrap()
     }
 

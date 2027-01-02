@@ -3753,7 +3753,7 @@ fn wire__crate__flutter__Telepathy_set_input_device_impl(
             let api_device_id = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
-                transform_result_sse::<_, ()>(
+                transform_result_sse::<_, crate::types::error::DartError>(
                     (move || async move {
                         let mut api_that_guard = None;
                         let decode_indices_ =
@@ -3772,13 +3772,11 @@ fn wire__crate__flutter__Telepathy_set_input_device_impl(
                             }
                         }
                         let api_that_guard = api_that_guard.unwrap();
-                        let output_ok = Ok::<_, ()>({
-                            crate::flutter::Telepathy::set_input_device(
-                                &*api_that_guard,
-                                api_device_id,
-                            )
-                            .await;
-                        })?;
+                        let output_ok = crate::flutter::Telepathy::set_input_device(
+                            &*api_that_guard,
+                            api_device_id,
+                        )
+                        .await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -4023,7 +4021,7 @@ fn wire__crate__flutter__Telepathy_set_output_device_impl(
             let api_device_id = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
-                transform_result_sse::<_, ()>(
+                transform_result_sse::<_, crate::types::error::DartError>(
                     (move || async move {
                         let mut api_that_guard = None;
                         let decode_indices_ =
@@ -4042,13 +4040,11 @@ fn wire__crate__flutter__Telepathy_set_output_device_impl(
                             }
                         }
                         let api_that_guard = api_that_guard.unwrap();
-                        let output_ok = Ok::<_, ()>({
-                            crate::flutter::Telepathy::set_output_device(
-                                &*api_that_guard,
-                                api_device_id,
-                            )
-                            .await;
-                        })?;
+                        let output_ok = crate::flutter::Telepathy::set_output_device(
+                            &*api_that_guard,
+                            api_device_id,
+                        )
+                        .await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,

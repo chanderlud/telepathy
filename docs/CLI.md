@@ -73,12 +73,13 @@ For unit variants, `args` may be `{}` or may be omitted.
 | `set_input_volume_db` | `value: f32` (a number beyond the range of a 32-bit float is refused) |
 | `set_output_volume_db` | `value: f32` (a number beyond the range of a 32-bit float is refused) |
 | `set_rms_threshold_db` | `value: f32` (a number beyond the range of a 32-bit float is refused). 0 dB is one step of a 16-bit sample, and full scale is about 90 dB. Frames below the threshold are dropped once 40 in a row were below it |
-| `set_denoise` | `value: bool` (applies from the next call or audio test) |
+| `set_denoise` | `value: bool` (updates the active microphone) |
+| `set_codec_config` | `enabled: bool`, `vbr: bool`, `residual_bits: f32` (clamped to 2–8). Direct calls use compression if either side enables it and use the lower residual bit count. Rooms use a fixed codec |
 | `set_efficiency_mode` | `value: bool` |
 | `set_play_custom_ringtones` | `value: bool` |
 | `set_custom_ringtone` | `data_b64: string \| null` (standard base64 of the SEA file sent with each call, or `null` to send none. A contact that plays custom ringtones gets it in its `accept_call_prompt`) |
-| `set_input_device` | `id: string \| null` |
-| `set_output_device` | `id: string \| null` |
+| `set_input_device` | `id: string \| null` (`null` selects the default). A failed switch during a call returns an error and keeps the current input |
+| `set_output_device` | `id: string \| null` (`null` selects the default). A failed switch during a call returns an error and keeps the current output |
 | `drain_audio_frame_indices` | _(none; system-test audio capture only)_ |
 | `list_devices` | _(none)_ |
 | `stall_callback` | `kind: string`, `contact_id?: string` (see [Frontend stalls](#frontend-stalls)) |
@@ -164,11 +165,14 @@ Notes:
 ```
 
 `drain_audio_frame_indices` is a test-only command used with `--capture-audio-frame-indices`. It
-atomically returns and clears up to 512 frame indices decoded from samples written to capture
-output:
+atomically returns and clears up to 512 frame indices decoded from played samples and the IDs
+of the devices that played them. The built-in microphone uses positive indices and the USB
+microphone uses negative indices. Each frame also reports the mean absolute sample error
+against the repeating 480-sample `probe` microphone signal, in signed 16-bit PCM units.
+Use the built-in speaker at unity gain with noise suppression off to measure codec distortion.
 
 ```json
-{"kind":"result","id":"<string>","data":{"indices":[1,2,4]}}
+{"kind":"result","id":"<string>","data":{"indices":[1,2,-4],"output_device_ids":["mock","mock","usb"],"probe_errors":[8190,8191,8250]}}
 ```
 
 ### Events

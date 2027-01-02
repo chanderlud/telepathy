@@ -1,13 +1,12 @@
-use super::{AudioInput, NETWORK_FRAME};
-use crate::dsp::{calculate_rms, f32_to_i16, resampler_factory, scale_to_i16_range};
+use super::input_effects::ModelChange;
+use super::{AudioInput, InputEffects};
+use crate::dsp::{calculate_rms, resampler_factory, scale_to_i16_range};
 use crate::error::{ChannelError, Error};
-use crate::io::{AudioDataSink, ClosedOrFailed, ProcessorEnd};
-use crate::sea::encoder::SeaEncoder;
+use crate::io::{AudioDataSink, ClosedOrFailed, DENOISE_SAMPLE_RATE, ProcessorEnd};
 use atomic_float::AtomicF32;
 use audioadapter_buffers::direct::InterleavedSlice;
-use bytes::{Bytes, BytesMut};
 use nnnoiseless::{DenoiseState, FRAME_SIZE};
-use rubato::{FixedSync, Resampler};
+use rubato::{Fft, FixedSync, Resampler};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use tracing::warn;
@@ -72,6 +71,54 @@ impl Default for InputProcessorState {
     }
 }
 
+/// Only needed when suppression starts on a stream negotiated at another rate.
+/// The resampler produces a variable number of samples per 10 ms of denoised audio.
+struct WireFrames {
+    resampler: Fft<f32>,
+    buffer: Vec<f32>,
+    remainder: std::ops::Range<usize>,
+}
+
+impl WireFrames {
+    fn new(input_rate: usize, output_rate: usize) -> Result<Option<Self>, Error> {
+        let Some(resampler) =
+            resampler_factory(input_rate, output_rate, 1, FRAME_SIZE, FixedSync::Input)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            buffer: vec![0.0; resampler.output_frames_max() + FRAME_SIZE - 1],
+            resampler,
+            remainder: 0..0,
+        }))
+    }
+
+    fn reset(&mut self) {
+        self.resampler.reset();
+        self.remainder = 0..0;
+    }
+
+    fn convert(&mut self, samples: &[f32]) -> Result<&[f32], Error> {
+        let offset = self.remainder.len();
+        if offset > 0 && self.remainder.start > 0 {
+            self.buffer.copy_within(self.remainder.clone(), 0);
+        }
+        let input = InterleavedSlice::new(samples, 1, FRAME_SIZE)?;
+        let mut output = InterleavedSlice::new_mut(
+            &mut self.buffer[offset..],
+            1,
+            self.resampler.output_frames_max(),
+        )?;
+        let (_, written) = self
+            .resampler
+            .process_into_buffer(&input, &mut output, None)?;
+        let end = offset + written;
+        let complete = end - end % FRAME_SIZE;
+        self.remainder = complete..end;
+        Ok(&self.buffer[..complete])
+    }
+}
+
 /// Replaces NaN with silence and limits extreme samples. The resampler panics
 /// when its FFT produces a NaN, and it does so for a NaN, an infinity or a value
 /// large enough to overflow.
@@ -86,37 +133,56 @@ fn bound_captured_samples(samples: &mut [f32]) {
 }
 
 /// Processes captured audio and sends it to `sink` until the input ends or the
-/// sink closes. A `denoiser` needs an `output_rate` of 48 kHz.
-pub fn input_processor<I: AudioInput>(
+/// sink closes. The output rate stays fixed across denoiser and device changes.
+pub fn process_input<I: AudioInput>(
     mut input: I,
     sink: &impl AudioDataSink,
     input_rate: usize,
     output_rate: usize,
-    mut denoiser: Option<Box<DenoiseState>>,
     state: InputProcessorState,
-    mut encoder_option: Option<SeaEncoder>,
+    mut effects: InputEffects<'_>,
 ) -> Result<ProcessorEnd, Error> {
-    let max_i16_f32 = i16::MAX as f32;
-
     let mut out_buf = [0_f32; FRAME_SIZE];
-    let mut int_buffer = [0; FRAME_SIZE];
-
-    let mut resampler =
-        resampler_factory(input_rate, output_rate, 1, FRAME_SIZE, FixedSync::Output)?;
-    let input_buffer_size = resampler
-        .as_ref()
-        .map(|r| r.input_frames_max())
-        .unwrap_or(FRAME_SIZE);
-
-    // the input for the resampler
-    let mut pre_buf = vec![0_f32; input_buffer_size];
-    // the output for the resampler
-    let mut post_buf = vec![0_f32; FRAME_SIZE];
-
-    let mut position = 0;
+    let mut frame = [0_f32; FRAME_SIZE];
+    let header_size = sink.header_size();
     let mut silence_length = 0_u16;
+    let mut pre_buf = Vec::new();
+
+    // Keep the model alive while the denoiser borrows its weights.
+    let mut model;
+    let mut denoiser = effects.denoiser.take();
+    let mut rate = None;
+    let mut resampler = None;
+    let mut wire = None;
+    let mut position = 0;
 
     loop {
+        if position == 0 {
+            if let ModelChange::Replace(next) = effects.update(output_rate)? {
+                drop(denoiser);
+                model = next;
+                denoiser = model.as_deref().map(DenoiseState::with_model);
+            }
+            let processing_rate = if denoiser.is_some() {
+                DENOISE_SAMPLE_RATE as usize
+            } else {
+                output_rate
+            };
+            if rate != Some(processing_rate) {
+                resampler = resampler_factory(
+                    input_rate,
+                    processing_rate,
+                    1,
+                    FRAME_SIZE,
+                    FixedSync::Output,
+                )?;
+                wire = WireFrames::new(processing_rate, output_rate)?;
+                if let Some(resampler) = &resampler {
+                    pre_buf.resize(resampler.input_frames_max(), 0.0_f32);
+                }
+                rate = Some(processing_rate);
+            }
+        }
         let in_len = resampler
             .as_ref()
             .map(|r| r.input_frames_next())
@@ -125,7 +191,12 @@ pub fn input_processor<I: AudioInput>(
         // next frame, so only a read that asked for samples can report the end
         // of the stream.
         if position < in_len {
-            let read = input.read_into(&mut pre_buf[position..in_len])?;
+            let buffer = if resampler.is_some() {
+                &mut pre_buf[..]
+            } else {
+                &mut frame[..]
+            };
+            let read = input.read_into(&mut buffer[position..in_len])?;
             if read == 0 {
                 return Ok(ProcessorEnd::DeviceEnded);
             }
@@ -140,6 +211,9 @@ pub fn input_processor<I: AudioInput>(
             if let Some(resampler) = &mut resampler {
                 resampler.reset();
             }
+            if let Some(wire) = &mut wire {
+                wire.reset();
+            }
             continue;
         }
         if position < in_len {
@@ -147,65 +221,51 @@ pub fn input_processor<I: AudioInput>(
         }
         position = 0;
 
-        let (target_buffer, len) = if let Some(resampler) = &mut resampler {
+        if let Some(resampler) = &mut resampler {
             bound_captured_samples(&mut pre_buf[..in_len]);
             let input_adapter = InterleavedSlice::new(&pre_buf, 1, in_len)?;
-            let mut output_adapter = InterleavedSlice::new_mut(&mut post_buf, 1, FRAME_SIZE)?;
-            let processed =
+            let mut output_adapter = InterleavedSlice::new_mut(&mut frame, 1, FRAME_SIZE)?;
+            let (_, len) =
                 resampler.process_into_buffer(&input_adapter, &mut output_adapter, None)?;
-            (&mut post_buf, processed.1)
-        } else {
-            (&mut pre_buf, FRAME_SIZE)
-        };
-
-        // TODO may no longer be needed
-        // the first frame may be smaller than frame_size
-        if len != FRAME_SIZE {
-            warn!(len, "base_resampler_frame_size_mismatch");
-            continue;
-        }
-
-        scale_to_i16_range(
-            &mut target_buffer[..len],
-            max_i16_f32 * state.input_volume(),
-        );
-
-        if let Some(ref mut denoiser) = denoiser {
-            denoiser.process_frame(&mut out_buf, &target_buffer[..len]);
-        } else {
-            out_buf = target_buffer[..len].try_into()?;
-        };
-
-        let rms = calculate_rms(&out_buf);
-        state.send_rms(rms);
-
-        if rms < state.rms_threshold() {
-            if silence_length < MINIMUM_SILENCE_LENGTH {
-                silence_length += 1; // short silences are ignored
-            } else {
-                continue; // long ones are dropped
+            if len != FRAME_SIZE {
+                warn!(len, "base_resampler_frame_size_mismatch");
+                continue;
             }
-        } else {
-            silence_length = 0;
         }
 
-        f32_to_i16(&out_buf, &mut int_buffer);
-
-        let frame = if let Some(encoder) = &mut encoder_option {
-            let mut encoded = BytesMut::new();
-            encoder.encode_frame(int_buffer, &mut encoded)?;
-            encoded.freeze()
+        scale_to_i16_range(&mut frame, i16::MAX as f32 * state.input_volume());
+        let samples = if let Some(denoiser) = &mut denoiser {
+            denoiser.process_frame(&mut out_buf, &frame);
+            &out_buf
         } else {
-            Bytes::copy_from_slice(unsafe {
-                std::slice::from_raw_parts(int_buffer.as_ptr() as *const u8, NETWORK_FRAME)
-            })
+            &frame
         };
+        let frames = match &mut wire {
+            Some(wire) => wire.convert(samples)?,
+            None => samples,
+        };
+        for samples in frames.as_chunks::<FRAME_SIZE>().0 {
+            let rms = calculate_rms(samples);
+            state.send_rms(rms);
 
-        match sink.send(frame) {
-            Ok(()) => (),
-            Err(ClosedOrFailed::Closed) => return Ok(ProcessorEnd::ChannelClosed),
-            Err(ClosedOrFailed::Failed(error)) => {
-                return Err(Error::Channel(ChannelError::DataSinkFailed(error)));
+            if rms < state.rms_threshold() {
+                if silence_length < MINIMUM_SILENCE_LENGTH {
+                    silence_length += 1; // short silences are ignored
+                } else {
+                    continue; // long ones are dropped
+                }
+            } else {
+                silence_length = 0;
+            }
+
+            let frame = effects.encode(samples, header_size)?;
+
+            match sink.send(frame) {
+                Ok(()) => (),
+                Err(ClosedOrFailed::Closed) => return Ok(ProcessorEnd::ChannelClosed),
+                Err(ClosedOrFailed::Failed(error)) => {
+                    return Err(Error::Channel(ChannelError::DataSinkFailed(error)));
+                }
             }
         }
     }

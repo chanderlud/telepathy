@@ -5,12 +5,10 @@ use super::encoder::{ActiveEncoder, CbrEncoder, SeaEncoderTrait, VbrEncoder};
 use super::error::SeaError;
 use super::lms::SeaLMS;
 use crate::format::AudioFormat;
-use crate::sea::encoder::EncoderSettings;
+use crate::sea::encoder::{DEFAULT_SCALE_FACTOR_FRAMES, EncoderSettings};
 use nnnoiseless::FRAME_SIZE;
 
 pub(super) const SEAC_MAGIC: u32 = u32::from_be_bytes(*b"seac"); // 0x73 0x65 0x61 0x63
-
-const DEFAULT_SCALE_FACTOR_FRAMES: usize = 20;
 
 /// Describes the frames of a SEA file or stream.
 #[derive(Debug, Clone)]
@@ -115,6 +113,7 @@ pub struct SeaFile {
 
     pub(crate) encoder: Option<ActiveEncoder>,
     pub(crate) encoder_settings: Option<EncoderSettings>,
+    tagged: bool,
 
     // Scratch buffers for chunk serialization/deserialization
     chunk_serializer: ChunkSerializer,
@@ -158,6 +157,7 @@ impl SeaFile {
             decoder: None,
             encoder,
             encoder_settings: Some(encoder_settings.clone()),
+            tagged: false,
             chunk_serializer: ChunkSerializer::new(),
             scratch_lms: Vec::with_capacity(channels),
             scratch_scale_factors: Vec::with_capacity(scale_factor_items),
@@ -173,13 +173,18 @@ impl SeaFile {
         let channels = header.channels as usize;
         let frames_per_chunk = header.frames_per_chunk as usize;
         let (scale_factor_items, vbr_residual_sizes_items, residual_items, vbr_bitlength_items) =
-            scratch_capacities(frames_per_chunk, channels, DEFAULT_SCALE_FACTOR_FRAMES);
+            scratch_capacities(
+                frames_per_chunk,
+                channels,
+                DEFAULT_SCALE_FACTOR_FRAMES.into(),
+            );
 
         Ok(SeaFile {
             header,
             decoder: None,
             encoder: None,
             encoder_settings: None,
+            tagged: false,
             chunk_serializer: ChunkSerializer::new(),
             scratch_lms: Vec::with_capacity(channels),
             scratch_scale_factors: Vec::with_capacity(scale_factor_items),
@@ -190,7 +195,22 @@ impl SeaFile {
         })
     }
 
+    pub(crate) fn new_for_tagged_decoding(header: SeaFileHeader) -> Result<Self, SeaError> {
+        let mut file = Self::new_for_decoding(header)?;
+        file.tagged = true;
+        Ok(file)
+    }
+
     pub fn make_chunk(&mut self, samples: &[i16], output: &mut Vec<u8>) -> Result<(), SeaError> {
+        self.make_chunk_with_header(samples, 0, output)
+    }
+
+    pub(crate) fn make_chunk_with_header(
+        &mut self,
+        samples: &[i16],
+        header_size: usize,
+        output: &mut Vec<u8>,
+    ) -> Result<(), SeaError> {
         let encoder_settings = self.encoder_settings.as_ref().unwrap();
         let encoder = self.encoder.as_mut().unwrap();
 
@@ -230,19 +250,21 @@ impl SeaFile {
             &self.scratch_scale_factors,
             &self.scratch_vbr_residual_sizes,
             &self.scratch_residuals,
+            header_size,
             output,
             &mut self.chunk_serializer.packer,
         )?;
 
+        let chunk_size = (output.len() - header_size) as u16;
         if self.header.chunk_size == 0 {
-            self.header.chunk_size = output.len() as u16;
+            self.header.chunk_size = chunk_size;
         }
 
         let full_samples_len =
             self.header.frames_per_chunk as usize * self.header.channels as usize;
 
         if samples.len() == full_samples_len {
-            assert_eq!(self.header.chunk_size, output.len() as u16);
+            assert_eq!(self.header.chunk_size, chunk_size);
         }
 
         Ok(())
@@ -256,6 +278,7 @@ impl SeaFile {
         let chunk_info = SeaChunk::parse_into(
             frame,
             &self.header,
+            self.tagged,
             &mut self.scratch_lms,
             &mut self.scratch_scale_factors,
             &mut self.scratch_vbr_residual_sizes,

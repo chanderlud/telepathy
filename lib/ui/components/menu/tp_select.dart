@@ -49,9 +49,7 @@ class TpSelectItem<T> {
 
 /// A field-styled trigger showing the current choice, with a menu of [items].
 ///
-/// Choosing an item shows it at once, and a new [value] from the parent
-/// replaces it. Without a [width] the trigger is as wide as its longest item or
-/// label.
+/// Without a [width] the trigger is as wide as its longest item or label.
 class TpSelect<T> extends StatefulWidget {
   const TpSelect({
     super.key,
@@ -62,6 +60,7 @@ class TpSelect<T> extends StatefulWidget {
     this.width,
     this.enabled = true,
     this.focusNode,
+    this.showSelectionImmediately = true,
   });
 
   final List<TpSelectItem<T>> items;
@@ -76,6 +75,9 @@ class TpSelect<T> extends StatefulWidget {
   final bool enabled;
   final FocusNode? focusNode;
 
+  /// Set to false when the parent confirms a choice by updating [value].
+  final bool showSelectionImmediately;
+
   @override
   State<TpSelect<T>> createState() => _TpSelectState<T>();
 }
@@ -87,11 +89,15 @@ class _TpSelectState<T> extends State<TpSelect<T>> {
   @override
   void didUpdateWidget(TpSelect<T> oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.value != oldWidget.value) _selected = widget.value;
+    if (widget.value != oldWidget.value ||
+        widget.showSelectionImmediately != oldWidget.showSelectionImmediately) {
+      _selected = widget.value;
+    }
     if (!widget.enabled && _menu.isOpen) _menu.close();
   }
 
   bool get _enabled => widget.enabled && widget.items.isNotEmpty;
+  T? get _value => widget.showSelectionImmediately ? _selected : widget.value;
 
   void _toggle() {
     if (_menu.isOpen) {
@@ -102,7 +108,7 @@ class _TpSelectState<T> extends State<TpSelect<T>> {
   }
 
   void _select(T value) {
-    setState(() => _selected = value);
+    if (widget.showSelectionImmediately) setState(() => _selected = value);
     widget.onSelected?.call(value);
   }
 
@@ -159,7 +165,7 @@ class _TpSelectState<T> extends State<TpSelect<T>> {
         widget.width ?? _intrinsicWidth(theme, textScaler, desktop);
     TpSelectItem<T>? selected;
     for (final TpSelectItem<T> item in widget.items) {
-      if (item.value == _selected) {
+      if (item.value == _value) {
         selected = item;
         break;
       }
@@ -173,7 +179,7 @@ class _TpSelectState<T> extends State<TpSelect<T>> {
         for (final TpSelectItem<T> item in widget.items)
           TpMenuItem(
             label: item.label,
-            selected: item.enabled && item.value == _selected,
+            selected: item.enabled && item.value == _value,
             onPressed: item.enabled ? () => _select(item.value) : null,
           ),
       ],

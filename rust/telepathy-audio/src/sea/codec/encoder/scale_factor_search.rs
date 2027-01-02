@@ -4,6 +4,7 @@
 use super::overflow_guards::{lms_prediction, lms_update_is_safe};
 use crate::sea::codec::lms::{SeaLMS, clamp_i16};
 use crate::sea::codec::quantization::{SeaDequantTab, SeaQuantTab, SeaResidualSize, sea_div};
+use std::sync::Arc;
 
 pub struct EncoderBase {
     channels: usize,
@@ -12,7 +13,7 @@ pub struct EncoderBase {
     current_residuals: Vec<u8>,
     prev_scalefactor: Vec<i32>,
     best_residual_bits: Vec<u8>,
-    dequant_tab: SeaDequantTab,
+    dequant_tab: Arc<SeaDequantTab>,
     quant_tab: SeaQuantTab,
     pub lms: Vec<SeaLMS>,
 }

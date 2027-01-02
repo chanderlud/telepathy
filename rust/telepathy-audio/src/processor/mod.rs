@@ -2,11 +2,13 @@
 //! needs its own thread.
 
 mod input;
+mod input_effects;
 mod output;
 mod ring_buffer;
 
-pub use input::{InputProcessorState, MINIMUM_SILENCE_LENGTH, input_processor};
-pub use output::{OutputProcessorState, output_processor};
+pub use input::{InputProcessorState, MINIMUM_SILENCE_LENGTH, process_input};
+pub use input_effects::InputEffects;
+pub use output::{DecodeFrames, OutputProcessorState, process_output};
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use ring_buffer::RingBufferSender;
 pub(crate) use ring_buffer::ring_frames;
@@ -17,6 +19,8 @@ use nnnoiseless::FRAME_SIZE;
 
 /// the maximum size in bytes of an audio frame
 pub const NETWORK_FRAME: usize = FRAME_SIZE * size_of::<i16>();
+const PCM_TAG: u8 = 0;
+const SEA_TAG: u8 = 1;
 
 /// The captured samples of an input device.
 pub trait AudioInput {

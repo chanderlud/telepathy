@@ -80,8 +80,9 @@ enables high quality real-time performance on any device with remarkably low res
 ### Classic Call Design
 
 - Telepathy Audio provides the audio processing while iroh handles networking.
-- Denoising runs on the sending side; each participant in a call decides if they want to use their compute resources to denoise their audio input.
-- Every participant in a call must agree on the same audio codec options for sending & receiving.
+- Each participant can switch microphones, speakers and noise suppression during a call. Browsers manage their own device selection.
+- Direct calls use SEA compression if either person enables it. The lower residual bit setting wins, and either person can request variable bitrate. Rooms use a shared SEA format.
+- Each 480-sample audio frame identifies its encoding, so a receiver can play it even if it arrives ahead of the codec update. Both peers need the `telepathy/session/4` protocol.
 - If a frame's RMS is below the input sensitivity threshold, no audio is sent (keep-alive packets are used during silence). The output stream gracefully transitions between speech and silence using cross-fade.
 - In a classic two-way call, each client runs an input and output stream.
 

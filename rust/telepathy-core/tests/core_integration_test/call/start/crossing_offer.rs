@@ -357,7 +357,8 @@ async fn race_audit_directory_start_matching_an_answered_prompt_places_no_call_a
     client_a
         .telepathy
         .set_input_device(Some(MOCK_DEVICE_ID.to_string()))
-        .await;
+        .await
+        .unwrap();
     client_a.telepathy.start_session(&contact_b).await;
     wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 

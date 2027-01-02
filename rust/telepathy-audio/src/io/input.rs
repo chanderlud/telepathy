@@ -2,13 +2,12 @@ use crate::devices::AudioHost;
 use crate::error::{ConfigError, Error};
 use crate::io::StreamErrorCallback;
 use crate::io::traits::AudioDataSink;
-use crate::io::{ProcessorEnd, ProcessorExitCallback};
+use crate::io::{DENOISE_SAMPLE_RATE, LiveInput, ProcessorEnd, ProcessorExitCallback};
 use crate::platform::thread::{self, JoinHandle};
 #[cfg(target_family = "wasm")]
 use crate::platform::web_audio::WebAudioWrapper;
 use crate::processor::AudioInput;
-use crate::processor::InputProcessorState;
-use crate::processor::input_processor;
+use crate::processor::{InputEffects, InputProcessorState, process_input};
 use crate::sea::encoder::{EncoderSettings, MAX_VBR_EFFORT, SeaEncoder};
 use atomic_float::AtomicF32;
 use bytes::Bytes;
@@ -27,6 +26,7 @@ struct AudioInputConfig {
     codec_vbr_effort: u8,
     error_callback: Option<StreamErrorCallback>,
     output_sample_rate: Option<u32>,
+    live: Option<Arc<LiveInput>>,
 }
 
 impl Default for AudioInputConfig {
@@ -42,6 +42,7 @@ impl Default for AudioInputConfig {
             codec_vbr_effort: 0,
             error_callback: None,
             output_sample_rate: None,
+            live: None,
         }
     }
 }
@@ -114,6 +115,13 @@ where
     pub fn denoise(mut self, model: RnnModel) -> Self {
         self.config.output_sample_rate = None;
         self.config.denoise_model = Some(model);
+        self
+    }
+
+    /// Sends tagged frames and reads denoiser and SEA settings from `control`.
+    /// The output rate stays fixed across changes and defaults to the device rate.
+    pub fn live(mut self, control: &Arc<LiveInput>) -> Self {
+        self.config.live = Some(control.clone());
         self
     }
 
@@ -197,7 +205,7 @@ where
     }
 
     /// Sets the sample rate of the frames in Hz. The default is the device's rate. It has
-    /// no effect with noise suppression, which needs 48 kHz.
+    /// no effect with fixed noise suppression, which needs 48 kHz.
     pub fn output_sample_rate(mut self, sample_rate: u32) -> Self {
         if self.config.denoise_model.is_none() {
             self.config.output_sample_rate = Some(sample_rate);
@@ -264,37 +272,44 @@ where
             .sink
             .ok_or(Error::Config(ConfigError::MissingDataSink))?;
 
-        let denoiser = self.config.denoise_model.map(DenoiseState::from_model);
         let state = InputProcessorState::new(&input_volume, &rms_threshold, &muted, rms_sender);
-        let output_rate = if denoiser.is_some() {
-            48_000
+        let (output_rate, effects) = if let Some(control) = self.config.live {
+            (
+                self.config.output_sample_rate.unwrap_or(input_rate),
+                InputEffects::live(control),
+            )
         } else {
-            self.config.output_sample_rate.unwrap_or(input_rate)
-        };
-        let encoder = if self.config.codec_enabled {
-            Some(SeaEncoder::new(
-                1,
-                output_rate,
-                EncoderSettings {
-                    residual_bits: self.config.codec_residual_bits,
-                    vbr: matches!(self.config.codec_mode, CodecBitrateMode::Vbr),
-                    vbr_residual_beam_width: self.config.codec_vbr_effort,
-                    ..Default::default()
-                },
-            )?)
-        } else {
-            None
+            let denoiser = self.config.denoise_model.map(DenoiseState::from_model);
+            let output_rate = if denoiser.is_some() {
+                DENOISE_SAMPLE_RATE
+            } else {
+                self.config.output_sample_rate.unwrap_or(input_rate)
+            };
+            let encoder = if self.config.codec_enabled {
+                Some(SeaEncoder::new(
+                    1,
+                    output_rate,
+                    EncoderSettings {
+                        residual_bits: self.config.codec_residual_bits,
+                        vbr: matches!(self.config.codec_mode, CodecBitrateMode::Vbr),
+                        vbr_residual_beam_width: self.config.codec_vbr_effort,
+                        ..Default::default()
+                    },
+                )?)
+            } else {
+                None
+            };
+            (output_rate, InputEffects::fixed(denoiser, encoder))
         };
 
         let processor_handle = thread::spawn_processor("input", sink, self.on_exit, move |sink| {
-            input_processor(
+            process_input(
                 processor_input,
                 sink,
                 input_rate as usize,
                 output_rate as usize,
-                denoiser,
                 state,
-                encoder,
+                effects,
             )
         })?;
 

@@ -6,10 +6,13 @@
 
 pub mod adapters;
 mod input;
+mod live_input;
 mod output;
 mod traits;
 
 pub use input::{AudioInputBuilder, AudioInputHandle, CodecBitrateMode};
+pub use live_input::LiveInput;
+pub(crate) use live_input::{DENOISE_SAMPLE_RATE, LiveInputSettings};
 pub use output::{AudioOutputBuilder, AudioOutputHandle};
 pub use traits::{AudioDataSink, AudioDataSource, ClosedOrFailed};
 

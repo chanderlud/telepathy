@@ -25,7 +25,7 @@ const OFFER_ANSWER_MARGIN: Duration = Duration::from_secs(2);
 
 /// How often to keep-alive iroh session streams
 const KEEP_ALIVE: Duration = Duration::from_secs(10);
-const ALPN: &[u8] = b"telepathy/session/3";
+const ALPN: &[u8] = b"telepathy/session/4";
 
 /// Maximum allowed size for a single length-delimited control/message frame on the session stream.
 /// Attachments larger than this require a separately bounded or streamed transport.

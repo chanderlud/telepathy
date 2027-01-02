@@ -11,7 +11,7 @@ use std::time::Duration;
 use telepathy_audio::FRAME_SIZE;
 use telepathy_audio::adapters::MpscSink;
 use telepathy_audio::processor::{
-    MINIMUM_SILENCE_LENGTH as PRODUCTION_MINIMUM_SILENCE_LENGTH, input_processor,
+    InputEffects, MINIMUM_SILENCE_LENGTH as PRODUCTION_MINIMUM_SILENCE_LENGTH, process_input,
 };
 
 const MINIMUM_SILENCE_LENGTH: usize = PRODUCTION_MINIMUM_SILENCE_LENGTH as usize;
@@ -27,14 +27,13 @@ fn run_input_and_measure_rms(input_volume: f32) -> f32 {
     let state = make_input_state(&input_volume, &rms_threshold, &muted, rms_sender);
 
     let handle = thread::spawn(move || {
-        input_processor(
+        process_input(
             input,
             &MpscSink::new(tx),
             TEST_SAMPLE_RATE,
             TEST_SAMPLE_RATE,
-            None,
             state,
-            None,
+            InputEffects::default(),
         )
     });
 
@@ -96,14 +95,13 @@ fn input_processor_volume_zero_yields_silence() {
     );
 
     let handle = thread::spawn(move || {
-        input_processor(
+        process_input(
             input,
             &MpscSink::new(tx),
             TEST_SAMPLE_RATE,
             TEST_SAMPLE_RATE,
-            None,
             state,
-            None,
+            InputEffects::default(),
         )
     });
 
@@ -125,14 +123,13 @@ fn input_processor_updates_rms_atomic() {
     let state = make_input_state(&input_volume, &rms_threshold, &muted, rms_sender.clone());
 
     let handle = thread::spawn(move || {
-        input_processor(
+        process_input(
             input,
             &MpscSink::new(tx),
             TEST_SAMPLE_RATE,
             TEST_SAMPLE_RATE,
-            None,
             state,
-            None,
+            InputEffects::default(),
         )
     });
 
@@ -159,14 +156,13 @@ fn input_processor_drops_frames_after_silence_threshold() {
     let state = make_input_state(&input_volume, &rms_threshold, &muted, rms_sender);
 
     let handle = thread::spawn(move || {
-        input_processor(
+        process_input(
             input,
             &MpscSink::new(tx),
             TEST_SAMPLE_RATE,
             TEST_SAMPLE_RATE,
-            None,
             state,
-            None,
+            InputEffects::default(),
         )
     });
 
@@ -204,14 +200,13 @@ fn input_processor_resumes_after_silence_when_signal_returns() {
     let state = make_input_state(&input_volume, &rms_threshold, &muted, rms_sender.clone());
 
     let handle = thread::spawn(move || {
-        input_processor(
+        process_input(
             input,
             &MpscSink::new(tx),
             TEST_SAMPLE_RATE,
             TEST_SAMPLE_RATE,
-            None,
             state,
-            None,
+            InputEffects::default(),
         )
     });
 
@@ -254,14 +249,13 @@ fn input_processor_boundary_silence_length_equals_threshold() {
     );
 
     let handle = thread::spawn(move || {
-        input_processor(
+        process_input(
             input,
             &MpscSink::new(tx),
             TEST_SAMPLE_RATE,
             TEST_SAMPLE_RATE,
-            None,
             state,
-            None,
+            InputEffects::default(),
         )
     });
 

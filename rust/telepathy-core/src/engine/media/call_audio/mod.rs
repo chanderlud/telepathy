@@ -10,7 +10,7 @@ use crate::engine::media::devices::{
     AudioDevices, AudioSession, InputHelper, OutputHelper, loopback,
 };
 use crate::engine::media::statistics::{StatisticsReporter, statistics_collector};
-use crate::engine::media::{EarlyCallState, StatisticsCollectorState};
+use crate::engine::media::{EarlyCallState, Encoding, StatisticsCollectorState};
 use crate::engine::runtime::{JoinHandle, spawn_task};
 use crate::engine::session::SessionState;
 use iroh::endpoint::Connection;
@@ -59,15 +59,18 @@ impl<H: AudioHost + Clone + Send + 'static> AudioDevices<H> {
 
         let statistics_state = StatisticsCollectorState::new(session);
         let loss = Arc::clone(&statistics_state.loss);
-        // the two clients agree on these codec options
-        let codec_config = call_state.codec_config();
+        let encoding = if session.is_some() {
+            Encoding::Direct(call_state.remote_options())
+        } else {
+            Encoding::Loopback
+        };
         let (stream_error_sender, stream_errors) = unbounded_channel();
 
         let input = self
             .setup_input(
                 owner,
-                &call_state.capture,
-                codec_config,
+                encoding,
+                call_state.capture.header().sample_rate,
                 &statistics_state,
                 end_call,
                 stream_error_sender.clone(),
@@ -77,7 +80,6 @@ impl<H: AudioHost + Clone + Send + 'static> AudioDevices<H> {
             .setup_output(
                 call_state.peer,
                 call_state.remote_configuration.sample_rate as f64,
-                codec_config.0,
                 &statistics_state,
                 Arc::clone(end_call),
                 stream_error_sender,

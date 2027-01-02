@@ -20,6 +20,7 @@ fn parse_chunk(encoded: &[u8], header: &SeaFileHeader) -> Result<ParsedChunk, Se
     let chunk_info = SeaChunk::parse_into(
         encoded,
         header,
+        false,
         &mut lms,
         &mut scale_factors,
         &mut vbr_residual_sizes,

@@ -16,6 +16,7 @@ pub(in crate::engine::room) struct Studio {
     pub(super) microphone_panics: Arc<AtomicBool>,
     pub(in crate::engine::room) microphones_opened: Arc<AtomicUsize>,
     pub(in crate::engine::room) microphones_in_use: Arc<AtomicUsize>,
+    pub(super) unplug_on_open: Arc<Mutex<Option<usize>>>,
     pub(super) speaker_missing: Arc<AtomicBool>,
     pub(super) speaker_panics: Arc<AtomicBool>,
     /// The error callbacks of all speakers, the oldest first.
@@ -68,7 +69,15 @@ impl AudioHost for Studio {
         if self.speaker_missing.load(Relaxed) {
             return Err(DeviceError::NoOutputDevice);
         }
-        self.speakers.lock().unwrap().extend(on_error);
+        let index = {
+            let mut speakers = self.speakers.lock().unwrap();
+            let index = speakers.len();
+            speakers.extend(on_error);
+            index
+        };
+        if *self.unplug_on_open.lock().unwrap() == Some(index) {
+            self.unplug_speaker(index);
+        }
         let stream = InUse::new(&self.speakers_in_use);
         Ok((MockAudioOutput, 48_000, stream))
     }

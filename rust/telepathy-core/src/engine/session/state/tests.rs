@@ -14,8 +14,7 @@ pub(super) fn session() -> SessionState {
     ))
 }
 
-/// The goodbye that crossed ours is the first one after it, with only chat and video
-/// of the same call ahead of it.
+/// Messages from the same call can still arrive before a crossing goodbye.
 #[test]
 fn a_goodbye_crosses_ours_only_once_and_only_right_after_it() {
     let state = session();
@@ -30,6 +29,11 @@ fn a_goodbye_crosses_ours_only_once_and_only_right_after_it() {
     state.expect_crossing_goodbye();
     assert!(!state.observe_peer_message(&chat));
     assert!(!state.observe_peer_message(&video));
+    assert!(!state.observe_peer_message(&ProtocolMessage::AudioConfig {
+        codec_enabled: false,
+        vbr: true,
+        residual_bits: 4.5,
+    }));
     assert!(state.observe_peer_message(&goodbye));
     assert!(!state.observe_peer_message(&goodbye), "one goodbye crosses");
 

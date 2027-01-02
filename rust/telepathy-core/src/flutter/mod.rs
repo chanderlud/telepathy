@@ -162,7 +162,7 @@ impl Telepathy {
         self.handle.network_settings()
     }
 
-    /// Takes effect when the next call or audio test starts.
+    /// Updates direct calls and audio tests. Rooms use a shared codec.
     #[frb(sync)]
     pub fn set_codec_config(&self, config: CodecConfig) {
         self.handle.set_codec_config(config)
@@ -315,7 +315,6 @@ impl Telepathy {
         self.handle.set_muted(muted)
     }
 
-    /// Takes effect with the next call.
     #[frb(sync)]
     pub fn set_denoise(&self, denoise: bool) {
         self.handle.set_denoise(denoise)
@@ -349,12 +348,18 @@ impl Telepathy {
         self.handle.resume_statistics()
     }
 
-    pub async fn set_input_device(&self, device_id: Option<String>) {
-        self.handle.set_input_device(device_id).await
+    pub async fn set_input_device(&self, device_id: Option<String>) -> Result<(), DartError> {
+        self.handle
+            .set_input_device(device_id)
+            .await
+            .map_err(DartError::from)
     }
 
-    pub async fn set_output_device(&self, device_id: Option<String>) {
-        self.handle.set_output_device(device_id).await
+    pub async fn set_output_device(&self, device_id: Option<String>) -> Result<(), DartError> {
+        self.handle
+            .set_output_device(device_id)
+            .await
+            .map_err(DartError::from)
     }
 
     pub fn list_devices(&self) -> Result<(Vec<AudioDevice>, Vec<AudioDevice>), DartError> {

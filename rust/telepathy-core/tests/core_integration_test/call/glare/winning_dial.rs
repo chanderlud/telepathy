@@ -215,7 +215,8 @@ async fn accept_on_replaced_session_answers_redriven_call(callee_dial_wins: bool
     client_b
         .telepathy
         .set_input_device(Some(MOCK_DEVICE_ID.to_string()))
-        .await;
+        .await
+        .unwrap();
 
     let shutdown_guard = TwoClientShutdownGuard {
         a: &client_a,

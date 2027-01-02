@@ -1,36 +1,19 @@
 use crate::engine::session::messages::{AudioHeader, ProtocolMessage};
 use iroh::PublicKey;
 use std::sync::Arc;
-use telepathy_audio::RnnModel;
 
 /// Whether the codec is on, whether it uses a variable bitrate, and its
 /// residual bits.
 pub(crate) type CodecOptions = (bool, bool, f32);
 
-/// The microphone settings of one call or room, read once, so that the stream opens with
-/// the values the peer was told.
+/// The initial wire format announced in the offer or answer.
 pub(crate) struct CapturePlan {
-    pub(super) input_device: Option<String>,
-    /// The noise suppression model, or none when it is off.
-    pub(super) denoise: Option<RnnModel>,
-    /// Concerns only the local encoder, so it is not part of the header.
-    pub(super) codec_vbr_effort: u8,
-    pub(super) header: AudioHeader,
+    header: AudioHeader,
 }
 
 impl CapturePlan {
-    pub(crate) fn new(
-        input_device: Option<String>,
-        denoise: Option<RnnModel>,
-        codec_vbr_effort: u8,
-        header: AudioHeader,
-    ) -> Self {
-        Self {
-            input_device,
-            denoise,
-            codec_vbr_effort,
-            header,
-        }
+    pub(crate) fn new(header: AudioHeader) -> Self {
+        Self { header }
     }
 
     pub(crate) fn header(&self) -> &AudioHeader {
@@ -74,13 +57,25 @@ impl EarlyCallState {
 
     /// The codec options both sides of a direct call agree on.
     pub(crate) fn codec_config(&self) -> CodecOptions {
-        let (codec_enabled, vbr, residual_bits) = self.capture.codec_options();
+        negotiate(self.capture.codec_options(), self.remote_options())
+    }
+
+    pub(crate) fn remote_options(&self) -> CodecOptions {
+        let remote = &self.remote_configuration;
         (
-            self.remote_configuration.codec_enabled || codec_enabled,
-            self.remote_configuration.vbr || vbr,
-            (self.remote_configuration.residual_bits as f32).min(residual_bits),
+            remote.codec_enabled,
+            remote.vbr,
+            remote.residual_bits as f32,
         )
     }
+}
+
+pub(super) fn negotiate(local: CodecOptions, remote: CodecOptions) -> CodecOptions {
+    (
+        local.0 || remote.0,
+        local.1 || remote.1,
+        local.2.min(remote.2),
+    )
 }
 
 #[cfg(test)]
@@ -99,7 +94,7 @@ mod tests {
 
     /// What a side that asked for `local` uses with a peer that asked for `remote`.
     fn agreed(local: CodecOptions, remote: CodecOptions) -> CodecOptions {
-        let capture = Arc::new(CapturePlan::new(None, None, 0, header(local)));
+        let capture = Arc::new(CapturePlan::new(header(local)));
         let mut state = EarlyCallState::new(SecretKey::generate().public(), capture);
         state.remote_configuration = header(remote);
         state.codec_config()

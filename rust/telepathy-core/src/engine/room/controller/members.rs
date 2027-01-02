@@ -246,7 +246,7 @@ where
                     };
                     let connection_id = connection.stable_id();
                     opening_legs.remove(&connection_id);
-                    let mut helper = match speaker {
+                    let helper = match speaker {
                         Ok(helper) => helper,
                         Err(error) => {
                             let reason = GoodbyeReason::AudioDeviceError;
@@ -436,7 +436,6 @@ where
         let opening = self.devices.setup_output(
             leg.state.peer,
             leg.state.remote_configuration.sample_rate as f64,
-            true,
             statistics_state,
             self.end_call.clone(),
             stream_errors,

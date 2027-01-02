@@ -17,8 +17,8 @@ use telepathy_audio::FRAME_SIZE;
 use telepathy_audio::io::ClosedOrFailed;
 use telepathy_audio::io::{AudioDataSink, AudioDataSource};
 use telepathy_audio::processor::NETWORK_FRAME;
+use telepathy_audio::processor::{DecodeFrames, InputEffects, process_input, process_output};
 use telepathy_audio::processor::{InputProcessorState, OutputProcessorState};
-use telepathy_audio::processor::{input_processor, output_processor};
 use telepathy_audio::sea::codec::SeaError;
 use telepathy_audio::sea::codec::file::SeaFileHeader;
 use telepathy_audio::sea::decoder::SeaDecoder;
@@ -148,14 +148,13 @@ fn bench_input_throughput(c: &mut Criterion) {
                     };
 
                     let processor_handle = thread::spawn(move || {
-                        input_processor(
+                        process_input(
                             mock_input,
                             &KanalSink(processor_tx),
                             input_rate,
                             output_rate,
-                            denoiser,
                             state,
-                            encoder,
+                            InputEffects::fixed(denoiser, encoder),
                         )
                     });
 
@@ -243,13 +242,13 @@ fn bench_output_throughput(c: &mut Criterion) {
                     };
 
                     let handle = thread::spawn(move || {
-                        output_processor(
+                        process_output(
                             &KanalSource(input_rx),
                             mock_output,
                             input_rate,
                             output_rate,
                             state,
-                            decoder,
+                            decoder.map_or_else(DecodeFrames::default, DecodeFrames::sea),
                         )
                     });
 

@@ -9,6 +9,7 @@ use crate::frontend::Hub;
 use crate::protocol::{Command, Envelope};
 use serde_json::{Value, json};
 use telepathy_audio::devices::AudioHost;
+use telepathy_core::types::CodecConfig;
 
 pub(super) enum CommandOutcome {
     AckOk,
@@ -123,6 +124,14 @@ where
             telepathy.set_denoise(value);
             CommandOutcome::AckOk
         }
+        Command::SetCodecConfig {
+            enabled,
+            vbr,
+            residual_bits,
+        } => {
+            telepathy.set_codec_config(CodecConfig::new(enabled, vbr, residual_bits));
+            CommandOutcome::AckOk
+        }
         Command::SetEfficiencyMode { value } => {
             telepathy.set_efficiency_mode(value);
             CommandOutcome::AckOk
@@ -134,14 +143,16 @@ where
         Command::SetCustomRingtone { data_b64 } => {
             audio::set_custom_ringtone(telepathy, data_b64).into()
         }
-        Command::SetInputDevice { id } => {
-            telepathy.set_input_device(id).await;
-            CommandOutcome::AckOk
-        }
-        Command::SetOutputDevice { id } => {
-            telepathy.set_output_device(id).await;
-            CommandOutcome::AckOk
-        }
+        Command::SetInputDevice { id } => telepathy
+            .set_input_device(id)
+            .await
+            .map_err(|error| error.to_string())
+            .into(),
+        Command::SetOutputDevice { id } => telepathy
+            .set_output_device(id)
+            .await
+            .map_err(|error| error.to_string())
+            .into(),
         Command::DrainAudioFrameIndices => audio::drain_frame_indices(audio_frame_indices),
         Command::ListDevices => CommandOutcome::Result(json!({
             "supported": false,

@@ -41,6 +41,7 @@ def _cli_group(
     topology: TopologyManager,
     binaries: dict[str, str],
     actor_names: list[str],
+    capture_audio_frame_indices: bool = False,
 ) -> dict[str, CliProcess]:
     return {
         actor_name: CliProcess(
@@ -50,6 +51,7 @@ def _cli_group(
             bind_addresses=["0.0.0.0"],
             relay_url=topology.relay_url,
             pkarr_relay=topology.pkarr_relay,
+            capture_audio_frame_indices=capture_audio_frame_indices,
         )
         for actor_name, namespace in zip(actor_names, topology.client_namespaces)
     }
@@ -86,6 +88,7 @@ async def _room_cli_group_fixture(
     worker_tag: str,
     binaries: dict[str, str],
     actor_names: list[str],
+    request: pytest.FixtureRequest,
 ) -> AsyncIterator[RoomCliGroup]:
     topology = TopologyManager(worker_id=f"{worker_tag}-room-{len(actor_names)}")
     actors: dict[str, CliProcess] = {}
@@ -98,7 +101,13 @@ async def _room_cli_group_fixture(
             )
         # Assigned before any CLI starts, so a setup step that fails after
         # some CLIs are running still stops them below.
-        actors = _cli_group(topology=topology, binaries=binaries, actor_names=actor_names)
+        actors = _cli_group(
+            topology=topology,
+            binaries=binaries,
+            actor_names=actor_names,
+            capture_audio_frame_indices=request.node.get_closest_marker("capture_audio_frame_indices")
+            is not None,
+        )
         await _start_cli_group(actors, topology)
         yield RoomCliGroup(actors=actors, topology=topology)
     finally:
@@ -235,12 +244,14 @@ async def room_cli_three(
     profile: NetworkProfile,
     worker_tag: str,
     binaries: dict[str, str],
+    request: pytest.FixtureRequest,
 ) -> AsyncIterator[RoomCliGroup]:
     async for group in _room_cli_group_fixture(
         profile=profile,
         worker_tag=worker_tag,
         binaries=binaries,
         actor_names=ROOM_THREE_ACTORS,
+        request=request,
     ):
         yield group
 
@@ -250,12 +261,14 @@ async def room_cli_four(
     profile: NetworkProfile,
     worker_tag: str,
     binaries: dict[str, str],
+    request: pytest.FixtureRequest,
 ) -> AsyncIterator[RoomCliGroup]:
     async for group in _room_cli_group_fixture(
         profile=profile,
         worker_tag=worker_tag,
         binaries=binaries,
         actor_names=ROOM_FOUR_ACTORS,
+        request=request,
     ):
         yield group
 
@@ -265,11 +278,13 @@ async def room_cli_twenty(
     profile: NetworkProfile,
     worker_tag: str,
     binaries: dict[str, str],
+    request: pytest.FixtureRequest,
 ) -> AsyncIterator[RoomCliGroup]:
     async for group in _room_cli_group_fixture(
         profile=profile,
         worker_tag=worker_tag,
         binaries=binaries,
         actor_names=ROOM_TWENTY_ACTORS,
+        request=request,
     ):
         yield group

@@ -1,9 +1,8 @@
 use super::jitter_buffer::AudioJitterBuffer;
 use super::packet::{HEADER_SIZE, KEEP_ALIVE_PACKET_SIZE, KEEP_ALIVE_TAG};
 use crate::engine::error::Error;
-use bytes::Bytes;
+use crate::engine::media::devices::{OutputRoute, Playback, play};
 use iroh::endpoint::Connection;
-use kanal::Sender;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use telepathy_audio::FRAME_SIZE;
@@ -17,7 +16,7 @@ use tracing::{debug, error, info, warn};
 use wasmtimer::{std::Instant, tokio::timeout};
 
 pub(crate) async fn audio_output(
-    sender: Sender<Bytes>,
+    sender: OutputRoute,
     connection: Connection,
     cancel: CancellationToken,
     loss: Arc<AtomicUsize>,
@@ -30,19 +29,16 @@ pub(crate) async fn audio_output(
         // First, emit everything whose playout deadline has arrived.
         while let Some(payload) = jitter.pop_due(Instant::now()) {
             match payload {
-                Some(payload) => {
-                    match sender.try_send(payload) {
-                        Ok(true) => {}
-                        // The output processor stalled for so long that its queue is full.
-                        Ok(false) => {
-                            loss.fetch_add(FRAME_SIZE, Relaxed);
-                        }
-                        Err(_) => {
-                            info!("audio_output ended with closed channel");
-                            break 'outer Ok(());
-                        }
+                Some(payload) => match play(&sender, payload) {
+                    Playback::Queued => {}
+                    Playback::Dropped => {
+                        loss.fetch_add(FRAME_SIZE, Relaxed);
                     }
-                }
+                    Playback::Closed => {
+                        info!("audio_output ended with closed channel");
+                        break 'outer Ok(());
+                    }
+                },
                 None => {
                     // We know a packet was missing because a later packet was buffered.
                     loss.fetch_add(FRAME_SIZE, Relaxed);

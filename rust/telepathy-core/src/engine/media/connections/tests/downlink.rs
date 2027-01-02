@@ -1,4 +1,4 @@
-use super::audio;
+use super::{audio, reserved};
 use crate::engine::media::connections::audio_output;
 use crate::engine::media::connections::packet::{HEADER_SIZE, KEEP_ALIVE_TAG, prepare_packet};
 use crate::engine::tests::iroh_pair;
@@ -18,6 +18,7 @@ async fn packets_that_are_not_played_count_as_lost_once() {
     let played = played.to_async();
     let cancel = CancellationToken::new();
     let loss = Arc::new(AtomicUsize::new(0));
+    let (_route, sender) = tokio::sync::watch::channel(sender);
     let output = tokio::spawn(audio_output(
         sender,
         connection,
@@ -30,7 +31,7 @@ async fn packets_that_are_not_played_count_as_lost_once() {
             .unwrap()
     };
     let send_audio = |seq: u32| {
-        send(&prepare_packet(&audio(seq), seq, false));
+        send(&prepare_packet(reserved(&audio(seq)), seq, false));
     };
 
     // Packet 11 is missing. Packet 12 arrives twice, and neither are the two short
@@ -52,14 +53,18 @@ async fn packets_that_are_not_played_count_as_lost_once() {
     assert_eq!(loss.load(Relaxed), FRAME_SIZE);
 
     // A keepalive for 20 makes what came before it obsolete.
-    send(&prepare_packet(&[KEEP_ALIVE_TAG], 20, true));
+    send(&prepare_packet(
+        Bytes::from_static(&[KEEP_ALIVE_TAG]),
+        20,
+        true,
+    ));
     for seq in [19, 20] {
         send_audio(seq);
     }
     assert_eq!(played.recv().await.unwrap(), audio(20));
 
     // An empty packet keeps its turn. The output processor refuses it and counts it.
-    send(&prepare_packet(&[], 21, false));
+    send(&prepare_packet(reserved(&[]), 21, false));
     send_audio(22);
     assert_eq!(played.recv().await.unwrap(), Bytes::new());
     assert_eq!(played.recv().await.unwrap(), audio(22));

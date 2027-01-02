@@ -41,7 +41,8 @@ async fn race_room_controller_shutdown_never_returns_while_join_controller_is_in
     client
         .telepathy
         .set_input_device(Some(MOCK_DEVICE_ID.to_string()))
-        .await;
+        .await
+        .unwrap();
 
     let join_task = {
         let client = Arc::clone(&client);
@@ -205,7 +206,8 @@ async fn race_room_controller_shutdown_during_pre_spawn_join_publishes_no_room()
     client
         .telepathy
         .set_input_device(Some(MOCK_DEVICE_ID.to_string()))
-        .await;
+        .await
+        .unwrap();
 
     let join_task = {
         let client = Arc::clone(&client);

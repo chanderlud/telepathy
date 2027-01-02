@@ -288,9 +288,9 @@ async fn a_burst_of_sound_arrives_whole_on_a_direct_path() {
     let mut uplink = ConstConnection::new(to_peer.unwrap(), Arc::default());
 
     // A second of sound without the codec.
-    let frame = Bytes::from(vec![0; 960]);
+    let frame = Bytes::from(vec![0; 4 + 1 + 960]);
     for _ in 0..FRAMES {
-        assert_eq!(uplink.send(&frame), 1);
+        assert_eq!(uplink.send(frame.clone()), 1);
     }
     for number in 0..FRAMES {
         let packet = tokio::time::timeout(Duration::from_secs(5), at_peer.read_datagram())

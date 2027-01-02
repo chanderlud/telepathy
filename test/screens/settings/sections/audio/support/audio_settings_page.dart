@@ -13,6 +13,7 @@ import 'package:telepathy/core/rust/lib.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/types.dart';
 import 'package:telepathy/screens/settings/sections/audio/audio_settings.dart';
+import 'package:telepathy/ui/ui.dart';
 
 import '../../../../../support/control_finders.dart';
 import '../../../../../support/test_page.dart';
@@ -94,7 +95,10 @@ Future<void> selectOption(
 ) async {
   await tester.tap(buttonOf(trigger));
   await tester.pumpAndSettle();
-  await tester.tap(find.text(option).hitTestable());
+  await tester.tap(find.descendant(
+    of: find.byType(TpMenuItem),
+    matching: find.text(option).hitTestable(),
+  ));
   await tester.pumpAndSettle();
 }
 
@@ -319,10 +323,13 @@ class FakeTelepathy implements Telepathy {
   void updateContact({required Contact contact}) {}
 
   final List<String?> inputDevices = <String?>[];
+  Future<void>? inputDeviceAnswer;
 
   @override
-  Future<void> setInputDevice({String? deviceId}) async =>
-      inputDevices.add(deviceId);
+  Future<void> setInputDevice({String? deviceId}) async {
+    inputDevices.add(deviceId);
+    await inputDeviceAnswer;
+  }
 
   @override
   void setInputVolume({required double decibel}) {}
@@ -347,10 +354,13 @@ class FakeTelepathy implements Telepathy {
   void setMuted({required bool muted}) {}
 
   final List<String?> outputDevices = <String?>[];
+  Future<void>? outputDeviceAnswer;
 
   @override
-  Future<void> setOutputDevice({String? deviceId}) async =>
-      outputDevices.add(deviceId);
+  Future<void> setOutputDevice({String? deviceId}) async {
+    outputDevices.add(deviceId);
+    await outputDeviceAnswer;
+  }
 
   @override
   void setOutputVolume({required double decibel}) {}

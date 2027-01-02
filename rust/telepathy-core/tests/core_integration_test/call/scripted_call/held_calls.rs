@@ -152,6 +152,7 @@ async fn a_hang_up_between_losing_the_session_and_the_hold_ends_the_call() {
     let closing = OutputOpenGate::default();
     let mut call =
         ScriptedCall::accepted_with(audio_host().with_input_close_gate(closing.clone())).await;
+    wait_for_connected(&call.states, "the call whose microphone will close").await;
     call.send(ScriptedControl::Goodbye {
         reason: SESSION_REPLACED,
     })

@@ -45,6 +45,7 @@ fn parse_rejects_out_of_range_vbr_residual_sizes() {
         SeaChunk::parse_into(
             &encoded,
             &header,
+            false,
             &mut lms,
             &mut scale_factors,
             &mut vbr_residual_sizes,

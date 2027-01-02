@@ -6,8 +6,7 @@ Future<List<int>> readSeaBytes(String assetName) {
       'assets/sounds/$assetName.sea', Uint8List.sublistView);
 }
 
-Future<List<int>> readAssetBytes(String assetName) async {
+Future<Uint8List> readAssetBytes(String assetName) async {
   final ByteData data = await rootBundle.load('assets/$assetName');
-  final List<int> bytes = data.buffer.asUint8List();
-  return bytes;
+  return Uint8List.sublistView(data);
 }

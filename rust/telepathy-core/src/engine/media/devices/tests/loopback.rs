@@ -69,6 +69,9 @@ async fn audio_test_ended_by(end: impl FnOnce(&mut TestedDevices)) -> Result<()>
         cancel: cancel.clone(),
         end_test: Arc::clone(&end_test),
     };
+    let (input_route, changes) = tokio::sync::watch::channel(input);
+    let (output_route, output) = tokio::sync::watch::channel(output);
+    let input = super::super::InputRoute::new(changes);
     let mut test = std::pin::pin!(loopback(
         input,
         output,
@@ -83,6 +86,12 @@ async fn audio_test_ended_by(end: impl FnOnce(&mut TestedDevices)) -> Result<()>
     assert_eq!(played, Some(frame));
 
     end(&mut devices);
+    if devices.microphone.is_none() {
+        drop(input_route);
+    }
+    if devices.speaker.is_none() {
+        drop(output_route);
+    }
     tokio::time::timeout(Duration::from_secs(5), test)
         .await
         .expect("the audio test ends")

@@ -179,7 +179,9 @@ where
             ProtocolMessage::KeepAlive => Ok(HelloResponse::Continue),
             // The peer wrote these during the previous call, before it read this side's
             // goodbye.
-            ProtocolMessage::Chat { .. } | ProtocolMessage::Video { .. } => {
+            ProtocolMessage::Chat { .. }
+            | ProtocolMessage::Video { .. }
+            | ProtocolMessage::AudioConfig { .. } => {
                 if io.state.unexpected_messages.may_log() {
                     info!(event = "stale_call_message_ignored", peer.id = %args.contact.peer_id);
                 }

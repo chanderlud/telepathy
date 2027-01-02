@@ -17,10 +17,12 @@ use crate::engine::error::{AudioStreamDirection, ErrorKind};
 use crate::engine::media::AudioControls;
 use crate::engine::media::devices::thread::{DeviceThread, Failure, Limit};
 use crate::engine::{HELLO_TIMEOUT, OFFER_ANSWER_MARGIN, Result};
+pub(crate) use live_queue::{InputRoute, OutputRoute, Playback, play};
 pub(crate) use loopback::loopback;
 pub(crate) use session::AudioSession;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
+use streams::{ActiveInput, ActiveOutput};
 pub(crate) use streams::{InputHelper, OutputHelper};
 use telepathy_audio::devices::AudioHost;
 use tracing::error;
@@ -40,10 +42,16 @@ const MICROPHONE_OPEN_LIMIT: Limit = if cfg!(target_os = "macos") {
     ANSWER_LIMIT
 };
 
+struct Routes<H: AudioHost> {
+    input: Mutex<Weak<ActiveInput<H::InputStream>>>,
+    outputs: Mutex<Vec<Weak<ActiveOutput<H::OutputStream>>>>,
+}
+
 /// Device access for a call or room. Workers share live controls without
 /// retaining the runtime or session directory.
 #[derive(Clone)]
-pub(crate) struct AudioDevices<H> {
+pub(crate) struct AudioDevices<H: AudioHost> {
+    routes: Arc<Routes<H>>,
     host: H,
     pub(crate) controls: Arc<AudioControls>,
     /// Opens and closes the streams, so that no call waits in the driver itself.
@@ -58,6 +66,10 @@ impl<H: AudioHost + Clone + Send + 'static> AudioDevices<H> {
     #[cfg_attr(not(target_family = "wasm"), expect(unused_variables))]
     pub(crate) fn new(host: H, controls: Arc<AudioControls>, call_slot: &CallSlot) -> Self {
         Self {
+            routes: Arc::new(Routes {
+                input: Mutex::default(),
+                outputs: Mutex::default(),
+            }),
             host,
             controls,
             thread: DeviceThread::default(),

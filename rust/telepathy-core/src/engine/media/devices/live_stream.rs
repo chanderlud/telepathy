@@ -1,4 +1,4 @@
-use super::stream_reporter::StreamReporter;
+use super::stream_reporter::{Staging, StreamReporter};
 use super::thread::{DeviceStream, DeviceThread, Limit, Portable};
 use super::{Result, device_failure};
 use crate::engine::error::{AudioStreamDirection, AudioStreamError};
@@ -43,6 +43,7 @@ impl<S: Portable> LiveStream<S> {
         thread: DeviceThread,
         errors: UnboundedSender<AudioStreamError>,
         end_call: Arc<Notify>,
+        staging: Option<Staging>,
         open: Open<S>,
     ) -> Self {
         let device = Arc::new(Device {
@@ -50,6 +51,7 @@ impl<S: Portable> LiveStream<S> {
             thread: thread.clone(),
             errors,
             end_call,
+            staging,
             use_of: Mutex::default(),
             opened: Mutex::new(Opened {
                 open,
@@ -88,6 +90,7 @@ struct Device<S: Portable> {
     thread: DeviceThread,
     errors: UnboundedSender<AudioStreamError>,
     end_call: Arc<Notify>,
+    staging: Option<Staging>,
     use_of: Mutex<Use>,
     /// Locked while the driver works, so only the device thread may take it.
     opened: Mutex<Opened<S>>,
@@ -103,7 +106,11 @@ impl<S: Portable> Device<S> {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn reopen(self: &Arc<Self>) {
+    fn reopen(self: &Arc<Self>, invalidated: &Arc<AtomicBool>) {
+        // A failed open can queue an invalidation before the next attempt succeeds.
+        if !Arc::ptr_eq(&lock(&self.use_of).stream_retired, invalidated) {
+            return;
+        }
         let mut opened = lock(&self.opened);
         // Some drivers open a device only once at a time.
         opened.stream = None;
@@ -126,6 +133,7 @@ impl<S: Portable> Device<S> {
                     return;
                 }
                 Err(error) => {
+                    lock(&self.use_of).stream_retired.store(true, Relaxed);
                     warn!(direction = ?self.direction, %error, "audio_stream_reopen_failed");
                     failure = error.to_string();
                     std::thread::sleep(RETRY_PAUSE);
@@ -146,20 +154,22 @@ impl<S: Portable> Device<S> {
             Arc::clone(&use_of.stream_retired),
             self.errors.clone(),
             Arc::clone(&self.end_call),
+            self.staging.clone(),
             #[cfg(not(target_family = "wasm"))]
-            self.reopen_later(),
+            self.reopen_later(Arc::clone(&use_of.stream_retired)),
         ))
     }
 
     /// What a stream calls when it is invalid. Its own callback cannot close it, so the
     /// device thread does that afterwards.
     #[cfg(not(target_family = "wasm"))]
-    fn reopen_later(self: &Arc<Self>) -> Arc<dyn Fn() + Send + Sync> {
+    fn reopen_later(self: &Arc<Self>, retired: Arc<AtomicBool>) -> Arc<dyn Fn() + Send + Sync> {
         let device = Arc::downgrade(self);
         Arc::new(move || {
             if let Some(device) = device.upgrade() {
                 let thread = device.thread.clone();
-                thread.queue(device.direction, move || device.reopen());
+                let retired = Arc::clone(&retired);
+                thread.queue(device.direction, move || device.reopen(&retired));
             }
         })
     }

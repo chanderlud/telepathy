@@ -28,6 +28,10 @@ impl AudioStreamError {
         self.retired.load(Relaxed)
     }
 
+    pub(crate) fn same_stream(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.retired, &other.retired)
+    }
+
     pub(crate) fn remote_reason(&self) -> GoodbyeReason {
         GoodbyeReason::AudioDeviceError
     }

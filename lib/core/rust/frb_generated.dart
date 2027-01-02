@@ -2518,7 +2518,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_unit,
-        decodeErrorData: null,
+        decodeErrorData: sse_decode_dart_error,
       ),
       constMeta: kCrateFlutterTelepathySetInputDeviceConstMeta,
       argValues: [that, deviceId],
@@ -2658,7 +2658,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_unit,
-        decodeErrorData: null,
+        decodeErrorData: sse_decode_dart_error,
       ),
       constMeta: kCrateFlutterTelepathySetOutputDeviceConstMeta,
       argValues: [that, deviceId],
@@ -7146,7 +7146,7 @@ class TelepathyImpl extends RustOpaque implements Telepathy {
   Future<void> sendChat({required ChatMessage message}) => RustLib.instance.api
       .crateFlutterTelepathySendChat(that: this, message: message);
 
-  /// Takes effect when the next call or audio test starts.
+  /// Updates direct calls and audio tests. Rooms use a shared codec.
   void setCodecConfig({required CodecConfig config}) => RustLib.instance.api
       .crateFlutterTelepathySetCodecConfig(that: this, config: config);
 
@@ -7161,7 +7161,6 @@ class TelepathyImpl extends RustOpaque implements Telepathy {
   void setDeafened({required bool deafened}) => RustLib.instance.api
       .crateFlutterTelepathySetDeafened(that: this, deafened: deafened);
 
-  /// Takes effect with the next call.
   void setDenoise({required bool denoise}) => RustLib.instance.api
       .crateFlutterTelepathySetDenoise(that: this, denoise: denoise);
 

@@ -420,7 +420,8 @@ async fn frontend_events_outgoing_setup_failure_releases_slot_before_call_ended(
 
     alice
         .set_input_device(Some(STALE_INPUT_DEVICE_ID.to_owned()))
-        .await;
+        .await
+        .unwrap();
     alice
         .start_call(&bob_contact)
         .await

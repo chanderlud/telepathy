@@ -85,6 +85,12 @@ pub enum Command {
     SetDenoise {
         value: bool,
     },
+    SetCodecConfig {
+        enabled: bool,
+        vbr: bool,
+        #[serde(deserialize_with = "finite_f32")]
+        residual_bits: f32,
+    },
     SetEfficiencyMode {
         value: bool,
     },

@@ -128,8 +128,7 @@ async fn offer_protocol_caller_hang_up_withdraws_its_offer_by_id() {
     );
 }
 
-/// The callee wrote chat and stopped a share before it read the caller's hang-up, so the
-/// caller reads both while its next offer waits for an answer.
+/// The callee wrote these messages before reading the caller's hang-up.
 #[tokio::test(flavor = "multi_thread")]
 async fn ms_calls_01_messages_of_the_previous_call_leave_the_next_offer_waiting() {
     init_test_tracing();
@@ -158,7 +157,12 @@ async fn ms_calls_01_messages_of_the_previous_call_leave_the_next_offer_waiting(
         opens_session: false,
         body: vec![0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00],
     };
-    for late in [late_chat, late_share_stop] {
+    let late_codec = ScriptedControl::AudioConfig {
+        codec_enabled: false,
+        vbr: true,
+        residual_bits: 4.5,
+    };
+    for late in [late_chat, late_share_stop, late_codec] {
         send_scripted_control(&mut fixture.send, late).await;
     }
     send_scripted_control(&mut fixture.send, ScriptedControl::hello_ack(second_offer)).await;

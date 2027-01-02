@@ -362,7 +362,8 @@ async fn cold_room_join_admits_member_before_room_state_publication() {
     client_b
         .telepathy
         .set_input_device(Some(MOCK_DEVICE_ID.to_string()))
-        .await;
+        .await
+        .unwrap();
 
     let client_b = Arc::new(client_b);
 

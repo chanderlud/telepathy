@@ -3,6 +3,7 @@
 
 use crate::sea::codec::lms::{LMS_LEN, SeaLMS, clamp_i16};
 use crate::sea::codec::quantization::SeaDequantTab;
+use std::sync::Arc;
 
 const MAX_RESIDUAL_BEAM_WIDTH: usize = crate::sea::encoder::MAX_VBR_EFFORT as usize;
 /// Longest period (in frames) the beam can trace back. Encoders configured
@@ -37,7 +38,7 @@ pub(super) struct ResidualBeamSearch {
     channels: usize,
     scale_factor_bits: usize,
     residual_beam_width: usize,
-    dequant: SeaDequantTab,
+    dequant: Arc<SeaDequantTab>,
 }
 
 impl ResidualBeamSearch {

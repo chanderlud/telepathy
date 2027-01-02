@@ -1,69 +1,191 @@
-use super::live_queue::{KanalSink, KanalSource, live_queue_frames};
+use super::live_queue::{InputRoute, KanalSink, KanalSource, OutputRoute, live_queue_frames};
 use super::live_stream::LiveStream;
-use super::stream_reporter::StreamReporter;
+use super::stream_reporter::{Staging, StreamReporter};
 #[cfg(target_family = "wasm")]
 use super::web_input::web_input_missing;
 use super::{ANSWER_LIMIT, AudioDevices};
 use crate::engine::Result;
 use crate::engine::call::slot::CallId;
 use crate::engine::error::{AudioStreamDirection, AudioStreamError};
-use crate::engine::media::{CapturePlan, CodecOptions, StatisticsCollectorState};
+use crate::engine::media::connections::HEADER_SIZE;
+use crate::engine::media::{Encoding, StatisticsCollectorState};
+use atomic_float::AtomicF32;
 use bytes::Bytes;
 use iroh::PublicKey;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use telepathy_audio::devices::AudioHost;
 use telepathy_audio::io::{
-    AudioInputBuilder, AudioInputHandle, AudioOutputBuilder, AudioOutputHandle, CodecBitrateMode,
+    AudioInputBuilder, AudioInputHandle, AudioOutputBuilder, AudioOutputHandle, LiveInput,
 };
-use tokio::sync::Notify;
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::{Notify, watch};
+use tokio_util::sync::CancellationToken;
+
+pub(super) type ActiveInput<I> = Active<Input, AudioInputHandle<I>, kanal::AsyncReceiver<Bytes>>;
+pub(super) type ActiveOutput<O> = Active<Output, AudioOutputHandle<O>, kanal::Sender<Bytes>>;
+
+#[derive(Clone)]
+struct Reporting {
+    errors: UnboundedSender<AudioStreamError>,
+    end_call: Arc<Notify>,
+    statistics: StatisticsCollectorState,
+}
+
+#[derive(Clone)]
+pub(super) struct Input {
+    reporting: Reporting,
+    processing: Arc<LiveInput>,
+    header_size: usize,
+    rate: u32,
+    #[cfg(target_family = "wasm")]
+    owner: CallId,
+}
+
+#[derive(Clone)]
+pub(super) struct Output {
+    reporting: Reporting,
+    volume: Arc<AtomicF32>,
+    rate: u32,
+}
+
+/// Only the call or room leg owns this. A switch holds a weak reference across
+/// the driver wait, so a hang-up can still release everything immediately.
+pub(super) struct Active<C, S: Send + 'static, Q> {
+    config: C,
+    stream: Mutex<LiveStream<S>>,
+    route: watch::Sender<Q>,
+    closed: CancellationToken,
+}
+
+impl<C, S: Send + 'static, Q> Active<C, S, Q> {
+    fn new(config: C, (stream, queue): (LiveStream<S>, Q)) -> Arc<Self> {
+        Arc::new(Self {
+            config,
+            stream: Mutex::new(stream),
+            route: watch::Sender::new(queue),
+            closed: CancellationToken::new(),
+        })
+    }
+
+    fn replace(&self, (stream, queue): (LiveStream<S>, Q)) -> Q {
+        let mut current = self.stream.lock().unwrap();
+        *current = stream;
+        self.route.send_replace(queue)
+    }
+}
+
+impl<C, S: Send + 'static, Q> Drop for Active<C, S, Q> {
+    fn drop(&mut self) {
+        self.closed.cancel();
+    }
+}
+
+pub(crate) struct InputHelper<I: Send + 'static>(Arc<ActiveInput<I>>);
+
+impl<I: Send + 'static> InputHelper<I> {
+    pub(crate) fn receiver(&self) -> InputRoute {
+        InputRoute::new(self.0.route.subscribe())
+    }
+}
+
+pub(crate) struct OutputHelper<O: Send + 'static>(Arc<ActiveOutput<O>>);
+
+impl<O: Send + 'static> OutputHelper<O> {
+    pub(crate) fn sender(&self) -> OutputRoute {
+        self.0.route.subscribe()
+    }
+}
 
 impl<H: AudioHost + Clone + Send + 'static> AudioDevices<H> {
-    /// Opens the microphone on the device thread. When the caller stops waiting, a
-    /// microphone that opens later is closed there, and what it reports reaches nobody.
-    #[cfg_attr(not(target_family = "wasm"), expect(unused_variables))]
     pub(crate) async fn setup_input(
         &self,
         owner: CallId,
-        plan: &CapturePlan,
-        codec_options: CodecOptions,
-        statistics_state: &StatisticsCollectorState,
+        encoding: Encoding,
+        rate: u32,
+        statistics: &StatisticsCollectorState,
         end_call: &Arc<Notify>,
-        stream_error: UnboundedSender<AudioStreamError>,
+        errors: UnboundedSender<AudioStreamError>,
     ) -> Result<InputHelper<H::InputStream>> {
-        let controls = Arc::clone(&self.controls);
-        let (codec_enabled, vbr, residual_bits) = codec_options;
-        let bitrate_mode = if vbr {
-            CodecBitrateMode::Vbr
-        } else {
-            CodecBitrateMode::Cbr
+        let selected = self.controls.input_device.lock().await;
+        let input = Input {
+            reporting: Reporting {
+                errors,
+                end_call: end_call.clone(),
+                statistics: statistics.clone(),
+            },
+            rate,
+            header_size: if matches!(encoding, Encoding::Loopback) {
+                0
+            } else {
+                HEADER_SIZE
+            },
+            processing: self.controls.begin_input(owner, encoding),
+            #[cfg(target_family = "wasm")]
+            owner,
         };
-        let sample_rate = plan.header.sample_rate;
-        // encoder-only, so the local preference applies even when the
-        // peer is the one that asked for VBR
-        let vbr_effort = plan.codec_vbr_effort;
-        let (device_id, denoise) = (plan.input_device.clone(), plan.denoise.clone());
-        let rms = Arc::clone(&statistics_state.input_rms);
-        let (sender, receiver) = kanal::bounded_async(live_queue_frames(sample_rate));
+        let stream = self.open_input(&input, selected.clone(), None).await?;
+        let active = Active::new(input, stream);
+        *self.routes.input.lock().unwrap() = Arc::downgrade(&active);
+        Ok(InputHelper(active))
+    }
 
-        // `plan_capture` has opened the input. If it is missing, end the call with an
-        // error, because a panic would take down the app.
+    pub(crate) async fn switch_input(&self, device: Option<String>) -> Result<()> {
+        let mut selected = self.controls.input_device.lock().await;
+        if *selected == device {
+            return Ok(());
+        }
+        let current = self.routes.input.lock().unwrap().clone();
+        if let Some((config, closed)) = current
+            .upgrade()
+            .map(|s| (s.config.clone(), s.closed.clone()))
+        {
+            let staging = Staging::new();
+            let opening = self.open_input(&config, device.clone(), Some(staging.clone()));
+            tokio::select! {
+                biased;
+                _ = closed.cancelled() => {}
+                result = opening => {
+                    if let Some(input) = current.upgrade() {
+                        let replacement = result?;
+                        staging.commit()?;
+                        _ = input.replace(replacement).close();
+                    }
+                }
+            }
+        }
+        *selected = device;
+        Ok(())
+    }
+
+    async fn open_input(
+        &self,
+        input: &Input,
+        device_id: Option<String>,
+        staging: Option<Staging>,
+    ) -> Result<(
+        LiveStream<AudioInputHandle<H::InputStream>>,
+        kanal::AsyncReceiver<Bytes>,
+    )> {
+        let (sender, receiver) = kanal::bounded_async(live_queue_frames(input.rate));
         #[cfg(target_family = "wasm")]
         let mut web_input = Some(
             self.call_slot
-                .take_web_input(owner)
+                .take_web_input(input.owner)
                 .ok_or_else(web_input_missing)?,
         );
-
         let host = self.host.clone();
+        let controls = self.controls.clone();
+        let processing = input.processing.clone();
+        let rms = input.reporting.statistics.input_rms.clone();
+        let rate = input.rate;
+        let header_size = input.header_size;
         let open = move |reporter: StreamReporter| {
-            let sink = KanalSink::new(sender.clone(), reporter.retired());
+            let sink = KanalSink::new(sender.clone(), header_size, reporter.retired());
             let exit_reporter = reporter.clone();
-            let mut builder = AudioInputBuilder::new()
+            let builder = AudioInputBuilder::new()
                 .device(device_id.clone())
-                // The device can open at another rate than it reported, when the
-                // system default changed since. The peer plays the announced rate.
-                .output_sample_rate(sample_rate)
+                .live(&processing)
+                .output_sample_rate(rate)
                 .input_volume_shared(controls.get_input_volume())
                 .rms_threshold_shared(controls.get_rms_threshold())
                 .muted_shared(&controls.muted)
@@ -71,61 +193,121 @@ impl<H: AudioHost + Clone + Send + 'static> AudioDevices<H> {
                 .on_error(move |error| reporter.device_error(&error))
                 .on_exit(move |exit| exit_reporter.processor_exit(exit))
                 .sink(sink);
-            if codec_enabled {
-                builder = builder
-                    .codec(bitrate_mode, residual_bits)
-                    .codec_vbr_effort(vbr_effort);
-            }
-            if let Some(model) = &denoise {
-                builder = builder.denoise(model.clone());
-            }
             #[cfg(target_family = "wasm")]
-            if let Some(input) = web_input.take() {
-                builder = builder.web_audio_wrapper(input);
-            }
+            let builder = match web_input.take() {
+                Some(input) => builder.web_audio_wrapper(input),
+                None => builder,
+            };
             builder.build(&host)
         };
         let stream = LiveStream::new(
             AudioStreamDirection::Input,
             self.thread.clone(),
-            stream_error,
-            Arc::clone(end_call),
+            input.reporting.errors.clone(),
+            input.reporting.end_call.clone(),
+            staging,
             Box::new(open),
         );
         stream.open(self.microphone_open_limit).await?;
-        Ok(InputHelper::new(stream, receiver))
+        Ok((stream, receiver))
     }
 
-    /// Like [`Self::setup_input`], for the speaker.
     pub(crate) async fn setup_output(
         &self,
         peer: PublicKey,
         remote_sample_rate: f64,
-        codec_enabled: bool,
-        statistics_state: &StatisticsCollectorState,
+        statistics: &StatisticsCollectorState,
         end_call: Arc<Notify>,
-        stream_error: UnboundedSender<AudioStreamError>,
+        errors: UnboundedSender<AudioStreamError>,
     ) -> Result<OutputHelper<H::OutputStream>> {
-        let controls = Arc::clone(&self.controls);
-        let device_id = controls.output_device.lock().await.clone();
-        let output_volume = controls.output_volume_for_peer(peer)?;
-        let sample_rate = remote_sample_rate as u32;
-        let rms = Arc::clone(&statistics_state.output_rms);
-        let loss = Arc::clone(&statistics_state.loss);
-        let (sender, receiver) = kanal::bounded(live_queue_frames(sample_rate));
+        let selected = self.controls.output_device.lock().await;
+        let output = Output {
+            reporting: Reporting {
+                errors,
+                end_call,
+                statistics: statistics.clone(),
+            },
+            volume: self.controls.output_volume_for_peer(peer)?,
+            rate: remote_sample_rate as u32,
+        };
+        let stream = self.open_output(&output, selected.clone(), None).await?;
+        let active = Active::new(output, stream);
+        let mut outputs = self.routes.outputs.lock().unwrap();
+        outputs.retain(|leg| leg.strong_count() > 0);
+        outputs.push(Arc::downgrade(&active));
+        Ok(OutputHelper(active))
+    }
 
+    pub(crate) async fn switch_output(&self, device: Option<String>) -> Result<()> {
+        let mut selected = self.controls.output_device.lock().await;
+        if *selected == device {
+            return Ok(());
+        }
+        let outputs = {
+            let mut outputs = self.routes.outputs.lock().unwrap();
+            outputs.retain(|leg| leg.strong_count() > 0);
+            if outputs.is_empty() {
+                *selected = device;
+                return Ok(());
+            }
+            outputs.clone()
+        };
+        let staging = Staging::new();
+        let mut replacements = Vec::with_capacity(outputs.len());
+        for current in outputs {
+            let Some((config, closed)) = current
+                .upgrade()
+                .map(|s| (s.config.clone(), s.closed.clone()))
+            else {
+                continue;
+            };
+            let opening = self.open_output(&config, device.clone(), Some(staging.clone()));
+            tokio::select! {
+                biased;
+                _ = closed.cancelled() => continue,
+                result = opening => replacements.push((current, result?)),
+            }
+        }
+        // Dropping a departed member's replacement retires its pending errors.
+        let remaining: Vec<_> = replacements
+            .into_iter()
+            .filter_map(|(current, replacement)| Some((current.upgrade()?, replacement)))
+            .collect();
+        staging.commit()?;
+        for (output, replacement) in remaining {
+            _ = output.replace(replacement).close();
+        }
+        *selected = device;
+        Ok(())
+    }
+
+    async fn open_output(
+        &self,
+        output: &Output,
+        device_id: Option<String>,
+        staging: Option<Staging>,
+    ) -> Result<(
+        LiveStream<AudioOutputHandle<H::OutputStream>>,
+        kanal::Sender<Bytes>,
+    )> {
+        let (sender, receiver) = kanal::bounded(live_queue_frames(output.rate));
         let host = self.host.clone();
+        let rate = output.rate;
+        let volume = output.volume.clone();
+        let deafened = self.controls.deafened.clone();
+        let rms = output.reporting.statistics.output_rms.clone();
+        let loss = output.reporting.statistics.loss.clone();
         let open = move |reporter: StreamReporter| {
             let exit_reporter = reporter.clone();
             AudioOutputBuilder::new()
                 .source(KanalSource::new(receiver.clone(), reporter.retired()))
                 .device(device_id.clone())
-                .sample_rate(sample_rate)
-                .output_volume_shared(&output_volume)
-                .deafened_shared(&controls.deafened)
+                .sample_rate(rate)
+                .output_volume_shared(&volume)
+                .deafened_shared(&deafened)
                 .rms_shared(&rms)
                 .loss_shared(&loss)
-                .codec(codec_enabled)
+                .tagged()
                 .on_error(move |error| reporter.device_error(&error))
                 .on_exit(move |exit| exit_reporter.processor_exit(exit))
                 .build(&host)
@@ -133,47 +315,12 @@ impl<H: AudioHost + Clone + Send + 'static> AudioDevices<H> {
         let stream = LiveStream::new(
             AudioStreamDirection::Output,
             self.thread.clone(),
-            stream_error,
-            end_call,
+            output.reporting.errors.clone(),
+            output.reporting.end_call.clone(),
+            staging,
             Box::new(open),
         );
         stream.open(ANSWER_LIMIT).await?;
-        Ok(OutputHelper::new(stream, sender))
-    }
-}
-
-pub(crate) struct OutputHelper<O: Send + 'static> {
-    _stream: LiveStream<AudioOutputHandle<O>>,
-    sender: Option<kanal::Sender<Bytes>>,
-}
-
-impl<O: Send + 'static> OutputHelper<O> {
-    fn new(stream: LiveStream<AudioOutputHandle<O>>, sender: kanal::Sender<Bytes>) -> Self {
-        Self {
-            _stream: stream,
-            sender: Some(sender),
-        }
-    }
-
-    pub(crate) fn sender(&mut self) -> kanal::Sender<Bytes> {
-        self.sender.take().expect("sender already taken")
-    }
-}
-
-pub(crate) struct InputHelper<I: Send + 'static> {
-    _stream: LiveStream<AudioInputHandle<I>>,
-    receiver: Option<kanal::AsyncReceiver<Bytes>>,
-}
-
-impl<I: Send + 'static> InputHelper<I> {
-    fn new(stream: LiveStream<AudioInputHandle<I>>, receiver: kanal::AsyncReceiver<Bytes>) -> Self {
-        Self {
-            _stream: stream,
-            receiver: Some(receiver),
-        }
-    }
-
-    pub(crate) fn receiver(&mut self) -> kanal::AsyncReceiver<Bytes> {
-        self.receiver.take().expect("receiver already taken")
+        Ok((stream, sender))
     }
 }
