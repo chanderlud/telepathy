@@ -1,6 +1,8 @@
 /// Failures raised by inter-thread channel/ring-buffer operations.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ChannelError {
+    /// A ring buffer had fewer free or filled slots than requested.
     Chunk(rtrb::chunks::ChunkError),
     /// Blocking ring-buffer write canceled via the cancellation flag.
     BlockingWriteCanceled,

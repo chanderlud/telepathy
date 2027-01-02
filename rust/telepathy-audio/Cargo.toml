@@ -2,13 +2,20 @@
 name = "telepathy-audio"
 version = "0.3.0"
 edition = "2024"
-# nnnoiseless uses f32::algebraic_add/algebraic_mul, stable since Rust 1.98.
-rust-version = "1.98"
-description = "Audio processing library for telepathy with device management and codec support"
+rust-version = "1.90"
+description = "Real-time voice capture and playback with noise suppression, resampling and a low-latency codec, for desktop, mobile and the web"
 license = "MIT"
+repository = "https://github.com/chanderlud/telepathy"
+readme = "README.md"
+keywords = ["audio", "voip", "denoise", "codec", "microphone"]
+categories = ["multimedia::audio", "multimedia::encoding", "wasm"]
 
 [package.metadata]
 wasm-opt = ["-O", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-simd"]
+
+# WebAudioWrapper and WasmError exist only in the documentation of the wasm target.
+[package.metadata.docs.rs]
+targets = ["x86_64-unknown-linux-gnu", "wasm32-unknown-unknown"]
 
 [lib]
 crate-type = ["lib"]
@@ -20,11 +27,10 @@ workspace = true
 atomic_float = "1"
 audioadapter-buffers = "5"
 bytes = "1"
-crossbeam = "0.8"
 cfg-if = "1"
 cpal = { version = "0.18", features = ["wasm-bindgen", "realtime"] }
 tracing = "0.1"
-nnnoiseless = { git = "https://github.com/chanderlud/nnnoiseless", branch="wasm-optimization", default-features = false }
+nnnoiseless = { version = "0.5.2", default-features = false }
 rubato = "5"
 libm = "0.2"
 tokio = { version = "1", features = ["time", "sync", "rt", "macros"] }
@@ -32,7 +38,7 @@ rtrb = "0.4"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 wasm_thread = { version = "0.3", default-features = false  }
-web-sys = { version = "=0.3.107", features = [
+web-sys = { version = "0.3.107", features = [
     "AudioContext",
     "AudioContextOptions",
     "MediaDevices",
@@ -57,13 +63,12 @@ web-sys = { version = "=0.3.107", features = [
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-serde-wasm-bindgen = "0.6"
 wasm_sync = "0.1"
 wasmtimer = "0.4.6"
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
-tokio-test = "0.4"
 criterion = "0.8"
+crossbeam = "0.8"
 kanal = "0.1"
 # The tests drive the stream callbacks of a device that needs no hardware.
 cpal = { version = "0.18", features = ["custom"] }

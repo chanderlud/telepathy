@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use telepathy_audio::adapters::{MpscSink, MpscSource};
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_audio::io::traits::ClosedOrFailed;
+use telepathy_audio::io::ClosedOrFailed;
 use telepathy_audio::io::{AudioDataSink, AudioInputBuilder, AudioOutputBuilder};
 use telepathy_audio::processor::{AudioInput, AudioOutput};
 use telepathy_audio::processor::{InputProcessorState, OutputProcessorState};

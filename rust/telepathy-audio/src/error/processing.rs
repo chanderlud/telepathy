@@ -2,12 +2,19 @@ use crate::sea::codec::SeaError;
 
 /// Failures raised by audio processing (resampling, decoding, conversion).
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ProcessingError {
+    /// The resampler does not support the sample rates.
     ResamplerConstruction(rubato::ResamplerConstructionError),
+    /// The resampler refused a frame.
     Resample(rubato::ResampleError),
+    /// A buffer is too short for the resampler.
     Buffer(audioadapter_buffers::SizeError),
+    /// A frame has the wrong number of samples.
     Slice(std::array::TryFromSliceError),
+    /// The codec refused its settings or a frame.
     Codec(SeaError),
+    /// The resampler was asked for zero channels.
     ResamplerZeroChannels,
     /// A processor thread panicked.
     Panicked(String),

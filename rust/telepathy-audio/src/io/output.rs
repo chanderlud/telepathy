@@ -1,20 +1,3 @@
-//! Audio playback.
-//!
-//! ```rust,no_run
-//! use bytes::Bytes;
-//! use std::sync::mpsc;
-//! use telepathy_audio::adapters::MpscSource;
-//! use telepathy_audio::devices::CpalAudioHost;
-//! use telepathy_audio::io::AudioOutputBuilder;
-//!
-//! let host = CpalAudioHost::new();
-//! let (_tx, rx) = mpsc::channel::<Bytes>();
-//! let output = AudioOutputBuilder::new()
-//!     .source(MpscSource::new(rx))
-//!     .build(&host)
-//!     .unwrap();
-//! ```
-
 use crate::devices::AudioHost;
 use crate::error::{ConfigError, Error};
 use crate::io::StreamErrorCallback;
@@ -51,7 +34,26 @@ impl Default for AudioOutputConfig {
     }
 }
 
-/// Configures and starts an output stream.
+/// Configures and starts an output stream, which plays mono frames on every channel of a
+/// device.
+///
+/// ```rust,no_run
+/// use std::sync::mpsc;
+/// use telepathy_audio::adapters::MpscSource;
+/// use telepathy_audio::devices::CpalAudioHost;
+/// use telepathy_audio::io::AudioOutputBuilder;
+///
+/// # fn main() -> Result<(), telepathy_audio::Error> {
+/// let (frames, receiver) = mpsc::channel();
+/// let output = AudioOutputBuilder::new()
+///     .source(MpscSource::new(receiver))
+///     .build(&CpalAudioHost::new())?;
+///
+/// // 10 ms of silence at 48 kHz.
+/// let _ = frames.send(telepathy_audio::Bytes::from_static(&[0; 960]));
+/// # Ok(())
+/// # }
+/// ```
 pub struct AudioOutputBuilder<R>
 where
     R: AudioDataSource,
@@ -66,6 +68,7 @@ where
 }
 
 impl AudioOutputBuilder<Box<dyn AudioDataSource>> {
+    /// Starts from the default device and raw frames at 48 kHz.
     pub fn new() -> Self {
         Self {
             config: AudioOutputConfig::default(),
@@ -96,6 +99,7 @@ where
         }
     }
 
+    /// Selects a device by its [`AudioDeviceInfo::id`](crate::devices::AudioDeviceInfo::id).
     /// `None` selects the default output device.
     pub fn device(mut self, device_id: Option<String>) -> Self {
         self.config.device_id = device_id;
@@ -141,7 +145,8 @@ where
         self
     }
 
-    /// Enables codec decoding
+    /// Decodes the frames. This needs a source of frames that
+    /// [`AudioInputBuilder::codec`](crate::io::AudioInputBuilder::codec) encoded.
     pub fn codec(mut self, enabled: bool) -> Self {
         self.config.codec_enabled = enabled;
         self

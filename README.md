@@ -72,7 +72,7 @@ Note: attestation is provenance, not code signing. It does not satisfy macOS Gat
 ![a diagram explaining the high level structure of the telepathy app](https://chanchan.dev/vectors/diagrams/telepathy-design.svg)
 
 ### Audio Processing
-- Telepathy's real-time audio processing is implemented in the [Telepathy Audio crate](https://github.com/chanderlud/telepathy/tree/master/rust/telepathy_audio).
+- Telepathy's real-time audio processing is implemented in the [Telepathy Audio crate](rust/telepathy-audio).
 - A simple, high level API is exposed for creating input & output streams, along with device enumeration, and sound effect playback.
 - Small, portable sample conversions and the internal use of [rtrb](https://docs.rs/rtrb/latest/rtrb/)
 enables high quality real-time performance on any device with remarkably low resource utilization.

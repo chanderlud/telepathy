@@ -1,8 +1,7 @@
 use super::{AudioInput, NETWORK_FRAME};
 use crate::dsp::{calculate_rms, f32_to_i16, resampler_factory, scale_to_i16_range};
 use crate::error::{ChannelError, Error};
-use crate::io::ProcessorEnd;
-use crate::io::traits::{AudioDataSink, ClosedOrFailed};
+use crate::io::{AudioDataSink, ClosedOrFailed, ProcessorEnd};
 use crate::sea::encoder::SeaEncoder;
 use atomic_float::AtomicF32;
 use audioadapter_buffers::direct::InterleavedSlice;

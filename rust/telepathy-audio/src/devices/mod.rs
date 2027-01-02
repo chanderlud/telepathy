@@ -1,4 +1,7 @@
-//! Audio device enumeration and selection.
+//! Audio devices, and the hosts that list and open them.
+//!
+//! [`CpalAudioHost`] uses the devices of the system. [`MockAudioHost`] stands in for
+//! it in tests on machines without audio hardware.
 
 mod cpal_host;
 mod direction;
@@ -7,9 +10,7 @@ mod mock_host;
 mod streams;
 
 use crate::io::StreamErrorCallback;
-#[cfg(not(target_family = "wasm"))]
-use crate::processor::AudioInput;
-use crate::processor::AudioOutput;
+pub use crate::processor::{AudioInput, AudioOutput};
 use cpal::Device;
 use cpal::traits::DeviceTrait;
 pub use cpal_host::CpalAudioHost;
@@ -25,9 +26,12 @@ static SESSION_CHANGE: Mutex<()> = Mutex::new(());
 /// Enumerates audio devices and opens streams on them. Dropping a returned stream
 /// stops its audio.
 pub trait AudioHost {
+    /// Keeps an input stream open.
     type InputStream: Send + Sync + 'static;
+    /// Keeps an output stream open.
     type OutputStream: Send + Sync + 'static;
 
+    /// Lists the devices that are connected now.
     fn list_all_devices(&self) -> Result<AudioDeviceList, DeviceError>;
 
     /// `None` selects the default input device.
@@ -54,14 +58,19 @@ pub trait AudioHost {
 /// An audio device and the ID that selects it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioDeviceInfo {
+    /// The name to show to users. Two devices can have the same one.
     pub name: String,
+    /// Selects the device in [`AudioInputBuilder::device`](crate::io::AudioInputBuilder::device)
+    /// and [`AudioOutputBuilder::device`](crate::io::AudioOutputBuilder::device).
     pub id: String,
 }
 
-/// Collection of available input and output audio devices.
+/// The devices of a host.
 #[derive(Debug, Clone)]
 pub struct AudioDeviceList {
+    /// Microphones and other capture devices.
     pub input_devices: Vec<AudioDeviceInfo>,
+    /// Speakers and other playback devices.
     pub output_devices: Vec<AudioDeviceInfo>,
 }
 

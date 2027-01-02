@@ -1,12 +1,15 @@
+//! Encodes raw PCM as a SEA file.
+//!
+//! ```sh
+//! cargo run --example sea_encode -- input.raw output.sea
+//! ```
+
 use bytes::BytesMut;
-use nnnoiseless::FRAME_SIZE;
 use std::env;
 use std::fs;
 use std::io;
-use telepathy_audio::sea::{
-    codec::{SeaError, file::SeaFileHeader},
-    encoder::{EncoderSettings, SeaEncoder},
-};
+use telepathy_audio::FRAME_SIZE;
+use telepathy_audio::sea::{EncoderSettings, SeaEncoder, SeaFileHeader};
 
 const SAMPLE_RATE: u32 = 48_000;
 const CHANNELS: u8 = 1;
@@ -18,15 +21,9 @@ fn usage(program: &str) {
     eprintln!("  input.raw: signed 16-bit PCM, mono, 48kHz, little-endian");
 }
 
-fn sea_to_io(err: SeaError) -> io::Error {
-    io::Error::other(format!("SEA encode error: {err:?}"))
-}
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args();
-    let program = args
-        .next()
-        .unwrap_or_else(|| String::from("sea_encode_raw_pcm"));
+    let program = args.next().unwrap_or_else(|| String::from("sea_encode"));
     let Some(input_path) = args.next() else {
         usage(&program);
         return Ok(());
@@ -57,8 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
         .collect();
 
-    let mut encoder =
-        SeaEncoder::new(CHANNELS, SAMPLE_RATE, EncoderSettings::default()).map_err(sea_to_io)?;
+    let mut encoder = SeaEncoder::new(CHANNELS, SAMPLE_RATE, EncoderSettings::default())?;
 
     let total_samples = samples.len();
     let total_frames = total_samples.div_ceil(FRAME_SIZE);
@@ -72,9 +68,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut frame = [0_i16; FRAME_SIZE];
         frame[..(end - start)].copy_from_slice(&samples[start..end]);
 
-        encoder
-            .encode_frame(frame, &mut encoded_frame)
-            .map_err(sea_to_io)?;
+        encoder.encode_frame(frame, &mut encoded_frame)?;
 
         if frame_index == 0 {
             let header = SeaFileHeader {

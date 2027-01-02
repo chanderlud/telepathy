@@ -11,12 +11,20 @@ pub const MAX_VBR_EFFORT: u8 = 6;
 /// more.
 pub const RECOMMENDED_VBR_EFFORT: u8 = 2;
 
+/// Quality and layout of the encoded frames. The defaults are for mono.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EncoderSettings {
+    /// Bits per scale factor, from 1 to 8.
     pub scale_factor_bits: u8,
+    /// Samples per channel that share a scale factor. It must divide
+    /// `frames_per_chunk`.
     pub scale_factor_frames: u8,
-    pub residual_bits: f32, // 2-8
+    /// Bits per sample, from 1.0 to 8.0. CBR ignores the fraction.
+    pub residual_bits: f32,
+    /// Samples per channel in a frame. Times the channel count, this must be
+    /// [`FRAME_SIZE`](crate::FRAME_SIZE).
     pub frames_per_chunk: u16,
+    /// Spends more bits on the parts of a frame that need them. All frames keep one size.
     pub vbr: bool,
     /// VBR encoder effort, from 0 to [`MAX_VBR_EFFORT`]. Zero keeps the fast
     /// encoder, and higher values add a beam search for periods of up to 20
@@ -67,6 +75,7 @@ impl EncoderSettings {
     }
 }
 
+/// Encodes frames of [`FRAME_SIZE`](crate::FRAME_SIZE) interleaved samples.
 pub struct SeaEncoder {
     file: SeaFile,
     chunk_data: Vec<u8>,
@@ -85,6 +94,7 @@ impl SeaEncoder {
         Ok(())
     }
 
+    /// Returns [`SeaError::InvalidParameters`] if a setting is out of range.
     pub fn new(
         channels: u8,
         sample_rate: u32,
@@ -106,6 +116,7 @@ impl SeaEncoder {
         })
     }
 
+    /// Replaces the contents of `buffer` with the encoded frame.
     pub fn encode_frame(
         &mut self,
         frame: [i16; FRAME_SIZE],
@@ -121,6 +132,7 @@ impl SeaEncoder {
         Ok(())
     }
 
+    /// The size of every encoded frame in bytes, or 0 before the first one.
     pub fn chunk_size(&self) -> u16 {
         self.file.header.chunk_size
     }

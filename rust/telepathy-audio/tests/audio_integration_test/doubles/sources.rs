@@ -2,7 +2,7 @@ use bytes::Bytes;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use telepathy_audio::FRAME_SIZE;
-use telepathy_audio::io::traits::{AudioDataSource, ClosedOrFailed};
+use telepathy_audio::io::{AudioDataSource, ClosedOrFailed};
 
 pub struct SineSource {
     state: Mutex<SineSourceState>,

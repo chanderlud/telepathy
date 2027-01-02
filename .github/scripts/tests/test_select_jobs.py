@@ -54,7 +54,7 @@ class SelectionTest(unittest.TestCase):
             set(),
             set(),
         )
-        self.assert_selects(["rust/telepathy-audio/README.md"], set(), set())
+        self.assert_selects(["rust/telepathy-audio/README.md"], {"check_audio_crate"}, set())
         self.assert_selects(["docs/CLI.md"], set(), set())
 
         self.assert_selects(["lib/main.dart"], APP_JOBS, set(ALL_TARGETS))
@@ -315,6 +315,7 @@ class CommandTest(unittest.TestCase):
                 "build_flutter",
                 "build_linux_arm64",
                 "build_rust",
+                "check_audio_crate",
                 "check_frb_bindings",
                 "lint_flutter",
                 "lint_rust",
@@ -360,6 +361,7 @@ class CommandTest(unittest.TestCase):
                 "| build_flutter | android/build.gradle |",
                 "| build_linux_arm64 | _skipped_ |",
                 "| build_rust | _skipped_ |",
+                "| check_audio_crate | _skipped_ |",
                 "| check_frb_bindings | _skipped_ |",
                 "| lint_flutter | _skipped_ |",
                 "| lint_rust | rust/telepathy-cli/tests/calls.rs |",

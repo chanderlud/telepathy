@@ -21,6 +21,7 @@ pub struct CpalAudioHost {
 }
 
 impl CpalAudioHost {
+    /// Uses cpal's default host. Convert from an `Arc<cpal::Host>` to use another.
     pub fn new() -> Self {
         let host = cpal::default_host();
         Self {
