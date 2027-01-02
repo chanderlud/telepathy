@@ -171,3 +171,24 @@ async fn a_speaker_invalidated_during_a_switch_leaves_the_old_route_active() {
     audio.stop().await.unwrap();
     opening.host.settles_at(5, 0);
 }
+
+#[tokio::test]
+async fn a_failed_reopen_cannot_replace_the_recovered_speaker() {
+    let opening = Opening::new().await;
+    let mut audio = opening.start().await.unwrap();
+    opening
+        .devices
+        .switch_output(Some("headset".into()))
+        .await
+        .unwrap();
+    opening.host.settles_at(3, 2);
+
+    // The first retry reports an invalidation from inside the driver, then fails.
+    opening.host.fail_next_speaker.store(true, Relaxed);
+    invalidate(&opening.host.speaker_errors);
+    opening.host.settles_at(4, 2);
+    opening.devices.streams_closed().await;
+    assert_eq!(opening.host.opened.load(Relaxed), 4);
+    assert!(audio.stream_errors().try_recv().is_err());
+    audio.stop().await.unwrap();
+}
