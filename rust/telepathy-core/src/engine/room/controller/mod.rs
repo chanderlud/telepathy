@@ -8,7 +8,7 @@ use crate::engine::error::{AudioStreamError, CALL_END_GENERIC, Error};
 use crate::engine::media::StatisticsCollectorState;
 use crate::engine::media::connections::SharedConnections;
 use crate::engine::media::devices::{AudioSession, InputHelper, OutputHelper};
-use crate::engine::media::statistics::StatisticsReporter;
+use crate::engine::media::statistics::{MemberLeg, RoomStatistics, StatisticsReporter};
 use crate::engine::room::{
     ROOM_TASK_JOIN_TIMEOUT, RoomController, RoomTaskOutcome, join_room_io_tasks_bounded,
     join_room_task_bounded, record_room_terminal_error, timeout,
@@ -35,6 +35,7 @@ struct RoomConnection<O: Send + 'static> {
     /// left the room and rejoined on its session had.
     leg: u64,
     _output: OutputHelper<O>,
+    _statistics: MemberLeg,
     handle: JoinHandle<Result<()>>,
     cancel: CancellationToken,
     terminal_sender: UnboundedSender<RoomControl>,
@@ -52,6 +53,7 @@ struct RoomWorkers<O: Send + 'static> {
 /// What a room runs with once its microphone is open and the room is published.
 struct StartedRoom<I: Send + 'static> {
     connection_sender: SharedConnections,
+    room_statistics: RoomStatistics,
     statistics_state: StatisticsCollectorState,
     stream_error_sender: UnboundedSender<AudioStreamError>,
     stream_error_receiver: UnboundedReceiver<AudioStreamError>,

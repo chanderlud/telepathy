@@ -2,7 +2,8 @@ use crate::frontend::StallKind;
 use serde::Serialize;
 use std::sync::Arc;
 use telepathy_core::types::{
-    CallState, ChatFile, ManagerState, SessionStatus, Statistics, VideoLifecycleEvent,
+    CallState, ChatFile, ManagerState, MemberStatistics, SessionStatus, Statistics,
+    VideoLifecycleEvent,
 };
 use tokio::sync::OwnedSemaphorePermit;
 
@@ -37,6 +38,7 @@ pub enum Event {
         upload_bandwidth: usize,
         download_bandwidth: usize,
         loss: usize,
+        members: Vec<MemberStatistics>,
         #[serde(skip)]
         output_turn: OutputTurn,
     },
@@ -100,6 +102,7 @@ impl Event {
             upload_bandwidth: value.upload_bandwidth,
             download_bandwidth: value.download_bandwidth,
             loss: value.loss,
+            members: value.members,
             output_turn,
         }
     }

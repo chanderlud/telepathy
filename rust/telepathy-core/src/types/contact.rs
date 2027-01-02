@@ -106,7 +106,7 @@ fn contact_output_volume_from_parts(decibel: f32) -> f32 {
     }
 }
 
-fn clamp_contact_output_volume(decibel: f32) -> f32 {
+pub(crate) fn clamp_contact_output_volume(decibel: f32) -> f32 {
     if !decibel.is_finite() {
         0.0
     } else {

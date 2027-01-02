@@ -34,6 +34,10 @@ class ProfilesController with ChangeNotifier {
   static const String _activeProfileKey = 'activeProfile';
   static const String _defaultProfileNickname = 'Default';
 
+  /// The limits of [volumeOf] in decibels.
+  static const double minPeerVolume = ProfileRecords.minPeerVolume;
+  static const double maxPeerVolume = ProfileRecords.maxPeerVolume;
+
   /// The same as [ProfileRecords.identityKeyLength].
   static const int identityKeyLength = ProfileRecords.identityKeyLength;
 
@@ -113,6 +117,7 @@ class ProfilesController with ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _volumeChanges.dispose();
     super.dispose();
   }
 
@@ -130,6 +135,12 @@ class ProfilesController with ChangeNotifier {
     try {
       contact = _contactFactory(nickname: nickname, peerId: peerId);
       contactId = contact.id();
+      // The peer can be in the current room, which plays it at this volume.
+      final double? volume = profile.memberVolumes.remove(contact.peerId());
+      if (volume != null) {
+        contact.setOutputVolume(decibel: volume);
+        unawaited(_enqueueSave(() => _saveMemberVolumesFor(profile.id)));
+      }
     } catch (error, stackTrace) {
       DebugConsole.warn('invalid contact: ${errorText(error)}\n$stackTrace');
       rethrow;
@@ -242,6 +253,51 @@ class ProfilesController with ChangeNotifier {
     });
   }
 
+  final ValueNotifier<int> _volumeChanges = ValueNotifier<int>(0);
+
+  /// Notifies when [volumeOf] changes. Dragging a slider changes it with every
+  /// frame, which would rebuild too much as a change of this controller.
+  Listenable get volumeChanges => _volumeChanges;
+
+  /// How much louder than the output volume a contact or room member plays, in
+  /// decibels.
+  double volumeOf(String peerId) =>
+      contactWithPeerId(peerId)?.outputVolume() ??
+      _currentProfile().memberVolumes[peerId] ??
+      0;
+
+  /// Changes what [volumeOf] returns and what a call or room plays at once.
+  /// [saveVolumeOf] keeps it for the next start.
+  void setVolumeOf(String peerId, double decibel,
+      {required Telepathy telepathy}) {
+    final Contact? contact = contactWithPeerId(peerId);
+    if (contact != null) {
+      contact.setOutputVolume(decibel: decibel);
+      telepathy.setContactOutputVolume(contact: contact);
+    } else {
+      _currentProfile().memberVolumes[peerId] = decibel;
+      telepathy.setMemberOutputVolume(peerId: peerId, decibel: decibel);
+    }
+    _volumeChanges.value++;
+  }
+
+  Future<void> saveVolumeOf(String peerId, {required Telepathy telepathy}) {
+    final Contact? contact = contactWithPeerId(peerId);
+    if (contact != null) return saveContact(contact, telepathy: telepathy);
+    final String profileId = _currentProfile().id;
+    return _enqueueSave(() => _saveMemberVolumesFor(profileId));
+  }
+
+  /// Gives the backend the volumes of the members of [room] who are not
+  /// contacts. It can still have those of another profile.
+  void applyMemberVolumes(Room room, {required Telepathy telepathy}) {
+    for (final String member in room.peerIds.map(canonicalPeerId)) {
+      if (member == peerId || contactWithPeerId(member) != null) continue;
+      telepathy.setMemberOutputVolume(
+          peerId: member, decibel: volumeOf(member));
+    }
+  }
+
   Room addRoom(String nickname, List<String> peerIds) {
     final Profile profile = _currentProfile();
     final List<String> roomPeerIds = List<String>.from(peerIds);
@@ -338,6 +394,16 @@ class ProfilesController with ChangeNotifier {
     }
 
     await _records.saveBlocked(profileId, profile);
+  }
+
+  Future<void> _saveMemberVolumesFor(String profileId) async {
+    final Profile? profile = profiles[profileId];
+    if (profile == null) {
+      DebugConsole.warn('cannot save volumes for missing profile: $profileId');
+      return;
+    }
+
+    await _records.saveMemberVolumes(profileId, profile);
   }
 
   Future<void> _saveContactsFor(String profileId) async {

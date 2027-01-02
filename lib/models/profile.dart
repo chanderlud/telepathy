@@ -13,6 +13,10 @@ class Profile {
   /// contact.
   final Map<String, String?> blocked;
 
+  /// The volumes in decibels of room members who are not contacts, by Peer ID.
+  /// A contact holds its own.
+  final Map<String, double> memberVolumes;
+
   Profile({
     required this.id,
     required this.nickname,
@@ -21,5 +25,6 @@ class Profile {
     required this.contacts,
     required this.rooms,
     required this.blocked,
+    required this.memberVolumes,
   });
 }

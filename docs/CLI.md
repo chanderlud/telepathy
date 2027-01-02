@@ -253,10 +253,14 @@ number its `accept_call_prompt` carried as `request_id`.
 Emitted periodically during a call. The next sample is taken from the core only
 once this line is written, so a reader that falls behind gets fewer samples
 instead of a growing queue.
-Fields are flat (not nested):
+Latencies are in milliseconds and bandwidths in bytes. In a room, `members` lists
+the connected members with the traffic since the client joined, `latency` is the
+highest of theirs, and the bandwidths also count members who have left. A
+member's `latency` is `null` until it is measured. `members` is empty in a direct
+call:
 
 ```json
-{"kind":"event","type":"statistics","input_level":0.0,"output_level":0.0,"latency":0,"upload_bandwidth":0,"download_bandwidth":0,"loss":0}
+{"kind":"event","type":"statistics","input_level":0.0,"output_level":0.0,"latency":48,"upload_bandwidth":52000,"download_bandwidth":51000,"loss":0,"members":[{"peer_id":"…","latency":48,"upload_bandwidth":52000,"download_bandwidth":51000}]}
 ```
 
 #### `message_received`

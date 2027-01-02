@@ -10,14 +10,15 @@ import 'package:telepathy/models/index.dart';
 typedef PeerIdDeriver = String Function({required List<int> key});
 
 /// Reads and writes the records of one profile in the [ProfileStore]: its key,
-/// its nickname, its contacts, its rooms and the peers it blocks.
+/// its nickname, its contacts, its rooms, the peers it blocks and the volumes of
+/// room members.
 class ProfileRecords {
   ProfileRecords(this._store, {required PeerIdDeriver peerIdDeriver})
       : _peerIdDeriver = peerIdDeriver;
 
   static const String unnamedProfileNickname = 'Unnamed Profile';
-  static const double _minContactOutputVolumeDb = -15.0;
-  static const double _maxContactOutputVolumeDb = 15.0;
+  static const double minPeerVolume = -15.0;
+  static const double maxPeerVolume = 15.0;
 
   /// Iroh SecretKey length. A profile whose stored keypair has another length
   /// is not loaded, because the backend could not switch to it.
@@ -123,6 +124,17 @@ class ProfileRecords {
     });
   }
 
+  Future<Map<String, double>> _loadMemberVolumes(String id) async {
+    final String? encoded = await _store.readStorage('$id-memberVolumes');
+    if (encoded == null || encoded.trim().isEmpty) {
+      return <String, double>{};
+    }
+
+    return _decodeJsonMap(encoded, '$id-memberVolumes').map(
+        (String peerId, dynamic volume) => MapEntry<String, double>(
+            peerId, _normalizeContactOutputVolume(volume, peerId)));
+  }
+
   Future<Profile?> loadProfile(String id) async {
     if (id.trim().isEmpty) {
       DebugConsole.warn('ignoring empty profile id');
@@ -169,6 +181,7 @@ class ProfileRecords {
       contacts: contacts,
       rooms: await loadRooms(id),
       blocked: blocked,
+      memberVolumes: await _loadMemberVolumes(id),
     );
   }
 
@@ -179,6 +192,13 @@ class ProfileRecords {
         for (final MapEntry<String, String?> entry in profile.blocked.entries)
           entry.key: <String, String?>{'nickname': entry.value},
       }),
+    );
+  }
+
+  Future<void> saveMemberVolumes(String profileId, Profile profile) async {
+    await _store.writeStorage(
+      key: '$profileId-memberVolumes',
+      value: jsonEncode(profile.memberVolumes),
     );
   }
 
@@ -248,6 +268,7 @@ class ProfileRecords {
       '$id-contacts',
       '$id-rooms',
       '$id-blocked',
+      '$id-memberVolumes',
       '$id-nickname',
     ];
     Object? firstError;
@@ -309,9 +330,7 @@ class ProfileRecords {
     if (parsed == null) {
       return 0.0;
     }
-    if (!parsed.isFinite ||
-        parsed < _minContactOutputVolumeDb ||
-        parsed > _maxContactOutputVolumeDb) {
+    if (!parsed.isFinite || parsed < minPeerVolume || parsed > maxPeerVolume) {
       DebugConsole.warn(
         'invalid outputVolume for $contactKey: $raw; using 0.0',
       );

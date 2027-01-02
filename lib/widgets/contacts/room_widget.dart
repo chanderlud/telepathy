@@ -177,10 +177,14 @@ class RoomWidgetState extends State<RoomWidget> {
                       stateController: stateController,
                       telepathy: telepathy,
                       player: player,
-                      startRequest: () => telepathy.joinRoom(
-                        memberStrings: target.peerIds,
-                        operation: operation,
-                      ),
+                      startRequest: () {
+                        profilesController.applyMemberVolumes(target,
+                            telepathy: telepathy);
+                        return telepathy.joinRoom(
+                          memberStrings: target.peerIds,
+                          operation: operation,
+                        );
+                      },
                       onStartAccepted: target.online.clear,
                     );
                   },

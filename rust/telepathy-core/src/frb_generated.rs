@@ -45,7 +45,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 107220914;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1692393911;
 
 // Section: executor
 
@@ -3836,6 +3836,58 @@ fn wire__crate__flutter__Telepathy_set_input_volume_impl(
         },
     )
 }
+fn wire__crate__flutter__Telepathy_set_member_output_volume_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "Telepathy_set_member_output_volume",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Telepathy>,
+            >>::sse_decode(&mut deserializer);
+            let api_peer_id = <String>::sse_decode(&mut deserializer);
+            let api_decibel = <f32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, crate::types::error::DartError>((move || {
+                let mut api_that_guard = None;
+                let decode_indices_ =
+                    flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                            &api_that, 0, false,
+                        ),
+                    ]);
+                for i in decode_indices_ {
+                    match i {
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                        _ => unreachable!(),
+                    }
+                }
+                let api_that_guard = api_that_guard.unwrap();
+                let output_ok = crate::flutter::Telepathy::set_member_output_volume(
+                    &*api_that_guard,
+                    api_peer_id,
+                    api_decibel,
+                )?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__flutter__Telepathy_set_model_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -5665,6 +5717,20 @@ impl SseDecode for Vec<crate::types::chat::ChatFile> {
     }
 }
 
+impl SseDecode for Vec<crate::types::event::MemberStatistics> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::types::event::MemberStatistics>::sse_decode(
+                deserializer,
+            ));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<u8> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -5699,6 +5765,22 @@ impl SseDecode for crate::types::event::ManagerState {
             2 => crate::types::event::ManagerState::Active,
             3 => crate::types::event::ManagerState::Failed,
             _ => unreachable!("Invalid variant for ManagerState: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::types::event::MemberStatistics {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_peerId = <String>::sse_decode(deserializer);
+        let mut var_latency = <Option<usize>>::sse_decode(deserializer);
+        let mut var_uploadBandwidth = <usize>::sse_decode(deserializer);
+        let mut var_downloadBandwidth = <usize>::sse_decode(deserializer);
+        return crate::types::event::MemberStatistics {
+            peer_id: var_peerId,
+            latency: var_latency,
+            upload_bandwidth: var_uploadBandwidth,
+            download_bandwidth: var_downloadBandwidth,
         };
     }
 }
@@ -5785,6 +5867,17 @@ impl SseDecode for Option<u32> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<u32>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<usize> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<usize>::sse_decode(deserializer));
         } else {
             return None;
         }
@@ -5909,6 +6002,8 @@ impl SseDecode for crate::types::event::Statistics {
         let mut var_uploadBandwidth = <usize>::sse_decode(deserializer);
         let mut var_downloadBandwidth = <usize>::sse_decode(deserializer);
         let mut var_loss = <usize>::sse_decode(deserializer);
+        let mut var_members =
+            <Vec<crate::types::event::MemberStatistics>>::sse_decode(deserializer);
         return crate::types::event::Statistics {
             input_level: var_inputLevel,
             output_level: var_outputLevel,
@@ -5916,6 +6011,7 @@ impl SseDecode for crate::types::event::Statistics {
             upload_bandwidth: var_uploadBandwidth,
             download_bandwidth: var_downloadBandwidth,
             loss: var_loss,
+            members: var_members,
         };
     }
 }
@@ -6261,35 +6357,35 @@ fn pde_ffi_dispatcher_primary_impl(
         72 => {
             wire__crate__flutter__Telepathy_set_input_device_impl(port, ptr, rust_vec_len, data_len)
         }
-        74 => wire__crate__flutter__Telepathy_set_model_impl(port, ptr, rust_vec_len, data_len),
-        76 => wire__crate__flutter__Telepathy_set_output_device_impl(
+        75 => wire__crate__flutter__Telepathy_set_model_impl(port, ptr, rust_vec_len, data_len),
+        77 => wire__crate__flutter__Telepathy_set_output_device_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        80 => wire__crate__flutter__Telepathy_shutdown_impl(port, ptr, rust_vec_len, data_len),
-        81 => wire__crate__flutter__Telepathy_start_call_impl(port, ptr, rust_vec_len, data_len),
-        82 => wire__crate__flutter__Telepathy_start_manager_impl(port, ptr, rust_vec_len, data_len),
-        83 => wire__crate__flutter__Telepathy_start_session_impl(port, ptr, rust_vec_len, data_len),
-        84 => wire__crate__flutter__Telepathy_stop_session_impl(port, ptr, rust_vec_len, data_len),
-        85 => wire__crate__flutter__Telepathy_stop_video_source_impl(
+        81 => wire__crate__flutter__Telepathy_shutdown_impl(port, ptr, rust_vec_len, data_len),
+        82 => wire__crate__flutter__Telepathy_start_call_impl(port, ptr, rust_vec_len, data_len),
+        83 => wire__crate__flutter__Telepathy_start_manager_impl(port, ptr, rust_vec_len, data_len),
+        84 => wire__crate__flutter__Telepathy_start_session_impl(port, ptr, rust_vec_len, data_len),
+        85 => wire__crate__flutter__Telepathy_stop_session_impl(port, ptr, rust_vec_len, data_len),
+        86 => wire__crate__flutter__Telepathy_stop_video_source_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        88 => {
+        89 => {
             wire__crate__types__codec__codec_config_default_impl(port, ptr, rust_vec_len, data_len)
         }
-        92 => wire__crate__player__load_ringtone_impl(port, ptr, rust_vec_len, data_len),
-        94 => wire__crate__types__network__network_settings_default_impl(
+        93 => wire__crate__player__load_ringtone_impl(port, ptr, rust_vec_len, data_len),
+        95 => wire__crate__types__network__network_settings_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        98 => wire__crate__types__event__statistics_default_impl(port, ptr, rust_vec_len, data_len),
+        99 => wire__crate__types__event__statistics_default_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -6392,24 +6488,29 @@ fn pde_ffi_dispatcher_sync_impl(
         69 => wire__crate__flutter__Telepathy_set_denoise_impl(ptr, rust_vec_len, data_len),
         70 => wire__crate__flutter__Telepathy_set_efficiency_mode_impl(ptr, rust_vec_len, data_len),
         73 => wire__crate__flutter__Telepathy_set_input_volume_impl(ptr, rust_vec_len, data_len),
-        75 => wire__crate__flutter__Telepathy_set_muted_impl(ptr, rust_vec_len, data_len),
-        77 => wire__crate__flutter__Telepathy_set_output_volume_impl(ptr, rust_vec_len, data_len),
-        78 => wire__crate__flutter__Telepathy_set_play_custom_ringtones_impl(
+        74 => wire__crate__flutter__Telepathy_set_member_output_volume_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        79 => wire__crate__flutter__Telepathy_set_rms_threshold_impl(ptr, rust_vec_len, data_len),
-        86 => wire__crate__flutter__Telepathy_unblock_peer_impl(ptr, rust_vec_len, data_len),
-        87 => wire__crate__flutter__Telepathy_update_contact_impl(ptr, rust_vec_len, data_len),
-        89 => wire__crate__flutter__logging__create_log_stream_impl(ptr, rust_vec_len, data_len),
-        90 => wire__crate__flutter__peer_ids__generate_keys_impl(ptr, rust_vec_len, data_len),
-        91 => wire__crate__types__network__is_allowed_server_url_impl(ptr, rust_vec_len, data_len),
-        93 => wire__crate__flutter__logging__log_frontend_impl(ptr, rust_vec_len, data_len),
-        95 => wire__crate__flutter__peer_ids__peer_id_from_key_impl(ptr, rust_vec_len, data_len),
-        96 => wire__crate__flutter__peer_ids__room_hash_impl(ptr, rust_vec_len, data_len),
-        97 => wire__crate__flutter__logging__rust_set_up_impl(ptr, rust_vec_len, data_len),
-        99 => wire__crate__flutter__peer_ids__validate_peer_id_impl(ptr, rust_vec_len, data_len),
+        76 => wire__crate__flutter__Telepathy_set_muted_impl(ptr, rust_vec_len, data_len),
+        78 => wire__crate__flutter__Telepathy_set_output_volume_impl(ptr, rust_vec_len, data_len),
+        79 => wire__crate__flutter__Telepathy_set_play_custom_ringtones_impl(
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        80 => wire__crate__flutter__Telepathy_set_rms_threshold_impl(ptr, rust_vec_len, data_len),
+        87 => wire__crate__flutter__Telepathy_unblock_peer_impl(ptr, rust_vec_len, data_len),
+        88 => wire__crate__flutter__Telepathy_update_contact_impl(ptr, rust_vec_len, data_len),
+        90 => wire__crate__flutter__logging__create_log_stream_impl(ptr, rust_vec_len, data_len),
+        91 => wire__crate__flutter__peer_ids__generate_keys_impl(ptr, rust_vec_len, data_len),
+        92 => wire__crate__types__network__is_allowed_server_url_impl(ptr, rust_vec_len, data_len),
+        94 => wire__crate__flutter__logging__log_frontend_impl(ptr, rust_vec_len, data_len),
+        96 => wire__crate__flutter__peer_ids__peer_id_from_key_impl(ptr, rust_vec_len, data_len),
+        97 => wire__crate__flutter__peer_ids__room_hash_impl(ptr, rust_vec_len, data_len),
+        98 => wire__crate__flutter__logging__rust_set_up_impl(ptr, rust_vec_len, data_len),
+        100 => wire__crate__flutter__peer_ids__validate_peer_id_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -6852,6 +6953,29 @@ impl flutter_rust_bridge::IntoIntoDart<crate::types::event::ManagerState>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::types::event::MemberStatistics {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.peer_id.into_into_dart().into_dart(),
+            self.latency.into_into_dart().into_dart(),
+            self.upload_bandwidth.into_into_dart().into_dart(),
+            self.download_bandwidth.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::types::event::MemberStatistics
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::types::event::MemberStatistics>
+    for crate::types::event::MemberStatistics
+{
+    fn into_into_dart(self) -> crate::types::event::MemberStatistics {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::types::network::NetworkSettings {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -6984,6 +7108,7 @@ impl flutter_rust_bridge::IntoDart for crate::types::event::Statistics {
             self.upload_bandwidth.into_into_dart().into_dart(),
             self.download_bandwidth.into_into_dart().into_dart(),
             self.loss.into_into_dart().into_dart(),
+            self.members.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -7744,6 +7869,16 @@ impl SseEncode for Vec<crate::types::chat::ChatFile> {
     }
 }
 
+impl SseEncode for Vec<crate::types::event::MemberStatistics> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::types::event::MemberStatistics>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<u8> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -7779,6 +7914,16 @@ impl SseEncode for crate::types::event::ManagerState {
             },
             serializer,
         );
+    }
+}
+
+impl SseEncode for crate::types::event::MemberStatistics {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.peer_id, serializer);
+        <Option<usize>>::sse_encode(self.latency, serializer);
+        <usize>::sse_encode(self.upload_bandwidth, serializer);
+        <usize>::sse_encode(self.download_bandwidth, serializer);
     }
 }
 
@@ -7853,6 +7998,16 @@ impl SseEncode for Option<u32> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <u32>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<usize> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <usize>::sse_encode(value, serializer);
         }
     }
 }
@@ -7959,6 +8114,7 @@ impl SseEncode for crate::types::event::Statistics {
         <usize>::sse_encode(self.upload_bandwidth, serializer);
         <usize>::sse_encode(self.download_bandwidth, serializer);
         <usize>::sse_encode(self.loss, serializer);
+        <Vec<crate::types::event::MemberStatistics>>::sse_encode(self.members, serializer);
     }
 }
 

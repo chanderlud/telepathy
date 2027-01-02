@@ -2,6 +2,7 @@
 
 use super::GoodbyeReason;
 use crate::engine::media::EarlyCallState;
+use crate::engine::media::statistics::ConnectionStatistics;
 use iroh::PublicKey;
 use iroh::endpoint::Connection;
 use tokio::sync::mpsc::UnboundedSender;
@@ -15,6 +16,9 @@ pub(crate) enum RoomMessage {
         state: EarlyCallState,
 
         session_id: Uuid,
+
+        /// What the session measures of `connection`.
+        statistics: ConnectionStatistics,
 
         terminal_sender: UnboundedSender<RoomControl>,
 

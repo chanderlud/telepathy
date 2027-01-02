@@ -1,7 +1,9 @@
+import 'dart:math' as math;
+
 import 'package:flutter/widgets.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
+import 'package:telepathy/widgets/call/call_statistics.dart';
 import 'package:telepathy/widgets/meters/index.dart';
 import 'package:telepathy/ui/ui.dart';
 
@@ -12,9 +14,61 @@ class CallDetailsWidget extends StatelessWidget {
   Widget build(BuildContext context) {
     return LayoutBuilder(
         builder: (BuildContext context, BoxConstraints constraints) {
-      // The loss chart is the only part that can go when the card is too short.
-      final bool showChart = constraints.maxHeight >= 240;
+      // The loss chart is the only part that can go when the card is too short. Text
+      // that is too large even then scrolls.
+      final double textScale =
+          math.max(1, MediaQuery.textScalerOf(context).scale(14) / 14);
+      final bool showChart = constraints.maxHeight >= 240 * textScale;
       final double verticalPadding = showChart ? 15.0 : 11.0;
+
+      final Widget content = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (showChart) ...[
+            Flexible(
+              fit: FlexFit.loose,
+              child: RepaintBoundary(
+                child: Selector<StatisticsController, int>(
+                  selector: (context, c) => c.lossWindowVersion,
+                  builder: (context, version, child) {
+                    final controller = context.read<StatisticsController>();
+                    return GradientMiniLineChart(
+                      values: controller.lossWindow,
+                      version: version,
+                      maxValue: controller.lossWindowMax,
+                      strokeWidth: 2,
+                    );
+                  },
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+          ],
+          Text('Input level', style: context.tp.type.strong),
+          const SizedBox(height: 7),
+          RepaintBoundary(
+            child: Selector<StatisticsController, double>(
+              selector: (context, c) => c.inputLevel,
+              builder: (context, inputLevel, child) {
+                return AudioLevel(level: inputLevel, numRectangles: 20);
+              },
+            ),
+          ),
+          const SizedBox(height: 9),
+          Text('Output level', style: context.tp.type.strong),
+          const SizedBox(height: 7),
+          RepaintBoundary(
+            child: Selector<StatisticsController, double>(
+              selector: (context, c) => c.outputLevel,
+              builder: (context, outputLevel, child) {
+                return AudioLevel(level: outputLevel, numRectangles: 20);
+              },
+            ),
+          ),
+          const SizedBox(height: 12),
+          const _ConnectionSummary(),
+        ],
+      );
 
       return TpSurface(
         padding: EdgeInsets.symmetric(
@@ -32,102 +86,50 @@ class CallDetailsWidget extends StatelessWidget {
             }),
             const SizedBox(height: 8),
             Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (showChart) ...[
-                    Flexible(
-                      fit: FlexFit.loose,
-                      child: RepaintBoundary(
-                        child: Selector<StatisticsController, int>(
-                          selector: (context, c) => c.lossWindowVersion,
-                          builder: (context, version, child) {
-                            final controller =
-                                context.read<StatisticsController>();
-                            return GradientMiniLineChart(
-                              values: controller.lossWindow,
-                              version: version,
-                              maxValue: controller.lossWindowMax,
-                              strokeWidth: 2,
-                            );
-                          },
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                  ],
-                  Text('Input level', style: context.tp.type.strong),
-                  const SizedBox(height: 7),
-                  RepaintBoundary(
-                    child: Selector<StatisticsController, double>(
-                      selector: (context, c) => c.inputLevel,
-                      builder: (context, inputLevel, child) {
-                        return AudioLevel(level: inputLevel, numRectangles: 20);
-                      },
-                    ),
-                  ),
-                  const SizedBox(height: 9),
-                  Text('Output level', style: context.tp.type.strong),
-                  const SizedBox(height: 7),
-                  RepaintBoundary(
-                    child: Selector<StatisticsController, double>(
-                      selector: (context, c) => c.outputLevel,
-                      builder: (context, outputLevel, child) {
-                        return AudioLevel(
-                            level: outputLevel, numRectangles: 20);
-                      },
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Selector<StatisticsController, int>(
-                        selector: (context, c) => c.latency,
-                        builder: (context, latency, child) {
-                          Color color =
-                              getColor(context.tp.colors, latency / 200);
-                          return Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              SvgPicture.asset('assets/icons/Latency.svg',
-                                  colorFilter:
-                                      ColorFilter.mode(color, BlendMode.srcIn),
-                                  semanticsLabel: 'Latency icon'),
-                              const SizedBox(width: 7),
-                              Text('$latency ms', style: context.tp.type.small),
-                            ],
-                          );
-                        },
-                      ),
-                      const Spacer(),
-                      SvgPicture.asset('assets/icons/Upload.svg',
-                          semanticsLabel: 'Upload icon'),
-                      const SizedBox(width: 4),
-                      Selector<StatisticsController, String>(
-                        selector: (context, c) => c.upload,
-                        builder: (context, upload, child) {
-                          return Text(upload, style: context.tp.type.small);
-                        },
-                      ),
-                      const Spacer(),
-                      SvgPicture.asset('assets/icons/Download.svg',
-                          semanticsLabel: 'Download icon'),
-                      const SizedBox(width: 4),
-                      Selector<StatisticsController, String>(
-                        selector: (context, c) => c.download,
-                        builder: (context, download, child) {
-                          return Text(download, style: context.tp.type.small);
-                        },
-                      ),
-                    ],
-                  ),
-                ],
-              ),
+              child:
+                  showChart ? content : SingleChildScrollView(child: content),
             ),
           ],
         ),
       );
     });
   }
+}
+
+/// The latency and traffic on one line, which shrinks when long numbers or large
+/// text leave it no room.
+class _ConnectionSummary extends StatelessWidget {
+  const _ConnectionSummary();
+
+  static const double _iconSize = 20;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints constraints) =>
+            FittedBox(
+          fit: BoxFit.scaleDown,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minWidth: constraints.maxWidth),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Selector<StateController, bool>(
+                  selector: (context, c) => c.activeRoom != null,
+                  builder: (context, inRoom, child) => inRoom
+                      ? const RoomLatencyLabel(iconSize: _iconSize)
+                      : child!,
+                  child: Selector<StatisticsController, int>(
+                    selector: (context, c) => c.latency,
+                    builder: (context, latency, child) =>
+                        LatencyLabel(latency: latency, iconSize: _iconSize),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                const TrafficLabels(iconSize: _iconSize),
+              ],
+            ),
+          ),
+        ),
+      );
 }

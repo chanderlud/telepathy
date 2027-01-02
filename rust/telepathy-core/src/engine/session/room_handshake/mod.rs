@@ -60,6 +60,7 @@ where
                 connection: connection.clone(),
                 state: call_state,
                 session_id: session.id,
+                statistics: session.statistics.clone(),
                 terminal_sender,
                 admission_sender,
             }) => result.is_ok(),

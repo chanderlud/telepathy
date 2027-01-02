@@ -79,6 +79,7 @@ class PresetProfiles extends ProfilesController {
         contacts: <String, Contact>{},
         rooms: <String, Room>{},
         blocked: <String, String?>{},
+        memberVolumes: <String, double>{},
       ),
     };
   }

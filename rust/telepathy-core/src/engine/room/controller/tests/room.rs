@@ -156,6 +156,7 @@ impl Room {
                 remote_configuration: self.capture.header().clone(),
             },
             session_id: member.session.id(),
+            statistics: member.session.statistics.clone(),
             terminal_sender,
             admission_sender,
         }

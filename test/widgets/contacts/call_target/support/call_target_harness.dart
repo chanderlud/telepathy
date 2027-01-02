@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:telepathy/controllers/profiles/profiles_controller.dart';
 import 'package:telepathy/controllers/state_controller.dart';
+import 'package:telepathy/controllers/statistics_controller.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/types.dart';
@@ -51,6 +52,8 @@ Widget callTargetHarness({
     child,
     bundle: SvgAwareAssetBundle(),
     providers: [
+      ChangeNotifierProvider<StatisticsController>(
+          create: (_) => StatisticsController()),
       ChangeNotifierProvider<StateController>.value(value: stateController),
       ChangeNotifierProvider<ProfilesController>.value(
         value: profilesController,

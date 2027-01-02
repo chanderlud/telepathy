@@ -49,17 +49,20 @@ where
             None => directory.outbound_generation(peer).await,
         };
 
-        let contact = self.runtime.contact(peer).unwrap_or_else(|| {
+        let contact = match self.runtime.contact(peer) {
+            Some(contact) => contact,
             // there may be no contact for members of a group
-            debug!(event = "group_contact_created", peer.id = %peer);
-            Contact {
-                id: Uuid::new_v4().to_string(),
-                nickname: String::from("GroupContact"),
-                peer_id: peer,
-                output_volume: 0_f32,
-                is_room_only: true,
+            None => {
+                debug!(event = "group_contact_created", peer.id = %peer);
+                Contact {
+                    id: Uuid::new_v4().to_string(),
+                    nickname: String::from("GroupContact"),
+                    peer_id: peer,
+                    output_volume: self.audio.member_volume(&peer)?,
+                    is_room_only: true,
+                }
             }
-        });
+        };
 
         self.audio.set_peer_output_volume(&contact)?;
 

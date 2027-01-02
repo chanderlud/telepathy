@@ -5,6 +5,7 @@ use crate::AudioDevice;
 use crate::engine::Result;
 use crate::engine::error::{Error, ErrorKind};
 use crate::types::{CodecConfig, Contact};
+use iroh::PublicKey;
 use std::sync::atomic::Ordering::Relaxed;
 use telepathy_audio::RnnModel;
 use telepathy_audio::devices::AudioHost;
@@ -32,6 +33,12 @@ where
 
     pub fn set_contact_output_volume(&self, contact: &Contact) -> Result<()> {
         self.audio.set_peer_output_volume(contact)
+    }
+
+    /// Sets the volume of a room member who is not a contact. It lasts until this handle
+    /// is dropped.
+    pub fn set_member_output_volume(&self, peer: PublicKey, decibel: f32) -> Result<()> {
+        self.audio.set_member_volume(peer, decibel)
     }
 
     pub fn set_deafened(&self, deafened: bool) {

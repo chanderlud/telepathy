@@ -151,6 +151,7 @@ void main() {
           contacts: <String, Contact>{},
           rooms: <String, Room>{},
           blocked: <String, String?>{},
+          memberVolumes: <String, double>{},
         ),
       };
     addTearDown(profiles.dispose);

@@ -164,6 +164,7 @@ async fn stalled_output_holds_back_statistics() {
                 upload_bandwidth: 48_000,
                 download_bandwidth: 51_000,
                 loss: 0,
+                members: Vec::new(),
             })
         })
         .collect();

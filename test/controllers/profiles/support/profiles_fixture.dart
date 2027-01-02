@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show min;
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -50,6 +51,32 @@ Future<
   );
 }
 
+/// Loads what the profiles of [profilesFixture] saved, as the next start does.
+Future<ProfilesController> restartedProfiles() async {
+  final ProfilesController controller = ProfilesController(
+    storage: const FlutterSecureStorage(),
+    options: SharedPreferencesAsync(),
+    roomHasher: joinedRoomHash,
+  );
+  await controller.init(const <String>[]);
+  return controller;
+}
+
+/// The other form in which the backend reads the hexadecimal [peerId].
+String base32Of(String peerId) {
+  const String alphabet = 'abcdefghijklmnopqrstuvwxyz234567';
+  final String bits = <String>[
+    for (int i = 0; i < peerId.length; i++)
+      int.parse(peerId[i], radix: 16).toRadixString(2).padLeft(4, '0'),
+  ].join();
+  return <String>[
+    for (int i = 0; i < bits.length; i += 5)
+      alphabet[int.parse(
+          bits.substring(i, min(i + 5, bits.length)).padRight(5, '0'),
+          radix: 2)],
+  ].join();
+}
+
 class ScriptedSwitch implements PreparedIdentitySwitch {
   ScriptedSwitch(this.onDispose, this.onCommit);
   final void Function() onDispose;
@@ -74,6 +101,12 @@ class ScriptedTelepathy implements Telepathy {
 
   /// The calls to `blockPeer` and `unblockPeer`, in order.
   final List<String> blocks = <String>[];
+
+  /// The peer id and volume of each call to `setMemberOutputVolume`.
+  final List<(String, double)> memberVolumes = <(String, double)>[];
+
+  /// The peer id and volume of each contact given to `setContactOutputVolume`.
+  final List<(String, double)> contactVolumes = <(String, double)>[];
 
   /// What `blockPeer` waits for before it returns.
   Future<void>? blockRelease;
@@ -116,6 +149,15 @@ class ScriptedTelepathy implements Telepathy {
   @override
   void updateContact({required Contact contact}) =>
       updated.add((contact.peerId(), contact.nickname()));
+
+  @override
+  void setMemberOutputVolume(
+          {required String peerId, required double decibel}) =>
+      memberVolumes.add((peerId, decibel));
+
+  @override
+  void setContactOutputVolume({required Contact contact}) =>
+      contactVolumes.add((contact.peerId(), contact.outputVolume()));
 
   @override
   Future<void> blockPeer({required String peerId}) async {

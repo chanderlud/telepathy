@@ -368,6 +368,7 @@ void main() {
           contacts: <String, Contact>{},
           rooms: <String, Room>{},
           blocked: <String, String?>{},
+          memberVolumes: <String, double>{},
         );
         return <SingleChildWidget>[
           ChangeNotifierProvider<ProfilesController>.value(value: profiles),

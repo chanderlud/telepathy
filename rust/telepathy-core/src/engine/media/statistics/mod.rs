@@ -1,3 +1,9 @@
+mod connections;
+
+pub(crate) use connections::{ConnectionStatistics, MemberLeg, RoomStatistics};
+
+use connections::CallSample;
+
 use crate::engine::frontend_events::FrontendEvents;
 use crate::engine::runtime::spawn_task;
 use crate::engine::session::SessionState;
@@ -20,25 +26,50 @@ use wasmtimer::tokio::interval;
 pub(crate) struct StatisticsCollectorState {
     pub(crate) input_rms: Arc<AtomicF32>,
     pub(crate) output_rms: Arc<AtomicF32>,
-    pub(crate) latency: Arc<AtomicUsize>,
-    pub(crate) upload_bandwidth: Arc<AtomicUsize>,
-    pub(crate) download_bandwidth: Arc<AtomicUsize>,
     pub(crate) loss: Arc<AtomicUsize>,
+    connections: CallConnections,
 }
 
 impl StatisticsCollectorState {
-    pub(crate) fn new(state: Option<&Arc<SessionState>>) -> Self {
+    /// For a direct call on `session`, or an audio test, which has none.
+    pub(crate) fn new(session: Option<&Arc<SessionState>>) -> Self {
+        let connection = session.map(|session| session.statistics.clone());
+        Self::of(CallConnections::Direct(connection.unwrap_or_default()))
+    }
+
+    pub(crate) fn for_room(room: RoomStatistics) -> Self {
+        Self::of(CallConnections::Room(room))
+    }
+
+    fn of(connections: CallConnections) -> Self {
         Self {
-            input_rms: Arc::new(Default::default()),
-            output_rms: Arc::new(Default::default()),
-            latency: state.map(|s| s.latency.clone()).unwrap_or_default(),
-            upload_bandwidth: state
-                .map(|s| s.upload_bandwidth.clone())
-                .unwrap_or_default(),
-            download_bandwidth: state
-                .map(|s| s.download_bandwidth.clone())
-                .unwrap_or_default(),
-            loss: Arc::new(Default::default()),
+            input_rms: Arc::default(),
+            output_rms: Arc::default(),
+            loss: Arc::default(),
+            connections,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum CallConnections {
+    Direct(ConnectionStatistics),
+    Room(RoomStatistics),
+}
+
+impl CallConnections {
+    fn sample(&self) -> CallSample {
+        match self {
+            Self::Direct(connection) => {
+                let sample = connection.sample();
+                CallSample {
+                    latency: sample.latency.unwrap_or_default(),
+                    uploaded: sample.uploaded,
+                    downloaded: sample.downloaded,
+                    members: Vec::new(),
+                }
+            }
+            Self::Room(room) => room.sample(),
         }
     }
 }
@@ -145,20 +176,21 @@ pub(crate) async fn statistics_collector(
                 break;
             }
             _ = update_interval.tick() => {
-                let latency = state.latency.load(Relaxed);
+                let connections = state.connections.sample();
                 let loss = state.loss.swap(0, Relaxed);
                 reporter.update_overlay(|| {
-                    LATENCY.store(latency, Relaxed);
+                    LATENCY.store(connections.latency, Relaxed);
                     LOSS.store(loss, Relaxed);
                 });
                 if !statistics_paused.load(Relaxed) {
                     samples.send_replace(Statistics {
                         input_level: level_from_window(state.input_rms.swap(0_f32, Relaxed), &mut input_max),
                         output_level: level_from_window(state.output_rms.swap(0_f32, Relaxed), &mut output_max),
-                        latency,
-                        upload_bandwidth: state.upload_bandwidth.load(Relaxed),
-                        download_bandwidth: state.download_bandwidth.load(Relaxed),
+                        latency: connections.latency,
+                        upload_bandwidth: connections.uploaded,
+                        download_bandwidth: connections.downloaded,
                         loss,
+                        members: connections.members,
                     });
                 }
             }
