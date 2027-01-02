@@ -175,6 +175,7 @@ class RoomWidgetState extends State<RoomWidget> {
                     await runOutgoingCallStartLifecycle(
                       context: context,
                       stateController: stateController,
+                      telepathy: telepathy,
                       player: player,
                       startRequest: () => telepathy.joinRoom(
                         memberStrings: target.peerIds,

@@ -134,6 +134,8 @@ void main() {
       expect(stateController.callLifecycle, CallLifecycle.idle);
       expect(find.text('Call failed'), findsOneWidget);
       expect(find.textContaining('needs the microphone'), findsOneWidget);
+      expect(microphone.calls, isEmpty);
+      expect(microphone.notificationRequests, 0);
       await tester.pump(const Duration(seconds: 1));
     }, variant: askingPlatforms);
 

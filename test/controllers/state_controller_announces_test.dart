@@ -233,6 +233,21 @@ void main() {
     expect(state.pendingContact, isNull);
   });
 
+  test('a start that settles during a hang-up or block leaves the end to it',
+      () {
+    state.setPendingContact(_zoe, FakeStartOperation());
+    expect(state.beginCallEnding(), isTrue);
+
+    state.settleStart(null);
+    expect(state.callLifecycle, CallLifecycle.ending,
+        reason: 'a call started now would be ended by the hang-up in flight');
+    expect(state.pendingContact, same(_zoe));
+
+    state.endOfCall();
+    expect(state.callLifecycle, CallLifecycle.idle);
+    expect(state.pendingContact, isNull);
+  });
+
   test('the stream of failed shares ends with the controller', () async {
     final StateController disposed = StateController();
     final Future<List<VideoLifecycleEvent>> failures =

@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/types.dart';
+import 'package:telepathy/core/calls/mobile_call.dart';
 import 'package:telepathy/core/calls/sound_effects.dart';
 import 'package:telepathy/widgets/contacts/call_start_lifecycle.dart';
 
@@ -40,6 +41,7 @@ class _SlowTelepathy extends ScriptedTelepathy {
 }
 
 void main() {
+  late FakeMicrophonePermission mobile;
   late StateController state;
   late RecordingSoundHandle sound;
   late _SlowPlayer player;
@@ -47,9 +49,13 @@ void main() {
   late int accepted;
   late Future<void> start;
 
+  /// Whether [start] has completed. A test of a start that must not wait
+  /// reads this, because awaiting [start] would wait with it.
+  late bool placed;
+
   setUp(() {
     stubRootBundle(emptyAsset);
-    FakeMicrophonePermission().install();
+    mobile = FakeMicrophonePermission()..install();
     outgoingSoundHandle = null;
     otherSoundHandle = null;
     state = StateController();
@@ -71,13 +77,15 @@ void main() {
     await pumpInShell(tester, const TestPage(child: Text('Telepathy home')));
     state.setStatus('Connecting');
     state.setPendingContact(_ines, operation);
+    placed = false;
     start = runOutgoingCallStartLifecycle(
       context: tester.element(find.text('Telepathy home')),
       stateController: state,
+      telepathy: ScriptedTelepathy(),
       player: player,
       startRequest: startRequest,
       onStartAccepted: () => accepted++,
-    );
+    ).whenComplete(() => placed = true);
   }
 
   testWidgets('a call the backend took rings out, and the call can stop it',
@@ -173,15 +181,22 @@ void main() {
     await place(tester, () => request.future);
     await tester.pump();
 
-    state.cancelCurrentStartOperation();
+    final _SlowTelepathy telepathy = _SlowTelepathy();
+    final Future<void> hangUp = endCallOnScreen(
+        stateController: state, telepathy: telepathy, player: player);
     expect(operation.cancelled, isTrue);
-    expect(state.beginCallEnding(), isTrue);
     request.completeError(const DartError(message: 'the call was cancelled'));
     await tester.pumpAndSettle();
     await start;
 
     expect(find.text('Call failed'), findsNothing,
         reason: 'the user already saw the call end');
+    expect(state.callLifecycle, CallLifecycle.ending,
+        reason: 'the hang-up that began the ending has not returned');
+
+    telepathy.ended.complete();
+    await tester.pumpAndSettle();
+    await hangUp;
     expect(state.callLifecycle, CallLifecycle.idle);
     await tester.pump(const Duration(seconds: 1));
   });
@@ -215,4 +230,79 @@ void main() {
     expect(find.text('Call failed'), findsNothing);
     await tester.pump(const Duration(seconds: 1));
   });
+
+  testWidgets('hanging up ends a call whose service is still starting',
+      (WidgetTester tester) async {
+    final Completer<void> service = Completer<void>();
+    mobile.start = service.future;
+    int requests = 0;
+    await place(tester, () async {
+      requests++;
+      return 7;
+    });
+    await tester.pump();
+    expect(mobile.calls.single.method, 'start');
+
+    final _SlowTelepathy telepathy = _SlowTelepathy();
+    final Future<void> hangUp = endCallOnScreen(
+        stateController: state, telepathy: telepathy, player: player);
+    await tester.pump();
+    expect(placed, isTrue);
+    expect(state.isStartRequestPending, isFalse);
+    expect(mobile.calls.map((c) => c.method), ['start', 'stop']);
+    expect(mobile.calls.last.arguments, mobile.calls.first.arguments);
+    expect(state.callLifecycle, CallLifecycle.ending,
+        reason: 'the hang-up has not returned');
+
+    telepathy.ended.complete();
+    await tester.pumpAndSettle();
+    await hangUp;
+    expect(state.callLifecycle, CallLifecycle.idle);
+
+    // The system reports the service as started only now.
+    service.complete();
+    await tester.pump(const Duration(seconds: 1));
+    expect(requests, 0);
+    expect(state.callLifecycle, CallLifecycle.idle);
+    expect(mobile.calls.map((c) => c.method), ['start', 'stop']);
+  }, variant: mobileApps);
+
+  testWidgets('a block ends a call whose service is still starting',
+      (WidgetTester tester) async {
+    mobile.start = Completer<void>().future;
+    await place(tester, () async => 7);
+    await tester.pump();
+
+    // What blocking the peer does before it asks the backend.
+    expect(state.beginCallEnding(), isTrue);
+    await tester.pump();
+    expect(placed, isTrue);
+    expect(state.isStartRequestPending, isFalse);
+    expect(mobile.calls.map((c) => c.method), ['start', 'stop']);
+
+    state.endOfCall();
+    expect(state.callLifecycle, CallLifecycle.idle);
+    await tester.pump(const Duration(seconds: 1));
+  }, variant: mobileApps);
+
+  testWidgets('a call whose service does not start in time fails, and says so',
+      (WidgetTester tester) async {
+    mobile.start = Completer<void>().future;
+    int requests = 0;
+    await place(tester, () async {
+      requests++;
+      return 7;
+    });
+    await tester.pump(MobileCall.startLimit);
+    await tester.pumpAndSettle();
+    expect(placed, isTrue);
+
+    expect(find.text('Call failed'), findsOneWidget);
+    expect(find.text('Call audio took too long to start. Try the call again.'),
+        findsOneWidget);
+    expect(requests, 0);
+    expect(state.callLifecycle, CallLifecycle.idle);
+    expect(mobile.calls.map((c) => c.method), ['start', 'stop']);
+    await tester.pump(const Duration(seconds: 1));
+  }, variant: mobileApps);
 }

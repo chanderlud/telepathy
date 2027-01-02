@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:telepathy/core/calls/mobile_call.dart';
+import 'package:telepathy/core/calls/sound_effects.dart';
 import 'package:telepathy/core/formatting.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/types.dart';
@@ -12,6 +14,7 @@ String _videoKey(VideoSessionIdentity identity) =>
     '${identity.peerId}/${identity.sessionId.field0.join(',')}';
 
 class StateController extends ChangeNotifier {
+  final MobileCall mobileCall = MobileCall();
   Contact? _activeContact;
   Room? _activeRoom;
   Contact? _pendingContact;
@@ -23,6 +26,9 @@ class StateController extends ChangeNotifier {
   int _lastCallId = 0;
   StartOperation? _startOperation;
   bool _startRequestPending = false;
+
+  /// Set from [beginCallEnding] until its caller reports the end of the call.
+  bool _endOwed = false;
 
   String status = 'Inactive';
   bool _deafened = false;
@@ -221,6 +227,9 @@ class StateController extends ChangeNotifier {
     _startOperation = null;
     _startRequestPending = false;
     _callId ??= callId;
+    // A cancelled start can settle before the hang-up or block that cancelled
+    // it. Ending the call here would let that one end the next call later.
+    if (_endOwed) return;
     if (callId == null || _callLifecycle == CallLifecycle.ending) {
       endOfCall();
     }
@@ -234,13 +243,31 @@ class StateController extends ChangeNotifier {
     }
   }
 
-  /// Starts local teardown without reopening backend-mutating controls.
+  /// Hangs up the call or room on screen. Returns false when none is live or
+  /// it is ending already.
+  Future<bool> hangUp(Telepathy telepathy) async {
+    outgoingSoundHandle?.cancel();
+    cancelCurrentStartOperation();
+    if (!beginCallEnding()) return false;
+    try {
+      await telepathy.endCall(callId: callId);
+    } finally {
+      endOfCall();
+    }
+    return true;
+  }
+
+  /// Starts local teardown without reopening backend-mutating controls. A
+  /// caller that gets true calls [endOfCall] once the backend has ended the
+  /// call.
   bool beginCallEnding() {
     if (_callLifecycle == CallLifecycle.idle ||
         _callLifecycle == CallLifecycle.ending) {
       return false;
     }
     _callLifecycle = CallLifecycle.ending;
+    _endOwed = true;
+    mobileCall.cancelStart();
     _clearVideoSession();
     notifyListeners();
     return true;
@@ -382,11 +409,14 @@ class StateController extends ChangeNotifier {
 
   @override
   void dispose() {
+    mobileCall.stop();
     unawaited(_videoFailures.close());
     super.dispose();
   }
 
   void endOfCall() {
+    mobileCall.stop();
+    _endOwed = false;
     _activeRoom?.online.clear();
     _activeContact = null;
     _activeRoom = null;

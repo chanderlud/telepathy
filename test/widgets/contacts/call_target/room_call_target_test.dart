@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -126,6 +127,8 @@ void main() {
 
       systemDialog.complete(PermissionStatus.granted);
       await flushAsync(tester);
+      expect(microphone.notificationRequests,
+          defaultTargetPlatform == TargetPlatform.android ? 1 : 0);
       expect(telepathy.joinRoomMemberStrings, [alpha.peerIds]);
       telepathy.joinRoomCallers.single.complete(1);
       await flushAsync(tester);
