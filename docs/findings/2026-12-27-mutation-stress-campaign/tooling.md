@@ -1884,6 +1884,8 @@ for before it is closed.
 - Android 15 and older versions were not run. An API 31 image was installed and not used.
 - A phone call that is answered ends the call in Telepathy. What a real phone does there, and with a
   headset that is plugged in or taken out, was not seen.
+- On an iPhone, AirPods that disconnected during a call ended it with "Microphone error". The stream is
+  now opened again and the call moves to the earpiece. That has not run on an iPhone yet.
 - The service has to be declared in the Play Console, with a video, before a release.
 
 **Not covered on the emulator.**
