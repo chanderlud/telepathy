@@ -4574,6 +4574,7 @@ name = "telepathy_core"
 version = "2.11.0"
 dependencies = [
  "atomic_float",
+ "block2",
  "bytes",
  "cfg-if",
  "chrono",
@@ -4589,6 +4590,7 @@ dependencies = [
  "ndk-context",
  "noq-proto",
  "objc2",
+ "objc2-avf-audio",
  "objc2-foundation",
  "reqwest",
  "ring",
