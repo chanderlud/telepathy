@@ -50,4 +50,13 @@ class RunnerTests: XCTestCase {
     interrupt(.ended)
     XCTAssertEqual(ended, [13])
   }
+
+  func testLaunchPreparesSoundEffectsWithoutMicrophoneInput() {
+    let session = AVAudioSession.sharedInstance()
+    XCTAssertEqual(session.category, .playback)
+    XCTAssertTrue(session.categoryOptions.contains(.mixWithOthers))
+    XCTAssertTrue(session.currentRoute.inputs.isEmpty)
+    XCTAssertGreaterThan(session.outputNumberOfChannels, 0)
+    XCTAssertGreaterThan(session.sampleRate, 0)
+  }
 }
