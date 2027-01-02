@@ -216,11 +216,11 @@ where
             sample_rate: self.config.sample_rate,
         };
         let decoder = if self.config.tagged {
-            DecodeFrames::Tagged(SeaDecoder::new_tagged(sea_header)?)
+            DecodeFrames::tagged()
         } else if self.config.codec_enabled {
-            DecodeFrames::Sea(SeaDecoder::new(sea_header)?)
+            DecodeFrames::sea(SeaDecoder::new(sea_header)?)
         } else {
-            DecodeFrames::Pcm
+            DecodeFrames::default()
         };
 
         let source_rate = self.config.sample_rate as usize;

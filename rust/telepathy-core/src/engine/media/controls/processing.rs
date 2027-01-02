@@ -12,7 +12,7 @@ use tokio::sync::watch;
 #[derive(Default)]
 pub(super) struct Processing {
     codec: CodecConfig,
-    model: RnnModel,
+    model: Arc<RnnModel>,
     active: Option<(CallId, Weak<LiveInput>, Encoding)>,
 }
 
@@ -81,7 +81,7 @@ impl AudioControls {
 
     pub(crate) fn set_model(&self, model: RnnModel) {
         let mut processing = self.processing();
-        processing.model = model;
+        processing.model = Arc::new(model);
         if self.denoise.load(Relaxed) {
             processing.apply_denoise(true);
         }
@@ -93,9 +93,19 @@ impl AudioControls {
 
     pub(crate) fn set_codec_config(&self, config: CodecConfig) {
         let mut processing = self.processing();
-        processing.codec = config.within_limits();
+        let config = config.within_limits();
+        let previous = processing.codec;
+        if previous == config {
+            return;
+        }
+        processing.codec = config;
         processing.apply_codec();
-        self.codec_changes.send_replace(());
+        if previous.enabled != config.enabled
+            || previous.vbr != config.vbr
+            || previous.residual_bits != config.residual_bits
+        {
+            self.codec_changes.send_replace(());
+        }
     }
 
     pub(crate) fn codec_changes(&self) -> watch::Receiver<()> {

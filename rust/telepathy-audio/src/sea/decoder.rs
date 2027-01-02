@@ -1,3 +1,4 @@
+use crate::processor::NETWORK_FRAME;
 use crate::sea::codec::SeaError;
 use crate::sea::codec::file::{SeaFile, SeaFileHeader};
 use nnnoiseless::FRAME_SIZE;
@@ -16,7 +17,14 @@ impl SeaDecoder {
         })
     }
 
-    pub(crate) fn new_tagged(header: SeaFileHeader) -> Result<Self, SeaError> {
+    pub(crate) fn new_tagged(sample_rate: u32) -> Result<Self, SeaError> {
+        let header = SeaFileHeader {
+            version: 1,
+            channels: 1,
+            chunk_size: NETWORK_FRAME as u16,
+            frames_per_chunk: FRAME_SIZE as u16,
+            sample_rate,
+        };
         Ok(Self {
             file: SeaFile::new_for_tagged_decoding(header)?,
         })

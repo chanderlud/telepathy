@@ -61,6 +61,7 @@ where
             result = self.devices.setup_input(
                 self.room_owner,
                 Encoding::Room(self.capture.codec_options()),
+                self.capture.header().sample_rate,
                 &statistics_state,
                 end_call,
                 stream_error_sender.clone(),

@@ -76,8 +76,9 @@ For a fixed format, configure the output to match the input.
   `sample_rate`.
 - **Codec.** Call `codec` on both, or on neither.
 
-To switch formats while the streams run, pass a `LiveInput` to `AudioInputBuilder::live`
-and use `AudioOutputBuilder::tagged` at the receiver. Live input always sends 48 kHz.
+To switch formats while the streams run, pass an `Arc<LiveInput>` to `AudioInputBuilder::live`
+and use `AudioOutputBuilder::tagged` at the receiver. Set the same rate on both streams.
+Live noise suppression works at 48 kHz internally and preserves that agreed output rate.
 Each frame starts with one extra byte, 0 for little-endian PCM or 1 for SEA. Call
 `set_codec` or `set_denoise` on the control to apply a change at a frame boundary.
 

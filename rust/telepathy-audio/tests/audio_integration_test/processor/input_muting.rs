@@ -9,7 +9,7 @@ use std::time::Duration;
 use telepathy_audio::adapters::MpscSink;
 use telepathy_audio::io::AudioDataSink;
 use telepathy_audio::io::ClosedOrFailed;
-use telepathy_audio::processor::{AudioInput, input_processor};
+use telepathy_audio::processor::{AudioInput, InputEffects, process_input};
 use telepathy_audio::{Error, FRAME_SIZE};
 
 /// A microphone that is loud until the user unmutes and silent afterwards, so
@@ -83,14 +83,13 @@ fn input_processor_muted_sends_no_frames() {
     let state = make_input_state(&input_volume, &rms_threshold, &muted, rms_sender.clone());
 
     let handle = thread::spawn(move || {
-        input_processor(
+        process_input(
             input,
             &MpscSink::new(output_tx),
             TEST_SAMPLE_RATE,
             TEST_SAMPLE_RATE,
-            None,
             state,
-            None,
+            InputEffects::default(),
         )
     });
 
@@ -150,14 +149,13 @@ fn input_processor_unmute_resumes_emission() {
     let state = make_input_state(&input_volume, &rms_threshold, &muted, rms_sender);
 
     let handle = thread::spawn(move || {
-        input_processor(
+        process_input(
             input,
             &MpscSink::new(output_tx),
             TEST_SAMPLE_RATE,
             TEST_SAMPLE_RATE,
-            None,
             state,
-            None,
+            InputEffects::default(),
         )
     });
 

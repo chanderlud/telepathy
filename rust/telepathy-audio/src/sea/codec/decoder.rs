@@ -2,12 +2,13 @@ use super::chunk::ChunkInfo;
 use super::error::SeaError;
 use super::lms::{SeaLMS, clamp_i16};
 use super::quantization::SeaDequantTab;
+use std::sync::Arc;
 
 pub struct Decoder {
     channels: usize,
     scale_factor_bits: usize,
 
-    dequant_tab: SeaDequantTab,
+    dequant_tab: Arc<SeaDequantTab>,
 }
 
 impl Decoder {

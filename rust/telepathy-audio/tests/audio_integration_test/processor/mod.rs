@@ -13,7 +13,7 @@ use std::thread;
 use std::time::Duration;
 use telepathy_audio::io::AudioDataSink;
 use telepathy_audio::processor::{
-    AudioInput, InputProcessorState, OutputProcessorState, input_processor,
+    AudioInput, InputEffects, InputProcessorState, OutputProcessorState, process_input,
 };
 
 /// How long a processor may take to finish input that is already available.
@@ -49,14 +49,13 @@ fn run_input_processor(
 ) {
     let (finished, result) = mpsc::channel();
     thread::spawn(move || {
-        let _ = finished.send(input_processor(
+        let _ = finished.send(process_input(
             input,
             &sink,
             input_rate,
             output_rate,
-            denoiser,
             state,
-            None,
+            InputEffects::fixed(denoiser, None),
         ));
     });
     result

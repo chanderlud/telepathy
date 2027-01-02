@@ -30,7 +30,8 @@ bytes = "1"
 cfg-if = "1"
 cpal = { version = "0.18", features = ["wasm-bindgen", "realtime"] }
 tracing = "0.1"
-nnnoiseless = { version = "0.5.2", default-features = false }
+# Keep 0.5.1 in Cargo.lock. Version 0.5.2 retains FFT buffers after each microphone thread exits.
+nnnoiseless = { version = "0.5.1", default-features = false }
 rubato = "5"
 libm = "0.2"
 tokio = { version = "1", features = ["time", "sync", "rt", "macros"] }

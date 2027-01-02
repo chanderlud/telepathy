@@ -111,7 +111,13 @@ class AudioSettingsController with ChangeNotifier {
     _changingNoiseSuppression = true;
     notifyListeners();
     try {
-      if (model != null) await selectDenoiseModel(model, telepathy);
+      if (model != null) {
+        if (model == _denoiseModelInUse && model == denoiseModel) {
+          unawaited(setDenoiseModel(model));
+        } else {
+          await selectDenoiseModel(model, telepathy);
+        }
+      }
       final bool enabled = model != null;
       telepathy.setDenoise(denoise: enabled);
       unawaited(updateUseDenoise(enabled));
@@ -147,7 +153,7 @@ class AudioSettingsController with ChangeNotifier {
     try {
       Uint8List? bytes;
       if (model != null && model != 'Vanilla') {
-        bytes = Uint8List.fromList(await readAssetBytes('models/$model.rnn'));
+        bytes = await readAssetBytes('models/$model.rnn');
       }
       await _modelChanges.add(() async {
         if (choice != _modelChoices) return;

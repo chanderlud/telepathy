@@ -70,7 +70,7 @@ impl DynamicConnection {
 }
 
 impl TelepathyConnection for DynamicConnection {
-    fn send(&mut self, packet: &Bytes) -> usize {
+    fn send(&mut self, packet: Bytes) -> usize {
         for change in self.new_connections.take_changes() {
             match change {
                 LegChange::Added(connection) => self.legs.push(Leg::new(connection)),

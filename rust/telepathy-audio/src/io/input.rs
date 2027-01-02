@@ -2,7 +2,7 @@ use crate::devices::AudioHost;
 use crate::error::{ConfigError, Error};
 use crate::io::StreamErrorCallback;
 use crate::io::traits::AudioDataSink;
-use crate::io::{LIVE_SAMPLE_RATE, LiveInput, ProcessorEnd, ProcessorExitCallback};
+use crate::io::{DENOISE_SAMPLE_RATE, LiveInput, ProcessorEnd, ProcessorExitCallback};
 use crate::platform::thread::{self, JoinHandle};
 #[cfg(target_family = "wasm")]
 use crate::platform::web_audio::WebAudioWrapper;
@@ -26,7 +26,7 @@ struct AudioInputConfig {
     codec_vbr_effort: u8,
     error_callback: Option<StreamErrorCallback>,
     output_sample_rate: Option<u32>,
-    live: Option<LiveInput>,
+    live: Option<Arc<LiveInput>>,
 }
 
 impl Default for AudioInputConfig {
@@ -118,9 +118,9 @@ where
         self
     }
 
-    /// Sends tagged 48 kHz frames and reads denoiser and SEA settings from `control`.
-    /// This overrides the builder's fixed sample rate, denoiser and codec settings.
-    pub fn live(mut self, control: &LiveInput) -> Self {
+    /// Sends tagged frames and reads denoiser and SEA settings from `control`.
+    /// The output rate stays fixed across changes and defaults to the device rate.
+    pub fn live(mut self, control: &Arc<LiveInput>) -> Self {
         self.config.live = Some(control.clone());
         self
     }
@@ -205,7 +205,7 @@ where
     }
 
     /// Sets the sample rate of the frames in Hz. The default is the device's rate. It has
-    /// no effect with noise suppression, which needs 48 kHz.
+    /// no effect with fixed noise suppression, which needs 48 kHz.
     pub fn output_sample_rate(mut self, sample_rate: u32) -> Self {
         if self.config.denoise_model.is_none() {
             self.config.output_sample_rate = Some(sample_rate);
@@ -274,11 +274,14 @@ where
 
         let state = InputProcessorState::new(&input_volume, &rms_threshold, &muted, rms_sender);
         let (output_rate, effects) = if let Some(control) = self.config.live {
-            (LIVE_SAMPLE_RATE, InputEffects::live(control))
+            (
+                self.config.output_sample_rate.unwrap_or(input_rate),
+                InputEffects::live(control),
+            )
         } else {
             let denoiser = self.config.denoise_model.map(DenoiseState::from_model);
             let output_rate = if denoiser.is_some() {
-                LIVE_SAMPLE_RATE
+                DENOISE_SAMPLE_RATE
             } else {
                 self.config.output_sample_rate.unwrap_or(input_rate)
             };

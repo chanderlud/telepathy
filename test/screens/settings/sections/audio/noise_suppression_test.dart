@@ -53,6 +53,11 @@ void main() {
     expect(telepathy.models.single,
         File('assets/models/Hogwash.rnn').readAsBytesSync());
 
+    await selectOption(tester, find.text('Noise Suppression'), 'Off');
+    await selectOption(tester, find.text('Noise Suppression'), 'Hogwash');
+    expect(telepathy.denoiseCalls, [true, false, true]);
+    expect(telepathy.models, hasLength(1));
+
     await selectOption(tester, find.text('Noise Suppression'), 'Vanilla');
     expect(telepathy.models.last, isNull,
         reason: 'no model selects the built-in one');

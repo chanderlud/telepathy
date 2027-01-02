@@ -202,6 +202,15 @@ impl SeaFile {
     }
 
     pub fn make_chunk(&mut self, samples: &[i16], output: &mut Vec<u8>) -> Result<(), SeaError> {
+        self.make_chunk_with_header(samples, 0, output)
+    }
+
+    pub(crate) fn make_chunk_with_header(
+        &mut self,
+        samples: &[i16],
+        header_size: usize,
+        output: &mut Vec<u8>,
+    ) -> Result<(), SeaError> {
         let encoder_settings = self.encoder_settings.as_ref().unwrap();
         let encoder = self.encoder.as_mut().unwrap();
 
@@ -241,19 +250,21 @@ impl SeaFile {
             &self.scratch_scale_factors,
             &self.scratch_vbr_residual_sizes,
             &self.scratch_residuals,
+            header_size,
             output,
             &mut self.chunk_serializer.packer,
         )?;
 
+        let chunk_size = (output.len() - header_size) as u16;
         if self.header.chunk_size == 0 {
-            self.header.chunk_size = output.len() as u16;
+            self.header.chunk_size = chunk_size;
         }
 
         let full_samples_len =
             self.header.frames_per_chunk as usize * self.header.channels as usize;
 
         if samples.len() == full_samples_len {
-            assert_eq!(self.header.chunk_size, output.len() as u16);
+            assert_eq!(self.header.chunk_size, chunk_size);
         }
 
         Ok(())

@@ -13,8 +13,8 @@ use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_audio::io::ClosedOrFailed;
 use telepathy_audio::io::{AudioDataSink, AudioInputBuilder, AudioOutputBuilder};
 use telepathy_audio::processor::{AudioInput, AudioOutput};
+use telepathy_audio::processor::{DecodeFrames, InputEffects, process_input, process_output};
 use telepathy_audio::processor::{InputProcessorState, OutputProcessorState};
-use telepathy_audio::processor::{input_processor, output_processor};
 use telepathy_audio::{ChannelError, Error, FRAME_SIZE};
 
 type Ending = fn() -> Result<usize, Error>;
@@ -75,14 +75,13 @@ fn callback_sink_receives_frames() {
 
     let input_samples = patterned_samples(FRAME_SIZE * 10);
     let input = PatternAudioInput::new(input_samples);
-    input_processor(
+    process_input(
         input,
         &sink,
         TEST_SAMPLE_RATE,
         TEST_SAMPLE_RATE,
-        None,
         InputProcessorState::default(),
-        None,
+        InputEffects::default(),
     )
     .unwrap();
 
@@ -96,14 +95,13 @@ fn callback_sink_receives_frames() {
 #[test]
 fn sink_errors_propagate() {
     let input = TestAudioInput::new(FRAME_SIZE * 2);
-    let err = input_processor(
+    let err = process_input(
         input,
         &FailingSink,
         TEST_SAMPLE_RATE,
         TEST_SAMPLE_RATE,
-        None,
         InputProcessorState::default(),
-        None,
+        InputEffects::default(),
     )
     .unwrap_err();
 
@@ -124,13 +122,13 @@ fn custom_source_drives_output_processor() {
     let source = QueueSource::new(frames);
     let (output, recorded) = RecordingAudioOutput::new();
 
-    output_processor(
+    process_output(
         &source,
         output,
         TEST_SAMPLE_RATE,
         TEST_SAMPLE_RATE,
         OutputProcessorState::default(),
-        None,
+        DecodeFrames::default(),
     )
     .unwrap();
 

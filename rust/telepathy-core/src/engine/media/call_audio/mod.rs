@@ -70,6 +70,7 @@ impl<H: AudioHost + Clone + Send + 'static> AudioDevices<H> {
             .setup_input(
                 owner,
                 encoding,
+                call_state.capture.header().sample_rate,
                 &statistics_state,
                 end_call,
                 stream_error_sender.clone(),

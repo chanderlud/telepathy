@@ -34,6 +34,7 @@ impl SeaChunk {
         scale_factors: &[u8],
         vbr_residual_sizes: &[u8],
         residuals: &[u8],
+        header_size: usize,
         output: &mut Vec<u8>,
         packer: &mut BitPacker,
     ) -> Result<(), SeaError> {
@@ -93,7 +94,8 @@ impl SeaChunk {
             + packed_residual_bytes;
 
         output.clear();
-        output.reserve(expected_chunk_bytes);
+        output.reserve_exact(header_size + expected_chunk_bytes);
+        output.resize(header_size, 0);
         output.extend_from_slice(&[
             chunk_type as u8,
             (scale_factor_bits << 4) | residual_size as u8,

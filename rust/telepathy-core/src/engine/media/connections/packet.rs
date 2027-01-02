@@ -1,37 +1,26 @@
 //! The datagrams that carry audio frames and keepalives.
 
-use bytes::Bytes;
-use tokio_util::bytes::BufMut;
+use bytes::{Bytes, BytesMut};
 
 /// 4 bytes for sequence number
-pub(super) const HEADER_SIZE: usize = 4;
+pub(crate) const HEADER_SIZE: usize = 4;
 
 pub(super) const KEEP_ALIVE_TAG: u8 = 1;
 
 pub(super) const KEEP_ALIVE_PACKET_SIZE: usize = HEADER_SIZE + 1;
 
-/// Builds the datagram for an audio frame or a keepalive. The buffer has the
-/// exact size, because `Bytes` allocates again for a vector with spare capacity.
-pub(super) fn prepare_packet(payload: &[u8], sequence_number: u32, is_keep_alive: bool) -> Bytes {
-    let total_size = if is_keep_alive {
-        KEEP_ALIVE_PACKET_SIZE
-    } else {
-        HEADER_SIZE + payload.len()
-    };
-
-    let mut buf = Vec::with_capacity(total_size);
+/// Capture reserves the sequence header. Moving the unique buffer through
+/// the queue lets us fill it in without copying the encoded frame.
+pub(super) fn prepare_packet(payload: Bytes, sequence_number: u32, is_keep_alive: bool) -> Bytes {
     if is_keep_alive {
-        // A keepalive consumes no sequence number. It carries the next one as a floor, so
-        // that the receiver drops stale packets of the previous talkspurt.
-        buf.put_u8(KEEP_ALIVE_TAG);
-        buf.put_u32(sequence_number);
-    } else {
-        // Write sequence number. bytes::BufMut::put_u32 uses big-endian/network order.
-        buf.put_u32(sequence_number);
-        buf.extend_from_slice(payload);
+        // A keepalive carries the next sequence number as a floor for stale packets.
+        let mut packet = [KEEP_ALIVE_TAG; KEEP_ALIVE_PACKET_SIZE];
+        packet[1..].copy_from_slice(&sequence_number.to_be_bytes());
+        return Bytes::copy_from_slice(&packet);
     }
-
-    Bytes::from(buf)
+    let mut packet = BytesMut::from(payload);
+    packet[..HEADER_SIZE].copy_from_slice(&sequence_number.to_be_bytes());
+    packet.freeze()
 }
 
 pub(super) fn is_keep_alive_payload(payload: &[u8]) -> bool {

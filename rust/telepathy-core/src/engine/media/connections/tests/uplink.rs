@@ -1,4 +1,5 @@
 use super::audio;
+use super::reserved;
 use crate::engine::KEEP_ALIVE;
 use crate::engine::media::connections::packet::{KEEP_ALIVE_TAG, prepare_packet};
 use crate::engine::media::connections::{
@@ -15,8 +16,8 @@ use tokio_util::sync::CancellationToken;
 struct Uplink(kanal::Sender<Bytes>);
 
 impl TelepathyConnection for Uplink {
-    fn send(&mut self, packet: &Bytes) -> usize {
-        self.0.send(packet.clone()).unwrap();
+    fn send(&mut self, packet: Bytes) -> usize {
+        self.0.send(packet).unwrap();
         1
     }
 }
@@ -25,10 +26,13 @@ impl TelepathyConnection for Uplink {
 fn datagrams_keep_their_layout() {
     let sequence_number = 0x0102_0304;
 
-    let audio = prepare_packet(b"seq", sequence_number, false);
+    let frame = reserved(b"seq");
+    let allocation = frame.as_ptr();
+    let audio = prepare_packet(frame, sequence_number, false);
+    assert_eq!(audio.as_ptr(), allocation);
     assert_eq!(&audio[..], [1, 2, 3, 4, b's', b'e', b'q']);
 
-    let keep_alive = prepare_packet(&[KEEP_ALIVE_TAG], sequence_number, true);
+    let keep_alive = prepare_packet(Bytes::from_static(&[KEEP_ALIVE_TAG]), sequence_number, true);
     assert_eq!(&keep_alive[..], [KEEP_ALIVE_TAG, 1, 2, 3, 4]);
 }
 
@@ -67,8 +71,12 @@ async fn a_keepalive_announces_the_next_sequence_number_and_uses_none() {
     let sequence = Arc::new(AtomicU32::new(u32::MAX));
     let mut uplink = ConstConnection::new(connection, sequence);
 
-    for packet in [&b"one"[..], &[KEEP_ALIVE_TAG], b"two"] {
-        assert_eq!(uplink.send(&Bytes::from_static(packet)), 1);
+    for packet in [
+        reserved(b"one"),
+        Bytes::from_static(&[KEEP_ALIVE_TAG]),
+        reserved(b"two"),
+    ] {
+        assert_eq!(uplink.send(packet), 1);
     }
 
     for expected in [
@@ -88,15 +96,15 @@ async fn a_room_uplink_follows_its_members() {
     let members = SharedConnections::default();
     let sequence = Arc::new(AtomicU32::new(7));
     let mut uplink = DynamicConnection::new(members.clone(), sequence.clone());
-    let frame = Bytes::from_static(b"frame");
+    let frame = reserved(b"frame");
 
-    assert_eq!(uplink.send(&frame), 0);
+    assert_eq!(uplink.send(frame.clone()), 0);
     assert_eq!(sequence.load(Relaxed), 7, "nobody was sent this frame");
 
     members.push(to_a.clone());
     members.push(to_b.clone());
-    assert_eq!(uplink.send(&frame), 2);
-    let packet = prepare_packet(&frame, 7, false);
+    assert_eq!(uplink.send(frame.clone()), 2);
+    let packet = prepare_packet(frame.clone(), 7, false);
     assert_eq!(at_a.read_datagram().await.unwrap(), packet);
     assert_eq!(at_b.read_datagram().await.unwrap(), packet);
 
@@ -104,25 +112,25 @@ async fn a_room_uplink_follows_its_members() {
     members.remove(&to_a);
     members.push(to_a.clone());
     members.remove(&to_b);
-    assert_eq!(uplink.send(&Bytes::from_static(&[KEEP_ALIVE_TAG])), 1);
+    assert_eq!(uplink.send(Bytes::from_static(&[KEEP_ALIVE_TAG])), 1);
     assert_eq!(sequence.load(Relaxed), 8, "a keepalive uses no number");
-    assert_eq!(uplink.send(&frame), 1);
+    assert_eq!(uplink.send(frame.clone()), 1);
     assert_eq!(
         at_a.read_datagram().await.unwrap(),
-        prepare_packet(&[KEEP_ALIVE_TAG], 8, true)
+        prepare_packet(Bytes::from_static(&[KEEP_ALIVE_TAG]), 8, true)
     );
     assert_eq!(
         at_a.read_datagram().await.unwrap(),
-        prepare_packet(&frame, 8, false)
+        prepare_packet(frame.clone(), 8, false)
     );
 
     // B joins and A leaves before the next frame. A's removal must not undo B's join.
     members.push(to_b.clone());
     members.remove(&to_a);
-    assert_eq!(uplink.send(&frame), 1);
+    assert_eq!(uplink.send(frame.clone()), 1);
     assert_eq!(
         at_b.read_datagram().await.unwrap(),
-        prepare_packet(&frame, 9, false)
+        prepare_packet(frame.clone(), 9, false)
     );
     members.push(to_a.clone());
     members.remove(&to_b);
@@ -130,13 +138,13 @@ async fn a_room_uplink_follows_its_members() {
     // A connection that fails is dropped without a removal.
     members.push(to_b.clone());
     to_a.close(0_u32.into(), b"");
-    assert_eq!(uplink.send(&frame), 1);
+    assert_eq!(uplink.send(frame.clone()), 1);
     assert_eq!(
         at_b.read_datagram().await.unwrap(),
-        prepare_packet(&frame, 10, false)
+        prepare_packet(frame.clone(), 10, false)
     );
 
     to_b.close(0_u32.into(), b"");
-    assert_eq!(uplink.send(&frame), 0);
+    assert_eq!(uplink.send(frame.clone()), 0);
     assert_eq!(sequence.load(Relaxed), 11, "nobody was sent this frame");
 }

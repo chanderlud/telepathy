@@ -16,7 +16,7 @@ use tracing::debug;
 use wasmtimer::tokio::timeout;
 
 pub(crate) trait TelepathyConnection {
-    fn send(&mut self, packet: &Bytes) -> usize;
+    fn send(&mut self, packet: Bytes) -> usize;
 }
 
 /// A peer's connection and the sound that waits for it.
@@ -59,7 +59,7 @@ impl ConstConnection {
 }
 
 impl TelepathyConnection for ConstConnection {
-    fn send(&mut self, packet: &Bytes) -> usize {
+    fn send(&mut self, packet: Bytes) -> usize {
         let is_keep_alive = is_keep_alive_payload(packet.as_ref());
         let sequence_number = if is_keep_alive {
             self.sequence_number.load(Relaxed)
@@ -89,13 +89,13 @@ pub(crate) async fn audio_input<S: TelepathyConnection>(
 
         match message {
             // send the frame to all connections, dropping any that error
-            Ok(Some(frame)) => sockets.send(&frame),
+            Ok(Some(frame)) => sockets.send(frame),
             Ok(_) => {
                 debug!("audio_input ended with input shutdown");
                 break Ok(());
             }
             // send keep alive during extended silence
-            Err(_) => sockets.send(&keep_alive),
+            Err(_) => sockets.send(keep_alive.clone()),
         };
     }
 }

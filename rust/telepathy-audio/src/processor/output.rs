@@ -65,23 +65,53 @@ impl Default for OutputProcessorState {
     }
 }
 
-pub(crate) enum DecodeFrames {
-    Pcm,
-    Sea(SeaDecoder),
-    Tagged(SeaDecoder),
+/// The default plays untagged, native-endian PCM.
+#[derive(Default)]
+pub struct DecodeFrames {
+    tagged: bool,
+    decoder: Option<SeaDecoder>,
 }
 
 impl DecodeFrames {
-    fn decode(&mut self, frame: &[u8], samples: &mut [i16; FRAME_SIZE]) -> bool {
-        match self {
-            Self::Pcm => decode_pcm(frame, samples, i16::from_ne_bytes),
-            Self::Sea(decoder) => decoder.decode_frame(frame, samples).is_ok(),
-            Self::Tagged(decoder) => match frame.split_first() {
-                Some((&PCM_TAG, payload)) => decode_pcm(payload, samples, i16::from_le_bytes),
-                Some((&SEA_TAG, payload)) => decoder.decode_frame(payload, samples).is_ok(),
-                _ => false,
-            },
+    pub fn sea(decoder: SeaDecoder) -> Self {
+        Self {
+            tagged: false,
+            decoder: Some(decoder),
         }
+    }
+
+    pub fn tagged() -> Self {
+        Self {
+            tagged: true,
+            decoder: None,
+        }
+    }
+
+    fn decode(
+        &mut self,
+        frame: &[u8],
+        samples: &mut [i16; FRAME_SIZE],
+        sample_rate: usize,
+    ) -> bool {
+        let payload = if self.tagged {
+            match frame.split_first() {
+                Some((&PCM_TAG, payload)) => {
+                    return decode_pcm(payload, samples, i16::from_le_bytes);
+                }
+                Some((&SEA_TAG, payload)) => payload,
+                _ => return false,
+            }
+        } else if self.decoder.is_none() {
+            return decode_pcm(frame, samples, i16::from_ne_bytes);
+        } else {
+            frame
+        };
+        if self.decoder.is_none() {
+            self.decoder = SeaDecoder::new_tagged(sample_rate as u32).ok();
+        }
+        self.decoder
+            .as_mut()
+            .is_some_and(|decoder| decoder.decode_frame(payload, samples).is_ok())
     }
 }
 
@@ -101,25 +131,7 @@ fn decode_pcm(
 
 /// Plays frames from `source` until it closes. Frames are dropped while deafened,
 /// and count as loss when they are malformed or `output` is full.
-pub fn output_processor<O: AudioOutput>(
-    source: &impl AudioDataSource,
-    output: O,
-    input_rate: usize,
-    output_rate: usize,
-    state: OutputProcessorState,
-    decoder: Option<SeaDecoder>,
-) -> Result<ProcessorEnd, Error> {
-    process_output(
-        source,
-        output,
-        input_rate,
-        output_rate,
-        state,
-        decoder.map_or(DecodeFrames::Pcm, DecodeFrames::Sea),
-    )
-}
-
-pub(crate) fn process_output<O: AudioOutput>(
+pub fn process_output<O: AudioOutput>(
     source: &impl AudioDataSource,
     mut output: O,
     input_rate: usize,
@@ -134,7 +146,7 @@ pub(crate) fn process_output<O: AudioOutput>(
     let output_buffer_size = resampler_option
         .as_ref()
         .map(|r| r.output_frames_max())
-        .unwrap_or(FRAME_SIZE);
+        .unwrap_or(0);
 
     let mut decoded_buf = [0_i16; FRAME_SIZE];
     // The input for the resampler
@@ -160,7 +172,7 @@ pub(crate) fn process_output<O: AudioOutput>(
             continue;
         }
 
-        if !decoder.decode(&buffer, &mut decoded_buf) {
+        if !decoder.decode(&buffer, &mut decoded_buf, input_rate) {
             // Frames arrive about 100 times a second, so only the first one is
             // logged here and the total follows when the source closes.
             if malformed_frames == 0 {

@@ -156,6 +156,33 @@ void main() {
     expect(sliderLabelled('Residual Bits'), findsNothing);
   });
 
+  testWidgets('dragging residual bits renegotiates once on release',
+      (WidgetTester tester) async {
+    final telepathy = FakeTelepathy();
+    final network = FakeNetworkSettingsController();
+    await pumpAudioSettings(
+      tester,
+      FakeAudioDevices(telepathy: telepathy),
+      FakeAudioSettingsController(),
+      networkSettingsController: network,
+    );
+    final slider = sliderLabelled('Residual Bits');
+    await tester.ensureVisible(slider);
+    await tester.pumpAndSettle();
+    final track = tester.getRect(slider);
+    final gesture = await tester.startGesture(track.center);
+    await gesture.moveBy(Offset(track.width * 0.15, 0));
+    await tester.pump();
+    await gesture.moveTo(track.centerRight - const Offset(1, 0));
+    await tester.pump();
+    expect(find.text('8.0'), findsWidgets);
+    expect(telepathy.codecConfigs, isEmpty);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(telepathy.codecConfigs.single.residualBits, 8);
+    expect(await SharedPreferencesAsync().getDouble('codecResidualBits'), 8);
+  });
+
   testWidgets('a room explains its fixed codec format',
       (WidgetTester tester) async {
     final telepathy = FakeTelepathy();
@@ -281,10 +308,11 @@ void main() {
 
   testWidgets('VBR effort starts off and saves the recommended level',
       (WidgetTester tester) async {
+    final telepathy = FakeTelepathy();
     final network = FakeNetworkSettingsController();
     await pumpAudioSettings(
       tester,
-      FakeAudioDevices(telepathy: FakeTelepathy()),
+      FakeAudioDevices(telepathy: telepathy),
       FakeAudioSettingsController(),
       networkSettingsController: network,
     );
@@ -297,15 +325,24 @@ void main() {
     expect(slider.max, 6);
     expect(slider.divisions, 6);
 
+    slider.onChanged!(1);
     slider.onChanged!(2);
+    await tester.pump();
+    expect(_vbrEffortLabel(tester), '2 (Recommended)');
+    expect(network.codecConfig.vbrEffort, 0);
+    expect(telepathy.codecConfigs, isEmpty);
+    slider.onChangeEnd!(2);
     await tester.pumpAndSettle();
 
     expect(network.codecConfig.vbrEffort, 2);
+    expect(telepathy.codecConfigs.single.vbrEffort, 2);
     expect(_vbrEffortLabel(tester), '2 (Recommended)');
     expect(tester.widget<TpSlider>(_vbrEffortSlider).value, 2);
     expect(await SharedPreferencesAsync().getInt('codecVbrEffort'), 2);
 
-    tester.widget<TpSlider>(_vbrEffortSlider).onChanged!(5);
+    tester.widget<TpSlider>(_vbrEffortSlider)
+      ..onChanged!(5)
+      ..onChangeEnd!(5);
     await tester.pumpAndSettle();
 
     expect(_vbrEffortLabel(tester), '5');

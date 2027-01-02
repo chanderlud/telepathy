@@ -11,7 +11,7 @@ use std::thread;
 use std::time::Duration;
 use telepathy_audio::FRAME_SIZE;
 use telepathy_audio::adapters::MpscSink;
-use telepathy_audio::processor::{InputProcessorState, input_processor};
+use telepathy_audio::processor::{InputEffects, InputProcessorState, process_input};
 use telepathy_audio::sea::codec::file::SeaFileHeader;
 use telepathy_audio::sea::decoder::SeaDecoder;
 use telepathy_audio::sea::encoder::{EncoderSettings, SeaEncoder};
@@ -26,14 +26,13 @@ fn input_processor_encodes_frames_with_sea() {
     let encoder = SeaEncoder::new(1, TEST_SAMPLE_RATE as u32, EncoderSettings::default()).unwrap();
 
     let handle = thread::spawn(move || {
-        input_processor(
+        process_input(
             input,
             &MpscSink::new(tx),
             TEST_SAMPLE_RATE,
             TEST_SAMPLE_RATE,
-            None,
             InputProcessorState::default(),
-            Some(encoder),
+            InputEffects::fixed(None, Some(encoder)),
         )
     });
 
@@ -77,14 +76,13 @@ fn input_processor_passes_all_frames_with_denoiser() {
     let state = InputProcessorState::default();
 
     let handle = thread::spawn(move || {
-        input_processor(
+        process_input(
             input,
             &MpscSink::new(output_tx),
             input_rate,
             output_rate,
-            denoiser,
             state,
-            None,
+            InputEffects::fixed(denoiser, None),
         )
     });
 

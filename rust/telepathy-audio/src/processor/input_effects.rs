@@ -1,22 +1,21 @@
-use super::{PCM_TAG, SEA_TAG};
+use super::{NETWORK_FRAME, PCM_TAG, SEA_TAG};
+use crate::dsp::{f32_to_i16, to_i16};
 use crate::error::Error;
-use crate::io::{LIVE_SAMPLE_RATE, LiveInput, LiveInputSettings};
+use crate::io::{LiveInput, LiveInputSettings};
 use crate::sea::encoder::SeaEncoder;
-use bytes::{BufMut, Bytes, BytesMut};
+use bytes::Bytes;
 use nnnoiseless::{DenoiseState, FRAME_SIZE};
 use std::sync::Arc;
 
-pub(crate) struct InputEffects<'model> {
-    denoiser: Option<Box<DenoiseState<'model>>>,
+#[derive(Default)]
+pub struct InputEffects<'model> {
+    pub(super) denoiser: Option<Box<DenoiseState<'model>>>,
     encoder: Option<SeaEncoder>,
     live: Option<LiveCapture>,
 }
 
 impl<'model> InputEffects<'model> {
-    pub(crate) fn fixed(
-        denoiser: Option<Box<DenoiseState<'model>>>,
-        encoder: Option<SeaEncoder>,
-    ) -> Self {
+    pub fn fixed(denoiser: Option<Box<DenoiseState<'model>>>, encoder: Option<SeaEncoder>) -> Self {
         Self {
             denoiser,
             encoder,
@@ -24,7 +23,7 @@ impl<'model> InputEffects<'model> {
         }
     }
 
-    pub(crate) fn live(control: LiveInput) -> Self {
+    pub fn live(control: Arc<LiveInput>) -> Self {
         Self {
             denoiser: None,
             encoder: None,
@@ -36,67 +35,67 @@ impl<'model> InputEffects<'model> {
         }
     }
 
-    pub(super) fn update(&mut self) -> Result<(), Error> {
+    pub(super) fn update(&mut self, output_rate: usize) -> Result<ModelChange, Error> {
         let Some(live) = &mut self.live else {
-            return Ok(());
+            return Ok(ModelChange::Unchanged);
         };
         let Some(settings) = live.control.read_changed(&mut live.revision) else {
-            return Ok(());
+            return Ok(ModelChange::Unchanged);
         };
-
-        match (&settings.model, &live.settings.model) {
-            (Some(model), Some(previous)) if Arc::ptr_eq(model, previous) => {}
-            (Some(model), _) => self.denoiser = Some(DenoiseState::from_model((**model).clone())),
-            (None, _) => self.denoiser = None,
-        }
         if settings.codec != live.settings.codec {
             self.encoder = settings
                 .codec
                 .as_ref()
-                .map(|codec| SeaEncoder::new(1, LIVE_SAMPLE_RATE, codec.clone()))
+                .map(|codec| SeaEncoder::new(1, output_rate as u32, codec.clone()))
                 .transpose()?;
         }
-        live.settings = settings;
-        Ok(())
-    }
-
-    pub(super) fn denoise<'frame>(
-        &mut self,
-        frame: &'frame [f32],
-        filtered: &'frame mut [f32; FRAME_SIZE],
-    ) -> &'frame [f32] {
-        if let Some(denoiser) = &mut self.denoiser {
-            denoiser.process_frame(filtered, frame);
-            filtered
-        } else {
-            frame
-        }
-    }
-
-    pub(super) fn encode(&mut self, frame: &[i16; FRAME_SIZE]) -> Result<Bytes, Error> {
-        let pcm;
-        let (tag, payload) = if let Some(encoder) = &mut self.encoder {
-            (SEA_TAG, encoder.encode_chunk(frame)?)
-        } else {
-            pcm = if self.live.is_some() {
-                frame.map(i16::to_le_bytes)
-            } else {
-                frame.map(i16::to_ne_bytes)
-            };
-            (PCM_TAG, pcm.as_flattened())
+        let change = match (&settings.model, &live.settings.model) {
+            (Some(model), Some(previous)) if Arc::ptr_eq(model, previous) => ModelChange::Unchanged,
+            (None, None) => ModelChange::Unchanged,
+            _ => ModelChange::Replace(settings.model.clone()),
         };
-        if self.live.is_none() {
-            return Ok(Bytes::copy_from_slice(payload));
+        live.settings = settings;
+        Ok(change)
+    }
+
+    pub(super) fn encode(&mut self, samples: &[f32], header_size: usize) -> Result<Bytes, Error> {
+        let tagged = self.live.is_some();
+        let offset = header_size + usize::from(tagged);
+        let mut packet = if let Some(encoder) = &mut self.encoder {
+            let mut frame = [0; FRAME_SIZE];
+            f32_to_i16(samples, &mut frame);
+            encoder.encode_packet(&frame, offset)?
+        } else {
+            let mut packet = vec![0; offset + NETWORK_FRAME];
+            let payload = packet[offset..].as_chunks_mut::<2>().0;
+            for (dst, &src) in payload.iter_mut().zip(samples) {
+                let sample = to_i16(src);
+                *dst = if tagged {
+                    sample.to_le_bytes()
+                } else {
+                    sample.to_ne_bytes()
+                };
+            }
+            packet
+        };
+        if tagged {
+            packet[header_size] = if self.encoder.is_some() {
+                SEA_TAG
+            } else {
+                PCM_TAG
+            };
         }
-        let mut encoded = BytesMut::with_capacity(payload.len() + 1);
-        encoded.put_u8(tag);
-        encoded.extend_from_slice(payload);
-        Ok(encoded.freeze())
+        Ok(packet.into())
     }
 }
 
 struct LiveCapture {
-    control: LiveInput,
+    control: Arc<LiveInput>,
     revision: usize,
     settings: LiveInputSettings,
+}
+
+pub(super) enum ModelChange {
+    Unchanged,
+    Replace(Option<Arc<nnnoiseless::RnnModel>>),
 }

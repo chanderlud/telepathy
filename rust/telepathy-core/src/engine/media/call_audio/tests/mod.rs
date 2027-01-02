@@ -7,6 +7,7 @@ use crate::engine::media::AudioControls;
 use crate::engine::media::devices::thread::Limit;
 use crate::engine::session::messages::GoodbyeReason;
 use crate::engine::tests::iroh_pair;
+use crate::engine::video::VideoSessions;
 use crate::overlay::CONNECTED;
 use crate::types::CodecConfig;
 use futures_util::FutureExt;
@@ -114,6 +115,13 @@ async fn the_next_call_behind_a_device_that_hangs(
     (opening, error)
 }
 
+fn direct_session() -> Arc<SessionState> {
+    Arc::new(SessionState::new(VideoSessions::new(
+        String::new(),
+        unbounded_channel().0,
+    )))
+}
+
 /// The next call reuses the overlay and the sequence number, so nothing of this one may
 /// still run once it has stopped.
 #[tokio::test]
@@ -129,7 +137,7 @@ async fn a_stopped_call_has_no_worker_left() {
         .start_call_audio(
             CallId(1),
             &call_state,
-            None,
+            Some(&direct_session()),
             &Arc::default(),
             FrontendEvents::new(Arc::new(|_| Box::pin(async { Ok(()) }))),
         )
@@ -166,7 +174,7 @@ async fn the_peer_hears_the_microphone_in_the_selected_encoding() {
             .start_call_audio(
                 CallId(1),
                 &call_state,
-                None,
+                Some(&direct_session()),
                 &Arc::default(),
                 FrontendEvents::new(Arc::new(|_| Box::pin(async { Ok(()) }))),
             )
@@ -198,7 +206,7 @@ async fn the_peer_hears_the_microphone_in_the_selected_encoding() {
         } else {
             assert_eq!(frame.len(), 2 * FRAME_SIZE);
             let samples = frame.as_chunks::<2>().0.iter();
-            samples.map(|sample| i16::from_ne_bytes(*sample)).collect()
+            samples.map(|sample| i16::from_le_bytes(*sample)).collect()
         };
         // The test microphone repeats a ramp from -0.25 to 0.25.
         let peak = samples.iter().max().unwrap();

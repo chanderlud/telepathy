@@ -111,7 +111,7 @@ impl DeviceThread {
                 _ = done.send(catch_unwind(AssertUnwindSafe(call)));
             }),
             device: Some(device),
-            unawaited,
+            unawaited: Some(unawaited),
         };
         if !self.enqueue(job) {
             return Err(Failure::NoThread);
@@ -143,7 +143,7 @@ impl DeviceThread {
         _ = self.enqueue(Job {
             call: Box::new(job),
             device: Some(device),
-            unawaited: CancellationToken::new(),
+            unawaited: None,
         });
     }
 
@@ -155,7 +155,7 @@ impl DeviceThread {
         let closing = self.enqueue(Job {
             call: Box::new(move || drop(close)),
             device: None,
-            unawaited: CancellationToken::new(),
+            unawaited: None,
         });
         if closing {
             // A device switch runs on the settings task, which may hear this
@@ -164,7 +164,7 @@ impl DeviceThread {
                 .lock()
                 .running
                 .as_ref()
-                .map(|job| job.unawaited.clone());
+                .and_then(|job| job.unawaited.clone());
             if let Some(abandoned) = abandoned {
                 tokio::select! {
                     _ = abandoned.cancelled() => {}
@@ -224,7 +224,7 @@ impl DeviceThread {
             };
             // A call that nobody waits for is not made. What it holds is dropped here.
             let made = catch_unwind(AssertUnwindSafe(move || {
-                if !unawaited.is_cancelled() {
+                if !unawaited.is_some_and(|token| token.is_cancelled()) {
                     call();
                 }
             }));
@@ -324,7 +324,7 @@ struct Job {
     /// The device the call is for. The marker of [`DeviceThread::closed`] has none.
     device: Option<AudioStreamDirection>,
     /// Set once nobody waits for the call's result.
-    unawaited: CancellationToken,
+    unawaited: Option<CancellationToken>,
 }
 
 /// The job that the thread makes now.
@@ -332,7 +332,7 @@ struct Job {
 struct Running {
     since: Instant,
     device: Option<AudioStreamDirection>,
-    unawaited: CancellationToken,
+    unawaited: Option<CancellationToken>,
 }
 
 #[cfg(test)]

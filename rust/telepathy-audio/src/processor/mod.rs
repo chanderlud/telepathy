@@ -6,11 +6,9 @@ mod input_effects;
 mod output;
 mod ring_buffer;
 
-pub(crate) use input::process_input;
-pub use input::{InputProcessorState, MINIMUM_SILENCE_LENGTH, input_processor};
-pub(crate) use input_effects::InputEffects;
-pub(crate) use output::{DecodeFrames, process_output};
-pub use output::{OutputProcessorState, output_processor};
+pub use input::{InputProcessorState, MINIMUM_SILENCE_LENGTH, process_input};
+pub use input_effects::InputEffects;
+pub use output::{DecodeFrames, OutputProcessorState, process_output};
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use ring_buffer::RingBufferSender;
 pub(crate) use ring_buffer::ring_frames;

@@ -7,8 +7,16 @@ import 'package:telepathy/core/constants/audio_constants.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/ui/ui.dart';
 
-class AudioCodecSettings extends StatelessWidget {
+class AudioCodecSettings extends StatefulWidget {
   const AudioCodecSettings({super.key});
+
+  @override
+  State<AudioCodecSettings> createState() => _AudioCodecSettingsState();
+}
+
+class _AudioCodecSettingsState extends State<AudioCodecSettings> {
+  int? _effort;
+  double? _bits;
 
   @override
   Widget build(BuildContext context) {
@@ -18,9 +26,10 @@ class AudioCodecSettings extends StatelessWidget {
     final settings = context.watch<NetworkSettingsController>();
     final config = settings.codecConfig;
     final double residualBits =
-        config.residualBits.clamp(minResidualBits, maxResidualBits);
+        _bits ?? config.residualBits.clamp(minResidualBits, maxResidualBits);
     final String residualBitsLabel = residualBits.toStringAsFixed(1);
-    final int vbrEffort = config.vbrEffort.clamp(0, maxVbrEffort).toInt();
+    final int vbrEffort =
+        _effort ?? config.vbrEffort.clamp(0, maxVbrEffort).toInt();
 
     void update({
       bool? enabled,
@@ -89,7 +98,13 @@ class AudioCodecSettings extends StatelessWidget {
                 value: vbrEffort.toDouble(),
                 label: vbrEffortLabel,
                 semanticLabel: 'VBR Effort',
-                onChanged: (value) => update(vbrEffort: value.round()),
+                onChanged: (value) => setState(() => _effort = value.round()),
+                onChangeEnd: (_) {
+                  final effort = _effort;
+                  if (effort == null) return;
+                  setState(() => _effort = null);
+                  if (effort != config.vbrEffort) update(vbrEffort: effort);
+                },
               ),
           ],
           SizedBox(height: theme.space.lg),
@@ -104,7 +119,16 @@ class AudioCodecSettings extends StatelessWidget {
             value: residualBits,
             label: residualBitsLabel,
             semanticLabel: 'Residual Bits',
-            onChanged: (value) => update(residualBits: value),
+            onChanged: (value) {
+              final bits = (value * 10).round() / 10;
+              if (bits != _bits) setState(() => _bits = bits);
+            },
+            onChangeEnd: (_) {
+              final bits = _bits;
+              if (bits == null) return;
+              setState(() => _bits = null);
+              if (bits != config.residualBits) update(residualBits: bits);
+            },
           ),
         ],
       ],

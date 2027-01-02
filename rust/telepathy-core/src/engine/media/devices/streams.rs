@@ -1,4 +1,3 @@
-use super::capture::STANDARD_SAMPLE_RATE;
 use super::live_queue::{InputRoute, KanalSink, KanalSource, OutputRoute, live_queue_frames};
 use super::stream_reporter::{Staging, StreamReporter, StreamRetirement};
 use super::thread::DeviceStream;
@@ -8,6 +7,7 @@ use super::{ANSWER_LIMIT, AudioDevices, device_failure};
 use crate::engine::Result;
 use crate::engine::call::slot::CallId;
 use crate::engine::error::{AudioStreamDirection, AudioStreamError};
+use crate::engine::media::connections::HEADER_SIZE;
 use crate::engine::media::{Encoding, StatisticsCollectorState};
 use atomic_float::AtomicF32;
 use bytes::Bytes;
@@ -50,6 +50,8 @@ impl Reporting {
 pub(super) struct Input {
     reporting: Reporting,
     processing: Arc<LiveInput>,
+    header_size: usize,
+    rate: u32,
     #[cfg(target_family = "wasm")]
     owner: CallId,
 }
@@ -86,11 +88,12 @@ impl<C, S: Send + 'static, Q> Active<C, S, Q> {
         })
     }
 
-    fn replace(&self, (stream, queue): (Stream<S>, Q)) {
+    fn replace(&self, (stream, queue): (Stream<S>, Q)) -> Q {
         let mut current = self.stream.lock().unwrap();
         current.retirement.retire();
-        self.route.send_replace(queue);
+        let old = self.route.send_replace(queue);
         *current = stream;
+        old
     }
 }
 
@@ -121,6 +124,7 @@ impl<H: AudioHost + Clone + Send + 'static> AudioDevices<H> {
         &self,
         owner: CallId,
         encoding: Encoding,
+        rate: u32,
         statistics: &StatisticsCollectorState,
         end_call: &Arc<Notify>,
         errors: UnboundedSender<AudioStreamError>,
@@ -131,6 +135,12 @@ impl<H: AudioHost + Clone + Send + 'static> AudioDevices<H> {
                 errors,
                 end_call: end_call.clone(),
                 statistics: statistics.clone(),
+            },
+            rate,
+            header_size: if matches!(encoding, Encoding::Loopback) {
+                0
+            } else {
+                HEADER_SIZE
             },
             processing: self.controls.begin_input(owner, encoding),
             #[cfg(target_family = "wasm")]
@@ -161,7 +171,7 @@ impl<H: AudioHost + Clone + Send + 'static> AudioDevices<H> {
                     if let Some(input) = current.upgrade() {
                         let replacement = result?;
                         staging.commit()?;
-                        input.replace(replacement);
+                        _ = input.replace(replacement).close();
                     }
                 }
             }
@@ -180,7 +190,7 @@ impl<H: AudioHost + Clone + Send + 'static> AudioDevices<H> {
         kanal::AsyncReceiver<Bytes>,
     )> {
         let audio = &self.controls;
-        let (sender, receiver) = kanal::bounded_async(live_queue_frames(STANDARD_SAMPLE_RATE));
+        let (sender, receiver) = kanal::bounded_async(live_queue_frames(input.rate));
         let device = AudioStreamDirection::Input;
         let reporter = input.reporting.reporter(device, staging);
         let exit_reporter = reporter.clone();
@@ -189,13 +199,14 @@ impl<H: AudioHost + Clone + Send + 'static> AudioDevices<H> {
         let builder = AudioInputBuilder::new()
             .device(device_id)
             .live(&input.processing)
+            .output_sample_rate(input.rate)
             .input_volume_shared(audio.get_input_volume())
             .rms_threshold_shared(audio.get_rms_threshold())
             .muted_shared(&audio.muted)
             .rms_shared(&input.reporting.statistics.input_rms)
             .on_error(move |error| reporter.device_error(&error))
             .on_exit(move |exit| exit_reporter.processor_exit(exit))
-            .sink(KanalSink::new(sender));
+            .sink(KanalSink::new(sender, input.header_size));
 
         #[cfg(target_family = "wasm")]
         let builder = builder.web_audio_wrapper(
@@ -252,9 +263,17 @@ impl<H: AudioHost + Clone + Send + 'static> AudioDevices<H> {
         if *selected == device {
             return Ok(());
         }
-        let outputs = self.routes.outputs.lock().unwrap().clone();
+        let outputs = {
+            let mut outputs = self.routes.outputs.lock().unwrap();
+            outputs.retain(|leg| leg.strong_count() > 0);
+            if outputs.is_empty() {
+                *selected = device;
+                return Ok(());
+            }
+            outputs.clone()
+        };
         let staging = Staging::new();
-        let mut replacements = Vec::new();
+        let mut replacements = Vec::with_capacity(outputs.len());
         for current in outputs {
             let Some((config, closed)) = current
                 .upgrade()
@@ -276,7 +295,7 @@ impl<H: AudioHost + Clone + Send + 'static> AudioDevices<H> {
             .collect();
         staging.commit()?;
         for (output, replacement) in remaining {
-            output.replace(replacement);
+            _ = output.replace(replacement).close();
         }
         *selected = device;
         Ok(())

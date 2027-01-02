@@ -18,7 +18,7 @@ const SAMPLE_RATE: u32 = 48_000;
 
 #[test]
 fn capture_switches_pcm_and_sea_on_the_next_frame() {
-    let capture = LiveInput::default();
+    let capture = Arc::new(LiveInput::default());
     let (_stream, advance, frames) = start_capture(&capture, 4);
 
     let pcm = frames.recv_timeout(TIMEOUT).unwrap();
@@ -56,11 +56,11 @@ fn capture_switches_pcm_and_sea_on_the_next_frame() {
 
 #[test]
 fn capture_can_enable_replace_and_disable_the_denoiser() {
-    let capture = LiveInput::default();
+    let capture = Arc::new(LiveInput::default());
     let (_stream, advance, frames) = start_capture(&capture, 10);
 
     let raw = frames.recv_timeout(TIMEOUT).unwrap();
-    capture.set_denoise(Some(RnnModel::default()));
+    capture.set_denoise(Some(Arc::new(RnnModel::default())));
     advance.send(()).unwrap();
     let first_filtered = frames.recv_timeout(TIMEOUT).unwrap();
     assert_ne!(first_filtered, raw);
@@ -72,7 +72,7 @@ fn capture_can_enable_replace_and_disable_the_denoiser() {
     }
     assert_ne!(settled, first_filtered);
 
-    capture.set_denoise(Some(RnnModel::default()));
+    capture.set_denoise(Some(Arc::new(RnnModel::default())));
     advance.send(()).unwrap();
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), first_filtered);
 
@@ -80,6 +80,48 @@ fn capture_can_enable_replace_and_disable_the_denoiser() {
     advance.send(()).unwrap();
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), raw);
     advance.send(()).unwrap();
+}
+
+#[test]
+fn noise_suppression_preserves_the_negotiated_frame_rate() {
+    for rate in [16_000, 24_000, 44_100, 96_000] {
+        let capture = Arc::new(LiveInput::default());
+        capture.set_denoise(Some(Arc::new(RnnModel::default())));
+        let input = (0..SAMPLE_RATE * 2)
+            .map(|i| (std::f32::consts::TAU * i as f32 / 80.0).sin() * 0.25)
+            .collect();
+        let host = MockAudioHost::new(
+            PatternAudioInput::new(input),
+            SAMPLE_RATE,
+            MockAudioOutput,
+            rate,
+        );
+        let (sent, frames) = mpsc::channel();
+        let (finished, exit) = mpsc::channel();
+        let _stream = AudioInputBuilder::new()
+            .live(&capture)
+            .output_sample_rate(rate)
+            .callback(move |frame| sent.send(frame).unwrap())
+            .on_exit(move |result| finished.send(result).unwrap())
+            .build(&host)
+            .unwrap();
+        assert_eq!(
+            exit.recv_timeout(TIMEOUT).unwrap().unwrap(),
+            ProcessorEnd::DeviceEnded
+        );
+        let frames: Vec<_> = frames.try_iter().collect();
+        assert_eq!(frames.len(), rate as usize * 2 / FRAME_SIZE, "{rate} Hz");
+        assert!(
+            frames
+                .iter()
+                .all(|frame| frame.len() == 1 + 2 * FRAME_SIZE && frame[0] == 0)
+        );
+        assert!(
+            frames
+                .iter()
+                .any(|frame| frame[1..].iter().any(|byte| *byte != 0))
+        );
+    }
 }
 
 #[test]
@@ -150,7 +192,7 @@ fn tagged_playback_accepts_mixed_frames_and_counts_malformed_frames_as_loss() {
 }
 
 fn start_capture(
-    control: &LiveInput,
+    control: &Arc<LiveInput>,
     frame_count: usize,
 ) -> (AudioInputHandle<()>, Sender<()>, Receiver<Bytes>) {
     let tone: Vec<f32> = (0..FRAME_SIZE)

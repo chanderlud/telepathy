@@ -12,7 +12,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use telepathy_audio::FRAME_SIZE;
-use telepathy_audio::processor::{OutputProcessorState, output_processor};
+use telepathy_audio::processor::{DecodeFrames, OutputProcessorState, process_output};
 use telepathy_audio::sea::codec::file::SeaFileHeader;
 use telepathy_audio::sea::decoder::SeaDecoder;
 use telepathy_audio::sea::encoder::{EncoderSettings, SeaEncoder};
@@ -28,13 +28,13 @@ fn play_and_count_loss(frames: Vec<Bytes>, decoder: Option<SeaDecoder>) -> (Vec<
     );
     let (output, recorded) = RecordingAudioOutput::new();
 
-    output_processor(
+    process_output(
         &QueueSource::new(frames),
         output,
         TEST_SAMPLE_RATE,
         TEST_SAMPLE_RATE,
         state,
-        decoder,
+        decoder.map_or_else(DecodeFrames::default, DecodeFrames::sea),
     )
     .expect("a malformed frame must not end the output processor");
 
@@ -98,13 +98,13 @@ fn output_processor_ignores_malformed_raw_frame() {
     let source = QueueSource::new(vec![Bytes::from_static(&[1, 2, 3])]);
     let (output, recorded) = RecordingAudioOutput::new();
 
-    output_processor(
+    process_output(
         &source,
         output,
         TEST_SAMPLE_RATE,
         TEST_SAMPLE_RATE,
         OutputProcessorState::default(),
-        None,
+        DecodeFrames::default(),
     )
     .unwrap();
 
@@ -115,13 +115,13 @@ fn output_processor_ignores_malformed_raw_frame() {
 fn output_processor_source_failures_propagate() {
     let (output, _recorded) = RecordingAudioOutput::new();
 
-    let err = output_processor(
+    let err = process_output(
         &FailingSource,
         output,
         TEST_SAMPLE_RATE,
         TEST_SAMPLE_RATE,
         OutputProcessorState::default(),
-        None,
+        DecodeFrames::default(),
     )
     .unwrap_err();
 
@@ -136,13 +136,13 @@ fn output_processor_source_failures_propagate() {
 fn output_processor_sink_failures_propagate() {
     let source = QueueSource::new(vec![raw_frame_with_start(0)]);
 
-    let err = output_processor(
+    let err = process_output(
         &source,
         FailingAudioOutput,
         TEST_SAMPLE_RATE,
         TEST_SAMPLE_RATE,
         OutputProcessorState::default(),
-        None,
+        DecodeFrames::default(),
     )
     .unwrap_err();
 
@@ -169,13 +169,13 @@ fn output_processor_counts_dropped_samples_when_full() {
     let loss_sender = Arc::new(AtomicUsize::new(0));
     let state = make_output_state(&output_volume, rms_sender, &deafened, loss_sender.clone());
 
-    output_processor(
+    process_output(
         &source,
         output,
         TEST_SAMPLE_RATE,
         TEST_SAMPLE_RATE,
         state,
-        None,
+        DecodeFrames::default(),
     )
     .unwrap();
 
@@ -191,13 +191,13 @@ fn output_processor_skips_write_samples_when_always_full() {
     );
     let (output, recorded) = RecordingFullOutput::new();
 
-    output_processor(
+    process_output(
         &source,
         output,
         TEST_SAMPLE_RATE,
         TEST_SAMPLE_RATE,
         OutputProcessorState::default(),
-        None,
+        DecodeFrames::default(),
     )
     .unwrap();
 
@@ -224,13 +224,13 @@ fn output_processor_partial_full_window_counts_only_dropped() {
     let loss_sender = Arc::new(AtomicUsize::new(0));
     let state = make_output_state(&output_volume, rms_sender, &deafened, loss_sender.clone());
 
-    output_processor(
+    process_output(
         &source,
         output,
         TEST_SAMPLE_RATE,
         TEST_SAMPLE_RATE,
         state,
-        None,
+        DecodeFrames::default(),
     )
     .unwrap();
 
@@ -257,13 +257,13 @@ fn output_processor_records_partial_write_loss() {
     let loss_sender = Arc::new(AtomicUsize::new(0));
     let state = make_output_state(&output_volume, rms_sender, &deafened, loss_sender.clone());
 
-    output_processor(
+    process_output(
         &source,
         output,
         TEST_SAMPLE_RATE,
         TEST_SAMPLE_RATE,
         state,
-        None,
+        DecodeFrames::default(),
     )
     .unwrap();
 

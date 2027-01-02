@@ -36,17 +36,23 @@ impl InputRoute {
 
 pub(super) struct KanalSink {
     sender: kanal::Sender<Bytes>,
+    header_size: usize,
 }
 
 impl KanalSink {
-    pub(super) fn new(sender: kanal::AsyncSender<Bytes>) -> Self {
+    pub(super) fn new(sender: kanal::AsyncSender<Bytes>, header_size: usize) -> Self {
         Self {
             sender: sender.to_sync(),
+            header_size,
         }
     }
 }
 
 impl AudioDataSink for KanalSink {
+    fn header_size(&self) -> usize {
+        self.header_size
+    }
+
     fn send(&self, data: Bytes) -> std::result::Result<(), ClosedOrFailed> {
         // The frame is dropped when the queue is full. Waiting would stall the device.
         self.sender

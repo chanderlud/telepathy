@@ -86,6 +86,14 @@ async fn a_stalled_speaker_holds_at_most_a_second_of_audio() {
         }
 
         assert_eq!(sender.borrow().len(), frames, "at {sample_rate} Hz");
+        let old = sender.borrow().clone();
+        devices
+            .switch_output(Some("mock".to_owned()))
+            .await
+            .unwrap();
+        assert!(old.is_closed());
+        assert!(old.is_empty());
+        assert!(send());
         drop(release);
     }
 }
@@ -94,7 +102,7 @@ async fn a_stalled_speaker_holds_at_most_a_second_of_audio() {
 fn a_microphone_nobody_reads_drops_new_frames_and_keeps_running() {
     let limit = live_queue_frames(48_000);
     let (sender, receiver) = kanal::bounded_async(limit);
-    let sink = KanalSink::new(sender);
+    let sink = KanalSink::new(sender, 0);
     for frame in 0..=limit {
         let frame = Bytes::from(frame.to_be_bytes().to_vec());
         assert!(sink.send(frame).is_ok(), "a full queue is not an error");
@@ -153,6 +161,7 @@ async fn a_stream_that_fails_when_nobody_reads_errors_ends_the_call() {
         .setup_input(
             CallId(1),
             crate::engine::media::Encoding::Loopback,
+            48_000,
             &StatisticsCollectorState::new(None),
             &end_call,
             errors,

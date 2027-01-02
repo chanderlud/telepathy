@@ -8,21 +8,23 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(target_family = "wasm")]
 use wasm_sync::Mutex;
 
-pub(crate) const LIVE_SAMPLE_RATE: u32 = 48_000;
+pub(crate) const DENOISE_SAMPLE_RATE: u32 = 48_000;
 
 /// Shares noise suppression and encoder settings with running input streams.
 /// The default sends PCM without noise suppression.
-#[derive(Clone, Default)]
-pub struct LiveInput(Arc<SharedSettings>);
+#[derive(Default)]
+pub struct LiveInput {
+    revision: AtomicUsize,
+    settings: Mutex<LiveInputSettings>,
+}
 
 impl LiveInput {
     /// Uses the given model for noise suppression, or disables suppression with `None`.
-    pub fn set_denoise(&self, model: Option<RnnModel>) {
-        let model = model.map(Arc::new);
-        let mut settings = self.0.settings.lock().unwrap();
+    pub fn set_denoise(&self, model: Option<Arc<RnnModel>>) {
+        let mut settings = self.settings.lock().unwrap();
         if model.is_some() || settings.model.is_some() {
             settings.model = model;
-            self.0.revision.fetch_add(1, Ordering::Release);
+            self.revision.fetch_add(1, Ordering::Release);
         }
     }
 
@@ -38,28 +40,22 @@ impl LiveInput {
                 ..Default::default()
             }
         });
-        let mut settings = self.0.settings.lock().unwrap();
+        let mut settings = self.settings.lock().unwrap();
         if settings.codec != codec {
             settings.codec = codec;
-            self.0.revision.fetch_add(1, Ordering::Release);
+            self.revision.fetch_add(1, Ordering::Release);
         }
     }
 
     pub(crate) fn read_changed(&self, revision: &mut usize) -> Option<LiveInputSettings> {
-        if self.0.revision.load(Ordering::Acquire) == *revision {
+        if self.revision.load(Ordering::Acquire) == *revision {
             return None;
         }
 
-        let settings = self.0.settings.lock().unwrap();
-        *revision = self.0.revision.load(Ordering::Relaxed);
+        let settings = self.settings.lock().unwrap();
+        *revision = self.revision.load(Ordering::Relaxed);
         Some(settings.clone())
     }
-}
-
-#[derive(Default)]
-struct SharedSettings {
-    revision: AtomicUsize,
-    settings: Mutex<LiveInputSettings>,
 }
 
 #[derive(Clone, Default)]

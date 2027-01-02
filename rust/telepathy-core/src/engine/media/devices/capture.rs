@@ -8,7 +8,6 @@ use crate::engine::error::AudioStreamDirection;
 use crate::engine::media::{CapturePlan, CodecOptions};
 use crate::engine::session::messages::AudioHeader;
 use std::sync::Arc;
-#[cfg(not(target_family = "wasm"))]
 use std::sync::atomic::Ordering::Relaxed;
 use telepathy_audio::devices::AudioHost;
 
@@ -16,8 +15,7 @@ use telepathy_audio::devices::AudioHost;
 /// direct calls.
 const ROOM_CODEC: CodecOptions = (true, true, 5_f32);
 
-/// Keeping the wire rate at the denoiser rate lets it switch on any frame.
-pub(super) const STANDARD_SAMPLE_RATE: u32 = 48_000;
+const STANDARD_SAMPLE_RATE: u32 = 48_000;
 
 impl<H: AudioHost + Clone + Send + 'static> AudioDevices<H> {
     /// Reads the microphone settings for a direct call or audio test.
@@ -46,24 +44,33 @@ impl<H: AudioHost + Clone + Send + 'static> AudioDevices<H> {
         // The web build opens the microphone here, except for an outgoing start, which
         // has installed it already.
         #[cfg(target_family = "wasm")]
-        self.ensure_web_input(owner).await?;
+        let device_rate = self.ensure_web_input(owner).await?;
 
-        // Check the selected microphone before ringing, even though its native rate
-        // no longer decides the wire format.
-        #[cfg(not(target_family = "wasm"))]
-        if !self.controls.denoise.load(Relaxed) {
-            let selected = self.controls.input_device.lock().await;
-            let (host, device) = (self.host.clone(), selected.clone());
-            self.thread
-                .run(AudioStreamDirection::Input, ANSWER_LIMIT, move || {
-                    host.input_sample_rate(device.as_deref())
-                })
-                .await
-                .map_err(device_failure)??;
-        }
+        // Keep this rate for the entire call. Changing the packet duration
+        // would also change the playout deadlines of frames already in flight.
+        let sample_rate = if self.controls.denoise.load(Relaxed) {
+            STANDARD_SAMPLE_RATE
+        } else {
+            #[cfg(not(target_family = "wasm"))]
+            let device_rate = {
+                let selected = self.controls.input_device.lock().await;
+                let (host, device) = (self.host.clone(), selected.clone());
+                self.thread
+                    .run(AudioStreamDirection::Input, ANSWER_LIMIT, move || {
+                        host.input_sample_rate(device.as_deref())
+                    })
+                    .await
+                    .map_err(device_failure)??
+            };
+            if AudioHeader::accepts_sample_rate(device_rate) {
+                device_rate
+            } else {
+                STANDARD_SAMPLE_RATE
+            }
+        };
 
         Ok(Arc::new(CapturePlan::new(AudioHeader {
-            sample_rate: STANDARD_SAMPLE_RATE,
+            sample_rate,
             codec_enabled,
             vbr,
             residual_bits: residual_bits as f64,

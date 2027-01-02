@@ -17,6 +17,12 @@ use bytes::Bytes;
 /// }
 /// ```
 pub trait AudioDataSink: Send + 'static {
+    /// Number of zero bytes to reserve before each frame for a transport header.
+    /// The processor reads this once when the stream starts.
+    fn header_size(&self) -> usize {
+        0
+    }
+
     /// Takes one frame. Samples are dropped if this blocks for longer than the capture
     /// buffer lasts, which is at least 200 ms.
     fn send(&self, data: Bytes) -> Result<(), ClosedOrFailed>;

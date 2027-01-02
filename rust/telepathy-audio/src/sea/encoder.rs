@@ -125,17 +125,21 @@ impl SeaEncoder {
         frame: [i16; FRAME_SIZE],
         buffer: &mut BytesMut,
     ) -> Result<(), SeaError> {
-        let chunk = self.encode_chunk(&frame)?;
+        self.file.make_chunk(&frame, &mut self.chunk_data)?;
         buffer.clear();
-        buffer.extend_from_slice(chunk);
+        buffer.extend_from_slice(&self.chunk_data);
         Ok(())
     }
 
-    pub(crate) fn encode_chunk(&mut self, frame: &[i16; FRAME_SIZE]) -> Result<&[u8], SeaError> {
-        self.chunk_data.clear();
-        self.file.make_chunk(frame, &mut self.chunk_data)?;
-        assert_eq!(self.chunk_data.len(), self.file.header.chunk_size as usize);
-        Ok(&self.chunk_data)
+    pub(crate) fn encode_packet(
+        &mut self,
+        frame: &[i16; FRAME_SIZE],
+        header_size: usize,
+    ) -> Result<Vec<u8>, SeaError> {
+        let mut packet = Vec::new();
+        self.file
+            .make_chunk_with_header(frame, header_size, &mut packet)?;
+        Ok(packet)
     }
 
     /// The size of every encoded frame in bytes, or 0 before the first one.

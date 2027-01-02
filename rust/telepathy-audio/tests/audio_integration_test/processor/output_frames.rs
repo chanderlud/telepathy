@@ -14,7 +14,7 @@ use std::thread;
 use telepathy_audio::FRAME_SIZE;
 use telepathy_audio::adapters::MpscSource;
 use telepathy_audio::io::{AudioDataSource, ClosedOrFailed};
-use telepathy_audio::processor::{OutputProcessorState, output_processor};
+use telepathy_audio::processor::{DecodeFrames, OutputProcessorState, process_output};
 use telepathy_audio::sea::codec::file::SeaFileHeader;
 use telepathy_audio::sea::decoder::SeaDecoder;
 use telepathy_audio::sea::encoder::{EncoderSettings, SeaEncoder};
@@ -67,13 +67,13 @@ fn output_processor_decodes_frames_with_sea() {
     let source = QueueSource::new(encoded_frames);
     let (output, recorded) = RecordingAudioOutput::new();
 
-    output_processor(
+    process_output(
         &source,
         output,
         TEST_SAMPLE_RATE,
         TEST_SAMPLE_RATE,
         OutputProcessorState::default(),
-        Some(decoder),
+        DecodeFrames::sea(decoder),
     )
     .unwrap();
 
@@ -99,13 +99,13 @@ fn output_processor_applies_each_volume_change_to_the_next_frame() {
     );
     let (output, recorded) = RecordingAudioOutput::new();
 
-    output_processor(
+    process_output(
         &source,
         output,
         TEST_SAMPLE_RATE,
         TEST_SAMPLE_RATE,
         state,
-        None,
+        DecodeFrames::default(),
     )
     .unwrap();
 
@@ -129,13 +129,13 @@ fn output_processor_raw_frame_writes_exact_sample_values() {
     let source = QueueSource::new(vec![raw_frame_from_i16(&frame_samples)]);
     let (output, recorded) = RecordingAudioOutput::new();
 
-    output_processor(
+    process_output(
         &source,
         output,
         TEST_SAMPLE_RATE,
         TEST_SAMPLE_RATE,
         OutputProcessorState::default(),
-        None,
+        DecodeFrames::default(),
     )
     .unwrap();
 
@@ -154,7 +154,15 @@ fn output_processor_resampling_delivers_all_frames() {
     let input_rate = TEST_SAMPLE_RATE;
     let output_rate = 44_100;
 
-    output_processor(&source, output, input_rate, output_rate, state, None).unwrap();
+    process_output(
+        &source,
+        output,
+        input_rate,
+        output_rate,
+        state,
+        DecodeFrames::default(),
+    )
+    .unwrap();
 
     let samples = flatten_recorded(&recorded);
     let expected_samples = TEST_FRAMES * FRAME_SIZE * output_rate / input_rate;
@@ -185,13 +193,13 @@ fn output_processor_resampling_48k_to_96k() {
     let source = QueueSource::new(frames);
     let (output, recorded) = RecordingAudioOutput::new();
 
-    output_processor(
+    process_output(
         &source,
         output,
         48_000,
         96_000,
         OutputProcessorState::default(),
-        None,
+        DecodeFrames::default(),
     )
     .unwrap();
 
@@ -207,13 +215,13 @@ fn output_processor_resampling_48k_to_8k() {
     let source = QueueSource::new(frames);
     let (output, recorded) = RecordingAudioOutput::new();
 
-    output_processor(
+    process_output(
         &source,
         output,
         48_000,
         8_000,
         OutputProcessorState::default(),
-        None,
+        DecodeFrames::default(),
     )
     .unwrap();
 
@@ -240,13 +248,13 @@ fn output_processor_deafened_writes_no_samples() {
     drop(input_tx);
 
     let handle = thread::spawn(move || {
-        output_processor(
+        process_output(
             &MpscSource::new(input_rx),
             output,
             TEST_SAMPLE_RATE,
             TEST_SAMPLE_RATE,
             state,
-            None,
+            DecodeFrames::default(),
         )
     });
 

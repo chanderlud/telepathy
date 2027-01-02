@@ -33,8 +33,12 @@ pub fn scale_to_i16_range(floats: &mut [f32], scale: f32) {
 /// `as i16`, but going through i32 lets compilers vectorize the loop.
 pub fn f32_to_i16(floats: &[f32], output: &mut [i16]) {
     for (out, &sample) in output.iter_mut().zip(floats) {
-        *out = (sample as i32).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        *out = to_i16(sample);
     }
+}
+
+pub(crate) fn to_i16(sample: f32) -> i16 {
+    (sample as i32).clamp(i16::MIN as i32, i16::MAX as i32) as i16
 }
 
 /// Calculates the RMS (Root Mean Square) of the frame, which is zero for an
