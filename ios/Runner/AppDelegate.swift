@@ -38,6 +38,14 @@ import UIKit
       }
       callActivity = activity
       registrar.addSceneDelegate(activity)
+      CallControlIntent.handle = { [weak activity] id, action in
+        guard let generation = activity?.generation(for: id) else { return }
+        await withCheckedContinuation { finished in
+          channel.invokeMethod(action.rawValue, arguments: generation) { _ in
+            finished.resume()
+          }
+        }
+      }
       channel.setMethodCallHandler { [weak interruptions, weak activity] call, result in
         if call.method == "activity" {
           activity?.publish(call.arguments)

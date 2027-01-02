@@ -60,7 +60,7 @@ class RunnerTests: XCTestCase {
     func publish(_ calls: CallActivity, _ generation: Int64, muted: Bool) {
       calls.publish([
         "generation": generation, "name": "Café", "room": true, "startedAt": startedAt,
-        "muted": muted, "reconnecting": false, "waiting": false,
+        "muted": muted, "deafened": false, "reconnecting": false, "waiting": false,
       ])
     }
 
@@ -68,6 +68,7 @@ class RunnerTests: XCTestCase {
     calls.start(1)
     publish(calls, 1, muted: false)
     let first = try XCTUnwrap(LiveCall.activities.first)
+    XCTAssertEqual(calls.generation(for: first.id), 1)
     XCTAssertEqual(first.content.state.name, "Café")
     XCTAssertEqual(first.attributes.startedAt.timeIntervalSince1970,
       Double(startedAt) / 1000, accuracy: 0.001)
@@ -87,7 +88,11 @@ class RunnerTests: XCTestCase {
     await fulfillment(of: [replaced], timeout: 5)
     XCTAssertEqual(LiveCall.activities.first?.content.state.muted, false)
 
+    let second = try XCTUnwrap(LiveCall.activities.first)
+    XCTAssertNil(relaunched.generation(for: first.id))
+    XCTAssertEqual(relaunched.generation(for: second.id), 2)
     relaunched.stop(2)
+    XCTAssertNil(relaunched.generation(for: second.id))
     let ended = expectation(for: NSPredicate { _, _ in
       LiveCall.activities.isEmpty
     }, evaluatedWith: nil)

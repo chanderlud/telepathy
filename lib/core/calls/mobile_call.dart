@@ -21,6 +21,7 @@ class MobileCall {
     String name,
     bool room,
     bool muted,
+    bool deafened,
     bool reconnecting,
     bool waiting
   })? _activity;
@@ -39,7 +40,10 @@ class MobileCall {
 
   /// Returns whether the system now runs the call. It is false when the call
   /// was stopped while the system was still starting it.
-  Future<bool> start(Future<void> Function() hangUp) async {
+  Future<bool> start(
+    Future<void> Function() hangUp, {
+    Future<void> Function(bool muted)? setMuted,
+  }) async {
     if (kIsWeb ||
         (defaultTargetPlatform != TargetPlatform.android &&
             defaultTargetPlatform != TargetPlatform.iOS)) {
@@ -53,11 +57,18 @@ class MobileCall {
     final stopped = _startStopped = Completer<void>();
     _listener = AppLifecycleListener(onDetach: hangUp);
     _channel.setMethodCallHandler((call) async {
-      if (call.arguments != generation || _generation != generation) return;
-      if (call.method == 'hangUp') {
-        await hangUp();
-      } else if (call.method == 'showCall' && _activity != null) {
-        onShowCall?.call();
+      if (call.arguments is! int ||
+          call.arguments != generation ||
+          _generation != generation) {
+        return;
+      }
+      switch (call.method) {
+        case 'hangUp':
+          await hangUp();
+        case 'showCall' when _activity != null:
+          onShowCall?.call();
+        case 'mute' || 'unmute' when _activity != null:
+          await setMuted?.call(call.method == 'mute');
       }
     });
     try {
@@ -85,6 +96,7 @@ class MobileCall {
     required String name,
     required bool room,
     required bool muted,
+    required bool deafened,
     required bool reconnecting,
     required bool waiting,
   }) {
@@ -93,6 +105,7 @@ class MobileCall {
       name: name,
       room: room,
       muted: muted,
+      deafened: deafened,
       reconnecting: reconnecting,
       waiting: waiting,
     );
@@ -106,6 +119,7 @@ class MobileCall {
       'room': room,
       'startedAt': startedAt,
       'muted': muted,
+      'deafened': deafened,
       'reconnecting': reconnecting,
       'waiting': waiting,
     }));

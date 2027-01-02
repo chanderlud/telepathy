@@ -159,6 +159,7 @@ void main() {
       'room': false,
       'startedAt': startedAt,
       'muted': false,
+      'deafened': false,
       'reconnecting': false,
       'waiting': false,
     });
@@ -211,6 +212,7 @@ void main() {
       'room': true,
       'startedAt': isA<int>(),
       'muted': false,
+      'deafened': false,
       'reconnecting': false,
       'waiting': true,
     });
@@ -235,6 +237,88 @@ void main() {
     await tester.pump();
     expect(mobile.calls.last, isMethodCall('stop', arguments: generation));
     expect(state.callLifecycle, CallLifecycle.idle);
+    await tester.pump(const Duration(seconds: 1));
+  }, variant: ios);
+
+  testWidgets('the iOS activity applies mute and unmute once per change',
+      (WidgetTester tester) async {
+    await open(tester);
+    await ring(tester, 7);
+    await press(tester, 'Accept');
+    final generation = mobile.calls.single.arguments as int;
+    await deliver(tester, call(7, const CallState.connected()));
+    final active = activityUpdates().single;
+    final cues = <String>[];
+    stubRootBundle((key) {
+      cues.add(key);
+      return emptyAsset(key);
+    });
+    final played = player.playCalls;
+
+    await mobile.setMuted(generation, true);
+    expect(state.isMuted, isTrue);
+    expect(activityUpdates(), [
+      active,
+      {...active, 'muted': true}
+    ]);
+    await mobile.setMuted(generation, true);
+    expect(telepathy.mutedValues, [true]);
+    expect(player.playCalls, played + 1);
+    expect(activityUpdates(), hasLength(2));
+
+    await mobile.setMuted(generation, false);
+    await mobile.setMuted(generation, false);
+    expect(state.isMuted, isFalse);
+    expect(telepathy.mutedValues, [true, false]);
+    expect(activityUpdates(), [
+      active,
+      {...active, 'muted': true},
+      active
+    ]);
+    expect(player.playCalls, played + 2);
+    expect(cues, ['assets/sounds/mute.sea', 'assets/sounds/unmute.sea']);
+
+    await mobile.setMuted(generation, true);
+    state.deafen();
+    final deafened = {...active, 'muted': true, 'deafened': true};
+    expect(activityUpdates().last, deafened);
+    final updates = activityUpdates().length;
+    await mobile.setMuted(generation, false);
+    expect(state.isMuted, isTrue);
+    expect(telepathy.mutedValues, [true, false, true]);
+    expect(player.playCalls, played + 3);
+    expect(activityUpdates(), hasLength(updates));
+
+    state.deafen();
+    expect(activityUpdates().last, active);
+  }, variant: ios);
+
+  testWidgets('stale and ending iOS activities cannot change the microphone',
+      (WidgetTester tester) async {
+    await open(tester);
+    await ring(tester, 7);
+    await press(tester, 'Accept');
+    final old = mobile.calls.single.arguments as int;
+    await deliver(tester, call(7, const CallState.connected()));
+    await deliver(tester, call(7, const CallState.callEnded('', true)));
+
+    await ring(tester, 8);
+    await press(tester, 'Accept');
+    final current = mobile.calls.last.arguments as int;
+    await deliver(tester, call(8, const CallState.connected()));
+    final updates = activityUpdates();
+    final played = player.playCalls;
+    await mobile.setMuted(old, true);
+    expect(state.isMuted, isFalse);
+
+    expect(state.beginCallEnding(), isTrue);
+    await mobile.setMuted(current, true);
+    expect(state.isMuted, isFalse);
+    expect(telepathy.mutedValues, isEmpty);
+    expect(player.playCalls, played);
+    expect(activityUpdates(), updates);
+
+    state.endOfCall();
     await tester.pump(const Duration(seconds: 1));
   }, variant: ios);
 

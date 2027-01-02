@@ -430,18 +430,18 @@ class StateController extends ChangeNotifier {
         _callLifecycle != CallLifecycle.active) {
       return;
     }
-    final room = _activeRoom;
     final contact = _activeContact;
-    final name = room?.nickname ?? contact?.nickname();
+    final name = _activeRoom?.nickname ?? contact?.nickname();
     if (name == null) return;
     final session = contact == null ? null : sessionStatus(contact);
     mobileCall.publishActivity(
       name: name,
-      room: room != null,
+      room: _activeRoom != null,
       muted: _muted,
+      deafened: _deafened,
       reconnecting: session is SessionStatus_Connecting ||
           session is SessionStatus_Inactive,
-      waiting: room != null && _roomWaiting,
+      waiting: _activeRoom != null && _roomWaiting,
     );
   }
 
