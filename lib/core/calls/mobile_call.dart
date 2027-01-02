@@ -17,13 +17,33 @@ class MobileCall {
   static int _nextGeneration = 0;
   int? _generation;
   AppLifecycleListener? _listener;
+  ({
+    String name,
+    bool room,
+    bool muted,
+    bool deafened,
+    bool reconnecting,
+    bool waiting
+  })? _activity;
+  int? _activityStartedAt;
+
+  VoidCallback? onShowCall;
+
+  bool get canPublishActivity =>
+      !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.iOS &&
+      _generation != null &&
+      _startStopped == null;
 
   /// Set while [start] waits for the system, and completed by [stop].
   Completer<void>? _startStopped;
 
   /// Returns whether the system now runs the call. It is false when the call
   /// was stopped while the system was still starting it.
-  Future<bool> start(Future<void> Function() hangUp) async {
+  Future<bool> start(
+    Future<void> Function() hangUp, {
+    Future<void> Function(bool muted)? setMuted,
+  }) async {
     if (kIsWeb ||
         (defaultTargetPlatform != TargetPlatform.android &&
             defaultTargetPlatform != TargetPlatform.iOS)) {
@@ -37,8 +57,18 @@ class MobileCall {
     final stopped = _startStopped = Completer<void>();
     _listener = AppLifecycleListener(onDetach: hangUp);
     _channel.setMethodCallHandler((call) async {
-      if (call.method == 'hangUp' && call.arguments == _generation) {
-        await hangUp();
+      if (call.arguments is! int ||
+          call.arguments != generation ||
+          _generation != generation) {
+        return;
+      }
+      switch (call.method) {
+        case 'hangUp':
+          await hangUp();
+        case 'showCall' when _activity != null:
+          onShowCall?.call();
+        case 'mute' || 'unmute' when _activity != null:
+          await setMuted?.call(call.method == 'mute');
       }
     });
     try {
@@ -62,6 +92,49 @@ class MobileCall {
     return true;
   }
 
+  void publishActivity({
+    required String name,
+    required bool room,
+    required bool muted,
+    required bool deafened,
+    required bool reconnecting,
+    required bool waiting,
+  }) {
+    if (!canPublishActivity) return;
+    final activity = (
+      name: name,
+      room: room,
+      muted: muted,
+      deafened: deafened,
+      reconnecting: reconnecting,
+      waiting: waiting,
+    );
+    if (_activity == activity) return;
+    _activity = activity;
+    final startedAt =
+        _activityStartedAt ??= DateTime.now().millisecondsSinceEpoch;
+    unawaited(_publishActivity({
+      'generation': _generation,
+      'name': name,
+      'room': room,
+      'startedAt': startedAt,
+      'muted': muted,
+      'deafened': deafened,
+      'reconnecting': reconnecting,
+      'waiting': waiting,
+    }));
+  }
+
+  Future<void> _publishActivity(Map<String, Object?> update) async {
+    try {
+      await _channel.invokeMethod<void>('activity', update);
+    } on MissingPluginException {
+      // Live Activities are optional.
+    } on PlatformException catch (error) {
+      DebugConsole.warn('Could not update call Live Activity: ${error.code}');
+    }
+  }
+
   /// Stops a call that the system is still starting. One that runs stays
   /// until [stop].
   void cancelStart() {
@@ -72,6 +145,8 @@ class MobileCall {
     final generation = _generation;
     if (generation == null) return;
     _generation = null;
+    _activity = null;
+    _activityStartedAt = null;
     _startStopped?.complete();
     _startStopped = null;
     _listener?.dispose();

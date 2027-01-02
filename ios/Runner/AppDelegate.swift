@@ -8,6 +8,7 @@ import UIKit
   QLPreviewControllerDataSource
 {
   private var previewed: URL?
+  private var callActivity: CallActivity?
   private var callInterruptions: CallInterruptions?
 
   override func application(
@@ -32,14 +33,36 @@ import UIKit
         channel.invokeMethod("hangUp", arguments: generation)
       }
       callInterruptions = interruptions
-      channel.setMethodCallHandler { [weak interruptions] call, result in
+      let activity = CallActivity { generation in
+        channel.invokeMethod("showCall", arguments: generation)
+      }
+      callActivity = activity
+      registrar.addSceneDelegate(activity)
+      CallControlIntent.handle = { [weak activity] id, action in
+        guard let generation = activity?.generation(for: id) else { return }
+        await withCheckedContinuation { finished in
+          channel.invokeMethod(action.rawValue, arguments: generation) { _ in
+            finished.resume()
+          }
+        }
+      }
+      channel.setMethodCallHandler { [weak interruptions, weak activity] call, result in
+        if call.method == "activity" {
+          activity?.publish(call.arguments)
+          result(nil)
+          return
+        }
         guard let generation = call.arguments as? Int64 else {
           result(FlutterError(code: "invalid", message: "Missing call identifier", details: nil))
           return
         }
         switch call.method {
-        case "start": interruptions?.start(generation)
-        case "stop": interruptions?.stop(generation)
+        case "start":
+          interruptions?.start(generation)
+          activity?.start(generation)
+        case "stop":
+          interruptions?.stop(generation)
+          activity?.stop(generation)
         default:
           result(FlutterMethodNotImplemented)
           return

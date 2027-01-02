@@ -186,8 +186,7 @@ class MockTelepathy implements Telepathy {
     final int callId = ++_lastCallId;
     if (!_stateController.takesEventOf(callId)) return callId;
     // Mirror the real Waiting -> Connected -> RoomJoin event sequence.
-    _stateController.promotePendingCall();
-    _stateController.setStatus('Waiting for peers');
+    _stateController.handleWaitingEvent();
 
     final List<String> others =
         memberStrings.where((p) => p != MockPeers.self).toList();

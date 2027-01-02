@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:telepathy/app/app.dart';
 import 'package:telepathy/controllers/index.dart';
+import 'package:telepathy/core/calls/call_actions.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/types.dart';
@@ -74,8 +75,11 @@ class CoreEventHandler {
         try {
           // The answer to an offer that ends must not wait for the service.
           prepared = await Future.any([
-            stateController.mobileCall
-                .start(() => stateController.hangUp(telepathy)),
+            startMobileCall(
+              stateController: stateController,
+              telepathy: telepathy,
+              player: soundPlayer,
+            ),
             closed.future.then((_) => false),
           ]);
           if (closed.isCompleted) stateController.mobileCall.cancelStart();
@@ -142,8 +146,7 @@ class CoreEventHandler {
       case CallState_Waiting():
         // Rooms can wait for peers without a Connected callback. Promote the
         // pending room so its normal call controls, including hangup, render.
-        stateController.promotePendingCall();
-        stateController.setStatus('Waiting for peers');
+        stateController.handleWaitingEvent();
         return;
       case CallState_RoomJoin():
         stateController.roomJoin(state.field0);

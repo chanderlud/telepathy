@@ -38,6 +38,8 @@ class _TelepathyAppState extends State<TelepathyApp>
   bool _isClosing = false;
   late final ChatStateController _chat;
   late bool _chatActive;
+  late final StateController _calls;
+  final PageController _homeTabs = PageController();
 
   @override
   void initState() {
@@ -46,6 +48,8 @@ class _TelepathyAppState extends State<TelepathyApp>
     _chat = context.read<ChatStateController>();
     _chatActive = _chat.active;
     _chat.addListener(_remindOfWaitingFiles);
+    _calls = context.read<StateController>();
+    _calls.mobileCall.onShowCall = _showCall;
     if (isDesktopPlatform) {
       windowManager.addListener(this);
       unawaited(_initWindow());
@@ -57,6 +61,21 @@ class _TelepathyAppState extends State<TelepathyApp>
       _warnAboutSoundsLeftOut();
       await _checkForUpdates();
     });
+  }
+
+  void _showCall() {
+    final navigator = navigatorKey.currentState;
+    if (_calls.callLifecycle != CallLifecycle.active || navigator == null) {
+      return;
+    }
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (_homeTabs.hasClients) _homeTabs.jumpToPage(0);
+    bool guarded = false;
+    navigator.popUntil((route) {
+      guarded = route.popDisposition == RoutePopDisposition.doNotPop;
+      return route.isFirst || guarded;
+    });
+    if (guarded) unawaited(navigator.maybePop());
   }
 
   Future<void> _showPrivacyNotice() async {
@@ -241,6 +260,8 @@ class _TelepathyAppState extends State<TelepathyApp>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _chat.removeListener(_remindOfWaitingFiles);
+    _calls.mobileCall.onShowCall = null;
+    _homeTabs.dispose();
     if (isDesktopPlatform) {
       windowManager.removeListener(this);
     }
@@ -293,7 +314,7 @@ class _TelepathyAppState extends State<TelepathyApp>
     return TelepathyShell(
       navigatorKey: navigatorKey,
       accent: Color(interfaceController.primaryColor),
-      home: const HomePage(),
+      home: HomePage(tabController: _homeTabs),
     );
   }
 }
