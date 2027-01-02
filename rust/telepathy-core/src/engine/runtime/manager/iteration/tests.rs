@@ -8,6 +8,7 @@ use crate::types::{
 };
 use futures_util::poll;
 use iroh::SecretKey;
+use noq_proto::TransportError;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::pin;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
@@ -94,6 +95,26 @@ async fn endpoint(key: SecretKey) -> Endpoint {
 fn contact(nickname: &str) -> Contact {
     let peer = SecretKey::generate().public();
     Contact::new(nickname.into(), peer.to_string()).unwrap()
+}
+
+#[test]
+fn other_accept_errors_still_warrant_a_warning() {
+    for error in [
+        ConnectionError::TimedOut,
+        ConnectionError::CidsExhausted,
+        TransportError::new(
+            TransportErrorCode::PROTOCOL_VIOLATION,
+            "invalid frame".into(),
+        )
+        .into(),
+        TransportError::new(
+            TransportErrorCode::INTERNAL_ERROR,
+            "authentication failed".into(),
+        )
+        .into(),
+    ] {
+        assert!(!unauthenticated_initial(&error), "{error}");
+    }
 }
 
 /// The dial has told the frontend that it failed, and its worker has not exited yet.
