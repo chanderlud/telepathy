@@ -178,6 +178,7 @@ class ProfileSettingsState extends State<ProfileSettings> {
 
             return ListView.builder(
                 shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
                 itemCount: profilesController.profiles.length,
                 itemBuilder: (BuildContext listContext, int index) {
                   Profile profile =
