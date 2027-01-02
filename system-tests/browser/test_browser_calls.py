@@ -6,6 +6,7 @@ import asyncio
 import re
 from pathlib import Path
 
+import pytest
 from playwright.async_api import expect
 
 from peers import Discovery, NativePeer, new_identity
@@ -189,10 +190,14 @@ async def test_closing_the_tab_withdraws_a_call_that_still_rings(
     await cli.event(lambda e: e.get("type") == "accept_call_canceled", timeout=5)
 
 
-async def test_closing_the_tab_leaves_a_room(open_app, start_cli, discovery) -> None:
-    cli = await start_cli("tomas-cli")
+@pytest.mark.parametrize("dialer", ["browser", "cli"])
+async def test_closing_the_tab_leaves_a_room(open_app, start_cli, discovery, dialer) -> None:
     app = await open_app("ingrid-browser")
     browser_peer_id = await app.own_peer_id()
+    if dialer == "browser":
+        cli = await start_cli("tomas-cli", sorts_after=browser_peer_id)
+    else:
+        cli = await start_cli("tomas-cli", sorts_before=browser_peer_id)
     await discovery.wait_for_pkarr_record(browser_peer_id)
     await app.add_room("Søndagsklubben", cli.peer_id)
     await app.call()

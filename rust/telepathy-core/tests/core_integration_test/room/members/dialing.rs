@@ -1,9 +1,9 @@
 use super::client_and_room_of;
 use crate::harness::{
-    DEFAULT_SAMPLE_RATE, ScriptedFrame, ScriptedPeer, build_client, call_state_snapshot,
-    init_test_tracing, room_join_count, shared_address_lookup, shared_relay_map,
-    sorted_room_members, wait_for_no_extra_room_leave, wait_for_room_join_count, wait_for_sessions,
-    wait_for_slot_idle, wait_for_slot_room_call,
+    ClientHarness, DEFAULT_SAMPLE_RATE, ScriptedControl, ScriptedFrame, ScriptedPeer, build_client,
+    call_state_snapshot, init_test_tracing, room_join_count, shared_address_lookup,
+    shared_relay_map, sorted_room_members, wait_for_no_extra_room_leave, wait_for_room_join_count,
+    wait_for_sessions, wait_for_slot_idle, wait_for_slot_room_call,
 };
 use iroh::{EndpointAddr, PublicKey, SecretKey};
 use std::sync::{Arc, Mutex};
@@ -409,22 +409,20 @@ async fn room_retries_when_the_canonical_peer_starts_late() {
     client_b.telepathy.shutdown().await;
 }
 
-/// The member has a session but is not in the room yet. Only this client's offers bring it
-/// in if its own one gets lost.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_member_that_refuses_the_room_is_offered_it_again_with_a_growing_pause() {
+async fn room_with_an_unanswered_offer() -> (
+    ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>>,
+    ScriptedPeer,
+) {
     init_test_tracing();
     let mut keys = [SecretKey::generate(), SecretKey::generate()];
     keys.sort_by_key(SecretKey::public);
     let [user_key, member_key] = keys;
     let (user, member) = (user_key.public(), member_key.public());
     let contact = Contact::new("Amélie Dubois".to_string(), member.to_string()).unwrap();
-    let stranger = SecretKey::generate().public();
-    let stranger = Contact::new("Diego Ruiz".to_string(), stranger.to_string()).unwrap();
     let client = build_client(
         shared_relay_map(),
         user_key,
-        vec![contact.clone()],
+        vec![contact],
         &CodecConfig::new(true, true, 5.0),
         MockAudioHost::new(
             MockAudioInput::default(),
@@ -435,13 +433,44 @@ async fn a_member_that_refuses_the_room_is_offered_it_again_with_a_growing_pause
         Arc::new(Mutex::new(Vec::new())),
     )
     .await;
-    let mut peer = ScriptedPeer::dial(shared_relay_map(), member_key, user).await;
+    let peer = ScriptedPeer::dial(shared_relay_map(), member_key, user).await;
     client
         .telepathy
         .join_room(vec![user.to_string(), member.to_string()])
         .await
         .unwrap();
 
+    (client, peer)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn leaving_a_room_withdraws_its_offer_before_the_member_answers() {
+    let (client, mut peer) = room_with_an_unanswered_offer().await;
+    let ScriptedControl::Hello {
+        offer_id,
+        room_hash: Some(_),
+        ..
+    } = peer.next_control().await
+    else {
+        panic!("expected a room offer");
+    };
+
+    client.telepathy.end_call().await;
+
+    assert_eq!(
+        peer.next_control().await,
+        ScriptedControl::Withdraw { offer_id }
+    );
+    client.telepathy.shutdown().await;
+}
+
+/// The member has a session but is not in the room yet. Only this client's offers bring it
+/// in if its own one gets lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_that_refuses_the_room_is_offered_it_again_with_a_growing_pause() {
+    let (client, mut peer) = room_with_an_unanswered_offer().await;
+    let stranger = SecretKey::generate().public();
+    let stranger = Contact::new("Diego Ruiz".to_string(), stranger.to_string()).unwrap();
     let mut offers = 0;
     let refuse_all = async {
         loop {

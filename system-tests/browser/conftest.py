@@ -265,7 +265,11 @@ async def start_cli(
     peers: list[NativePeer] = []
 
     async def start(
-        name: str, sorts_before: str | None = None, same_identity_as: NativePeer | None = None
+        name: str,
+        *,
+        sorts_before: str | None = None,
+        sorts_after: str | None = None,
+        same_identity_as: NativePeer | None = None,
     ) -> NativePeer:
         process = CliProcess(
             binary,
@@ -276,7 +280,7 @@ async def start_cli(
             pkarr_relay=discovery.pkarr_relay,
         )
         if same_identity_as is None:
-            key, peer_id = new_identity(sorts_before)
+            key, peer_id = new_identity(sorts_before, sorts_after=sorts_after)
         else:
             key, peer_id = same_identity_as.secret_key, same_identity_as.peer_id
         peer = NativePeer(name, process, peer_id, key)

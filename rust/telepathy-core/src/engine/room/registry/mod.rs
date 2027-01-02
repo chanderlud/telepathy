@@ -174,6 +174,15 @@ impl RoomRegistry {
             .await
     }
 
+    pub(crate) async fn wait_until_ended(&self, expected: RoomIdentity) {
+        let cancel = self
+            .live(|room| (room.identity == expected).then(|| room.cancel.clone()))
+            .await;
+        if let Some(cancel) = cancel {
+            cancel.cancelled().await;
+        }
+    }
+
     pub(crate) async fn is_current_dial(&self, peer: &PublicKey, room_generation: u64) -> bool {
         self.active_for(peer)
             .await
