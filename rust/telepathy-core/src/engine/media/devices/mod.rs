@@ -1,7 +1,10 @@
 //! The devices of a call, a room or an audio test.
 
 mod capture;
+#[cfg(target_os = "ios")]
+mod headset_watch;
 mod live_queue;
+mod live_stream;
 mod loopback;
 mod session;
 mod stream_reporter;
